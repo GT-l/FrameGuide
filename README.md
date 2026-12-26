@@ -21,3 +21,10 @@ SHA256 59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a
 ## 真机验收
 
 检查拒绝相机权限、无人物照片、照片方向、手腕和脚踝遮挡、双指缩放、左右镜像、切换后台再返回、拍照结果无骨架，以及长时间预览。调试包用于自测。
+
+## 项目交接
+
+- [完整开发计划](docs/DEVELOPMENT_PLAN.md)
+- [云端构建与部署](docs/CLOUD.md)
+- [验收矩阵](docs/TEST_MATRIX.md)
+- [执行进度](docs/STATUS.md)
