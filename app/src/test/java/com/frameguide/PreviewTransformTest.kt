@@ -55,11 +55,12 @@ class PreviewTransformTest {
         val t180 = PreviewTransform(400, 300, 400, 300, rotationDegrees = 180)
         assertPoint(NormPoint(1f, 1f), t180.toView(NormPoint(0f, 0f)))
         assertPoint(NormPoint(0f, 0f), t180.toView(NormPoint(1f, 1f)))
+        // 270° = 逆时针 90°：上边转到左边
         val t270 = PreviewTransform(400, 300, 300, 400, rotationDegrees = 270)
-        assertPoint(NormPoint(0f, 1f), t270.toView(NormPoint(0f, 0f)))
-        assertPoint(NormPoint(1f, 0f), t270.toView(NormPoint(1f, 0f)))
-        assertPoint(NormPoint(0f, 0f), t270.toView(NormPoint(1f, 1f)))
-        assertPoint(NormPoint(1f, 1f), t270.toView(NormPoint(0f, 1f)))
+        assertPoint(NormPoint(0f, 1f), t270.toView(NormPoint(0f, 0f))) // 左上 → 左下
+        assertPoint(NormPoint(0f, 0f), t270.toView(NormPoint(1f, 0f))) // 右上 → 左上
+        assertPoint(NormPoint(1f, 0f), t270.toView(NormPoint(1f, 1f))) // 右下 → 右上
+        assertPoint(NormPoint(1f, 1f), t270.toView(NormPoint(0f, 1f))) // 左下 → 右下
     }
 
     @Test
