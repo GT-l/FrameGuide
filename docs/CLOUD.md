@@ -1,20 +1,34 @@
-# 云开发环境
+# 云端构建与交接
 
-目标是对 GT-l/FrameGuide 的 main 创建可重复构建的 Android 开发环境。云端执行编译和 JVM 测试，取景、温升及拍照效果在 Android 设备验证。
+正式流水线在 GitHub Actions 的 `.github/workflows/android.yml`。推送到 main 或手动触发都会尝试发布，当前工作流固定使用 v0.2.0 并覆盖同名附件。仅验证开发进度时，在独立云工作区运行同一构建脚本。发布前需确认授权，并同步版本号、versionCode、工作流标签与发布说明。更新检查依赖固定附件名 `frameguide-release.apk`。
 
 ## 环境准备
 
-Linux x86_64，Bash、unzip、sha256sum、JDK 17、Android SDK 35 和 Build Tools 35.0.0。JAVA_HOME 指向 JDK，ANDROID_HOME 指向 SDK。若只有 Android command-line tools，可指定 SDKMANAGER 绝对路径，并确保有可用的 SDK 许可及写入权限。脚本不会代替用户同意许可。未设置 ANDROID_HOME 时使用 ANDROID_SDK_ROOT 或用户缓存目录。
+Linux x86_64、Bash、unzip、sha256sum、JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0。JAVA_HOME 指向 JDK，ANDROID_HOME 指向 SDK。若只有 Android 命令行工具，可指定 SDKMANAGER 绝对路径，准备可用的 SDK 许可和写入权限。脚本不会代替用户同意许可。设备调试还需 platform-tools。
 
-联网初始化运行 bash scripts/setup-cloud.sh。会检查工具、安装缺失的 SDK 包（有 sdkmanager 时），校验本地模型并构建。首次运行允许访问 Gradle 分发、Google Maven 和 Maven Central，保留 Gradle 缓存。默认用仓库的 Gradle Wrapper。预装 Gradle 8.9 的机器可设 GRADLE_BIN 指向可执行文件。禁止写入本机路径或代理凭据到版本库。
+默认使用仓库的 Gradle Wrapper。预装 Gradle 8.9 时可设 GRADLE_BIN 指向可执行文件。首次运行需要访问 Gradle 分发、Google Maven 和 Maven Central。保留 Gradle 缓存，禁止把本机路径、代理凭据或正式发布密钥写入版本库。
 
-## 每次任务
+## 验证命令
 
-1. 检查 git status -sb 和 git rev-parse HEAD，阅读 AGENTS.md、开发计划及 STATUS.md。
-2. 已缓存依赖时运行 bash scripts/cloud-build.sh --offline clean。缓存缺失时在允许联网的初始化阶段补齐，不能跳过测试。
-3. 首个代码任务为 FG-101。仅修改几何变换与其测试，验证后再迁移相机采集。下一项依赖真机时标明未测，先做可验证的独立任务。
-4. 回报修改文件、测试数、失败原因与下一项。调试包在 app/build/outputs/apk/debug/app-debug.apk，测试报告在 app/build/test-results/testDebugUnitTest/。不要把调试密钥和包提交到 Git。
+先核对 `git status -sb` 和 `git rev-parse HEAD`，阅读 AGENTS.md、[当前进度](STATUS.md)、[开发计划](DEVELOPMENT_PLAN.md) 和 [验收矩阵](TEST_MATRIX.md)。在工程根目录执行：
+
+```bash
+bash scripts/setup-cloud.sh
+bash scripts/cloud-build.sh --offline clean
+```
+
+第一次检查工具、补齐依赖并构建。第二次禁止 Gradle 联网解析依赖，清除已有构建输出后重建。两次都会校验模型，执行 `:app:testDebugUnitTest` 和 `:app:assembleRelease`，随后检查签名、4 字节对齐、压缩完整性和 Android 权限白名单。
+
+|证据|位置|
+|---|---|
+|测试 XML|app/build/test-results/testDebugUnitTest/TEST-*.xml|
+|HTML 报告|app/build/reports/tests/testDebugUnitTest/index.html|
+|自用签名安装包|app/build/outputs/apk/release/app-release.apk|
+|APK SHA256 和权限|脚本末尾的输出|
+|Actions 归档|build-log-and-reports、frameguide-release-apk|
 
 ## 交接与恢复
 
-初始化脚本退出时先读第一条错误，检查 javac、SDK 和缓存。构建绿灯无法证明真实相机可用。更换机器后调试密钥可能不同，覆盖安装前先备份需保留的模板。目标环境执行成功后在 STATUS.md 单独记录任务链接和验证结果。
+在 STATUS.md 记录任务号、基线、运行环境、命令、测试统计、APK 校验值、失败原因和下一项。云工作区的结果和 Actions 记录分别标注。仓库内的固定自用签名口令公开，仅适合自测。保留构建产物和测试报告在版本库之外。
+
+初始化失败时从第一条错误排查 javac、SDK 和缓存。离线缺依赖时先联网跑通初始化。构建成功后继续按验收矩阵记录真机结果，尤其是 T17–T20 的取景、提示、生命周期和模型异常恢复。

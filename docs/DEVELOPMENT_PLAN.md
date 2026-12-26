@@ -8,7 +8,7 @@
 
 ## 起点与状态
 
-基线为 main 的 70ad6af。已有后置 CameraX、MediaPipe Lite 单人骨架、参考图叠加、缩放拖动镜像、九宫格和相册保存。当前每次推理后延迟约 220 ms，从 PreviewView 读取位图。手腕、脚踝和鼻尖用屏幕坐标比较，尚不能区分机位变化和动作变化。全部真机结果待测。
+基线为 main 的 70ad6af。已有后置 CameraX、MediaPipe Lite 单人骨架、参考图叠加、缩放拖动镜像、九宫格和相册保存。0.2.0 每次推理后延迟约 220 ms，从 PreviewView 读取位图。FG-102 工作区改用 CameraX 最新帧，详见 [STATUS.md](STATUS.md)。手腕、脚踝和鼻尖用屏幕坐标比较，尚不能区分机位变化和动作变化。全部真机结果待测。
 
 状态按「待开发 → 编码中 → 自动验证通过 → 真机通过」记录。没有设备时将真机项保留待测，继续其他独立工作。每次更新 docs/STATUS.md，写入任务号、执行命令、证据和未通过项。
 
@@ -32,14 +32,14 @@
 ### M0 · 构建
 
 - [x] FG-001 固定 JDK 17、SDK 35、Build Tools 35.0.0、Gradle 8.9。保留 wrapper 和模型校验值。
-- [ ] FG-002 从干净检出执行 scripts/setup-cloud.sh，归档测试 XML 和 APK 校验值。在目标 Codex Cloud 环境独立复跑。
+- [ ] FG-002 从干净检出执行 scripts/setup-cloud.sh，归档测试 XML 和 APK 校验值。在目标 Codex Cloud 环境独立复跑。（已在开发工作区复跑并归档，待全新检出复验。）
 - [ ] FG-003 首轮真机基线。收集设备、系统、分辨率、帧率、内存和取景截图，避免收集私人照片。
 
 ### M1 · 相机与坐标
 
-- [x] FG-101 将 Guide.kt 的几何计算独立成 PreviewTransform。规定坐标为归一化图像左上原点，先裁剪、再旋转、最后镜像和预览映射。保留参考图 fit 和相机 fill 两种策略。测试四角、逆变换、极端宽高比、前后镜像两次回到原位。（0.2.0 自动验证通过：`PreviewTransform` + `PreviewTransformTest`，仅纯几何，无真机依赖）
-- [ ] FG-102 从 MainActivity 拆出 CameraSession 和 PoseAnalyzer。替换 PreviewView.bitmap 轮询，使用 ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST，单线程持有模型，finally 释放每个 ImageProxy。传递帧时间戳，丢弃过期结果。用 FG-101 校验预览与拍照裁剪。
-- [ ] FG-103 统一无摄像头、被占用、权限拒绝或撤销、模型初始化失败及后台恢复。失败时显示可恢复操作。切到后台解绑资源，关闭页面不再更新 UI。添加前置相机及方向切换后再解除竖屏限制。
+- [x] FG-101 将 Guide.kt 的几何计算独立成 PreviewTransform。规定坐标为归一化图像左上原点，旋转后居中缩放裁剪，再水平镜像。保留参考图 fit 和相机 fill 两种策略。测试四角、逆变换、极端宽高比、前后镜像两次回到原位。（0.2.0 自动验证通过：`PreviewTransform` + `PreviewTransformTest`，仅纯几何，无真机依赖）
+- [x] FG-102 已拆出 CameraSession 和 PoseAnalyzer，使用 ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST、单线程模型和 finally 释放 ImageProxy。传递时间戳并清除过期结果。通过共享 ViewPort 和 FG-101 映射对齐拍照与预览。（自动验证通过，取景与实拍对照待 T17–T20。）
+- [ ] FG-103 统一无摄像头、被占用、权限拒绝或撤销、模型初始化失败及后台恢复。失败时显示可恢复操作。切到后台解绑资源，关闭页面不再更新 UI。添加前置相机及方向切换后再解除竖屏限制。（进行中：已接入前后台解绑与重连、设置授权入口、后置相机及分析失败重试，待真机回归和前置适配。）
 
 ### M2 · 姿势模板
 

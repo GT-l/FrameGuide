@@ -1,25 +1,26 @@
 package com.frameguide
 
 import android.Manifest.permission.CAMERA
-import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Bundle
-import android.provider.MediaStore
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts.*
-import androidx.camera.core.*
-import androidx.camera.view.*
+import androidx.camera.view.PreviewView
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -30,6 +31,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.frameguide.core.update.UpdateInstaller
 import kotlinx.coroutines.*
 import java.util.concurrent.Executors
@@ -41,38 +43,32 @@ class MainActivity: ComponentActivity() {
     private val worker=Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private fun message(s:String) = Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
 
-    override fun onCreate(state:Bundle?) {
-        super.onCreate(state)
+    override fun onCreate(savedInstanceState:Bundle?) {
+        super.onCreate(savedInstanceState)
         setContent { MaterialTheme(colorScheme=darkColorScheme(primary=lime)) { Finder() } }
     }
     override fun onDestroy() {
+        super.onDestroy()
         worker.executor.execute { reader.close() }
         worker.close()
-        super.onDestroy()
-    }
-    private fun capture(camera:LifecycleCameraController) {
-        val values=ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME,"FrameGuide_${System.currentTimeMillis()}.jpg")
-            put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH,"Pictures/FrameGuide")
-        }
-        val out=ImageCapture.OutputFileOptions.Builder(contentResolver,MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values).build()
-        runCatching { camera.takePicture(out,mainExecutor,object:ImageCapture.OnImageSavedCallback {
-            override fun onImageSaved(result:ImageCapture.OutputFileResults) = message("已保存至相册 FrameGuide")
-            override fun onError(exception:ImageCaptureException) = message("保存失败，请检查存储空间")
-        }) }.onFailure { message("相机尚未就绪") }
     }
 
     @Composable private fun Finder() {
         var allowed by remember { mutableStateOf(checkSelfPermission(CAMERA)==PackageManager.PERMISSION_GRANTED) }
-        val ask=rememberLauncherForActivityResult(RequestPermission()){ allowed=it }
-        val camera=remember { LifecycleCameraController(this).apply { setEnabledUseCases(CameraController.IMAGE_CAPTURE) } }
+        var needsSettings by rememberSaveable { mutableStateOf(false) }
+        val ask = rememberLauncherForActivityResult(RequestPermission()) { granted ->
+            allowed = granted
+            needsSettings = !granted && !shouldShowRequestPermissionRationale(CAMERA)
+        }
+        var bindingKey by remember { mutableStateOf<Any?>(null) }
+        var session by remember { mutableStateOf<CameraSession?>(null) }
+        var ready by remember { mutableStateOf(false) }
         val view=remember { PreviewView(this).apply { implementationMode=PreviewView.ImplementationMode.COMPATIBLE } }
         val scope=rememberCoroutineScope()
         var photo by remember { mutableStateOf<Bitmap?>(null) }
         var pose by remember { mutableStateOf(emptyList<Joint>()) }
         var current by remember { mutableStateOf(emptyList<Joint>()) }
-        var box by remember { mutableStateOf(IntSize(1,1)) }
+        var box by remember { mutableStateOf(IntSize.Zero) }
         var dx by remember { mutableFloatStateOf(0f) }
         var dy by remember { mutableFloatStateOf(0f) }
         var zoom by remember { mutableFloatStateOf(1f) }
@@ -105,30 +101,44 @@ class MainActivity: ComponentActivity() {
                 finally { loading=false }
             }
         }
-        DisposableEffect(allowed) {
-            if(allowed) runCatching {
-                view.controller=camera
-                camera.bindToLifecycle(this@MainActivity)
-            }.onFailure { error="无法连接后置相机" }
-            onDispose { if(allowed) camera.unbind() }
-        }
-        LaunchedEffect(allowed) {
-            while(allowed && isActive) {
-                delay(220)
-                if(!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || loading) continue
-                if(view.previewStreamState.value!=PreviewView.StreamState.STREAMING) continue
-                val frame=view.bitmap ?: continue
-                try {
-                    current=withContext(worker) {
-                        val small=Bitmap.createScaledBitmap(frame,360,(360*frame.height/frame.width).coerceAtLeast(1),true)
-                        if(frame!==small) frame.recycle()
-                        reader.read(small)
+        DisposableEffect(Unit) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> {
+                        allowed = checkSelfPermission(CAMERA) == PackageManager.PERMISSION_GRANTED
+                        if (allowed) needsSettings = false
+                        bindingKey = Any()
                     }
-                    error=""
-                } catch(e:Exception) { error="姿势分析暂停";delay(2000) }
+                    Lifecycle.Event.ON_PAUSE -> {
+                        bindingKey = null
+                        session?.close()
+                        ready = false
+                        current = emptyList()
+                    }
+                    else -> Unit
+                }
             }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
         }
-        val ratio=photo?.let { it.width.toFloat()/it.height*box.height/box.width } ?: 1f
+        DisposableEffect(allowed, bindingKey, box) {
+            ready = false
+            error = ""
+            current = emptyList()
+            val active = if (allowed && bindingKey != null && box.width > 0 && box.height > 0) CameraSession(
+                this@MainActivity, view, worker.executor, reader,
+                onPose = { current = it },
+                onStatus = { connected, reason ->
+                    ready = connected
+                    error = reason
+                },
+                message = ::message
+            ) else null
+            session = active
+            active?.start()
+            onDispose { active?.close() }
+        }
+        val ratio=photo?.takeIf { box.width > 0 && box.height > 0 }?.let { it.width.toFloat()/it.height*box.height/box.width } ?: 1f
         val target=if(grid) emptyList() else pose.mapIndexed { i,_ ->
             val index=if(mirror && i in 11..32) (if(i%2==0) i-1 else i+1) else i
             project(pose[index],ratio,mirror,zoom,dx,dy)
@@ -177,11 +187,24 @@ class MainActivity: ComponentActivity() {
                     loading -> "正在提取姿势…"
                     !allowed -> "可先导入参考照"
                     error.isNotEmpty() -> error
+                    !ready -> "正在连接相机…"
                     !grid && pose.isEmpty() -> "拖动参考照 · 双指缩放"
                     else -> hint(target,current)
                 }
                 Text(label,Modifier.align(Alignment.TopCenter).padding(12.dp).background(Color.Black.copy(.66f),CircleShape).padding(14.dp,8.dp),color=Color.White)
-                if(!allowed) Button({ask.launch(CAMERA)},Modifier.align(Alignment.BottomCenter)) { Text("开启相机") }
+                if (!allowed) {
+                    Button({
+                        if (needsSettings) {
+                            val uri = Uri.fromParts("package", packageName, null)
+                            runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)) }
+                                .onFailure { message("请在系统设置中允许 FrameGuide 使用相机") }
+                        } else ask.launch(CAMERA)
+                    }, Modifier.align(Alignment.BottomCenter)) {
+                        Text(if (needsSettings) "前往设置授权" else "开启相机")
+                    }
+                } else if (error.isNotEmpty()) {
+                    Button({ bindingKey = Any() }, Modifier.align(Alignment.BottomCenter)) { Text("重试") }
+                }
             }
             if(!grid) Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
                 TextButton({ghost=!ghost}) { Text(if(ghost) "隐藏原图" else "显示原图") }
@@ -191,7 +214,7 @@ class MainActivity: ComponentActivity() {
             }
             Row(Modifier.fillMaxWidth().padding(vertical=12.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
                 TextButton({pick.launch("image/*")},enabled=!loading) { Text("导入参考") }
-                Button({capture(camera)},enabled=allowed,modifier=Modifier.size(72.dp),shape=CircleShape,contentPadding=PaddingValues(0.dp)) { Text("拍照") }
+                Button({session?.takePicture()},enabled=ready,modifier=Modifier.size(72.dp),shape=CircleShape,contentPadding=PaddingValues(0.dp)) { Text("拍照") }
                 TextButton({photo=null;pose=emptyList();grid=true;reset()},enabled=photo!=null) { Text("清除模板") }
             }
         }

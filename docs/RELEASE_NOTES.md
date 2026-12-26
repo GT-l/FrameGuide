@@ -1,11 +1,17 @@
 # FrameGuide 发布说明
 
+## 未发布 · FG-102
+
+- 实时姿势分析改用 CameraX 最新帧，预览、识别与拍照共享取景范围。过期提示点自动消失。
+- 切到后台释放相机，回到前台重新检查权限。相机连接或姿势分析异常时可重试。
+- 保留后置竖屏。实际取景、姿势识别与持续预览性能待真机验收。
+
 ## v0.2.0（2026-12-26）首个安装包
 
 **新增**
 
 - 检查更新（仿 bookkeeper-app）：关于弹窗 → 检查更新 → 自动下载（断点续传、实时速率、剩余时间）→ 拉起系统安装器；失败可「浏览器下载」或「安装本地 APK」。
-- FG-101 `PreviewTransform` 纯几何映射：归一化图像坐标 → 旋转 → FILL / FIT 居中缩裁 → 镜像 → 预览坐标，含严格逆变换与 12 项单测；`Guide.project` 改用它实现参考图 fit 策略。
+- FG-101 `PreviewTransform` 纯几何映射：归一化图像坐标 → 旋转 → FILL / FIT 居中缩裁 → 镜像 → 预览坐标，含严格逆变换与 10 项单测；`Guide.project` 改用它实现参考图 fit 策略。
 - 云端发布流水线：`.github/workflows/android.yml`（push main 触发）跑单测 + `assembleRelease` + `apksigner` / `zipalign` / 模型 SHA256 / 权限白名单校验，发布 `frameguide-release.apk` 到 GitHub Release。
 - 固定自用签名 `keystore/frameguide-debug.p12`（口令公开、仅供自用、不能上架），保证后续版本可覆盖安装。
 
