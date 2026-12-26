@@ -10,11 +10,26 @@ bt="$ANDROID_HOME/build-tools/35.0.0"
     echo "缺少 SDK 35 或 Build Tools 35.0.0，请先运行 scripts/setup-cloud.sh" >&2; exit 2;
 }
 echo '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a  app/src/main/assets/pose.task' | sha256sum -c -
-"${GRADLE_BIN:-./gradlew}" --no-daemon --max-workers=4 --console=plain "$@" :app:testDebugUnitTest :app:assembleDebug
-apk=app/build/outputs/apk/debug/app-debug.apk
+"${GRADLE_BIN:-./gradlew}" --no-daemon --max-workers=4 --console=plain "$@" :app:testDebugUnitTest :app:assembleRelease
+
+# 发布包（固定自用签名，可覆盖安装升级）
+apk=app/build/outputs/apk/release/app-release.apk
 "$bt/apksigner" verify "$apk"
 "$bt/zipalign" -c 4 "$apk"
-perms=$("$bt/aapt" dump permissions "$apk")
-if grep -q 'android.permission.INTERNET' <<<"$perms"; then echo '检测到联网权限，请检查依赖' >&2; exit 1; fi
 unzip -tq "$apk"
 sha256sum "$apk"
+
+# 权限门禁：只允许三项——相机、检查更新联网、拉起系统安装器。
+# INTERNET 仅用于「关于 → 检查更新」访问 GitHub Releases，其余功能保持离线；不得引入其他权限。
+perms=$("$bt/aapt" dump permissions "$apk")
+for need in android.permission.CAMERA android.permission.INTERNET android.permission.REQUEST_INSTALL_PACKAGES; do
+    grep -q "name='$need'" <<<"$perms" || { echo "缺少预期权限 $need"; exit 1; }
+done
+extra=$(grep -oE "name='android\.permission\.[A-Z_]+'" <<<"$perms" \
+    | sed -E "s/name='//; s/'//" \
+    | grep -vE '^android\.permission\.(CAMERA|INTERNET|REQUEST_INSTALL_PACKAGES)$' || true)
+if [[ -n "$extra" ]]; then
+    echo "出现未预期权限：$extra" >&2
+    exit 1
+fi
+echo "permissions OK: CAMERA, INTERNET, REQUEST_INSTALL_PACKAGES"

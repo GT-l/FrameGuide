@@ -4,10 +4,20 @@ import kotlin.math.*
 
 data class Joint(val x:Float,val y:Float,val confidence:Float=1f)
 val links = listOf(11 to 12,11 to 13,13 to 15,12 to 14,14 to 16,11 to 23,12 to 24,23 to 24,23 to 25,25 to 27,24 to 26,26 to 28,27 to 31,28 to 32)
+
+/**
+ * 参考图（fit 策略）关键点 → 预览归一化坐标，再叠加用户的镜像 / 缩放 / 平移。
+ * 几何核心已迁到 [PreviewTransform]（FG-101），这里只保留参考图这一层的参数语义。
+ */
 fun project(p:Joint,ratio:Float,mirror:Boolean,scale:Float,dx:Float,dy:Float):Joint {
-    val x = (p.x-.5f)*min(1f,ratio)*scale
-    return p.copy(x=.5f+dx+if(mirror) -x else x, y=.5f+dy+(p.y-.5f)*min(1f,1f/ratio)*scale)
+    val fit=PreviewTransform(
+        imageWidth=maxOf(1,(ratio*1000f).roundToInt()),imageHeight=1000,
+        viewWidth=1000,viewHeight=1000,mirror=mirror,mode=FitMode.FIT
+    )
+    val q=fit.toView(NormPoint(p.x,p.y))
+    return p.copy(x=.5f+dx+(q.x-.5f)*scale,y=.5f+dy+(q.y-.5f)*scale)
 }
+
 fun hint(target:List<Joint>,actual:List<Joint>):String {
     if(actual.isEmpty()) return "请让人物进入画面"
     val nose=actual[0]

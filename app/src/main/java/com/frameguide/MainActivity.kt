@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
+import com.frameguide.core.update.UpdateInstaller
 import kotlinx.coroutines.*
 import java.util.concurrent.Executors
 
@@ -81,6 +82,10 @@ class MainActivity: ComponentActivity() {
         var ghost by remember { mutableStateOf(true) }
         var loading by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
+        var showAbout by remember { mutableStateOf(false) }
+        val about = remember { UpdateState(applicationContext) }
+        val pickApk = rememberLauncherForActivityResult(OpenDocument()) { uri -> if (uri != null) about.installLocalApk(uri) }
+        LaunchedEffect(Unit) { UpdateInstaller.cleanupDownloadedApks(applicationContext) }
         fun reset() { dx=0f;dy=0f;zoom=1f;mirror=false }
         val pick=rememberLauncherForActivityResult(GetContent()){ uri ->
             if(uri!=null) scope.launch {
@@ -131,8 +136,9 @@ class MainActivity: ComponentActivity() {
         Column(Modifier.fillMaxSize().background(Color(0xff101114)).systemBarsPadding(),horizontalAlignment=Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
                 Text("FrameGuide",color=lime,style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
-                TextButton({grid=true}) { Text("三分构图",color=if(grid) lime else Color.White) }
-                TextButton({if(photo==null) pick.launch("image/*") else grid=false},enabled=!loading) { Text("姿势跟拍",color=if(!grid) lime else Color.White) }
+                TextButton({grid=true},contentPadding=PaddingValues(horizontal=8.dp)) { Text("三分构图",color=if(grid) lime else Color.White) }
+                TextButton({if(photo==null) pick.launch("image/*") else grid=false},enabled=!loading,contentPadding=PaddingValues(horizontal=8.dp)) { Text("姿势跟拍",color=if(!grid) lime else Color.White) }
+                TextButton({showAbout=true},contentPadding=PaddingValues(horizontal=8.dp)) { Text("关于",color=Color.White) }
             }
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().onSizeChanged { box=it }.pointerInput(grid){
                 detectTransformGestures { _,pan,z,_ ->
@@ -189,5 +195,12 @@ class MainActivity: ComponentActivity() {
                 TextButton({photo=null;pose=emptyList();grid=true;reset()},enabled=photo!=null) { Text("清除模板") }
             }
         }
+        if(showAbout) AboutDialog(
+            state=about,
+            onCheck={about.checkForUpdate(scope)},
+            onBrowser={about.openInBrowser()},
+            onPickLocal={pickApk.launch(arrayOf("application/vnd.android.package-archive","application/octet-stream"))},
+            onDismiss={showAbout=false}
+        )
     }
 }

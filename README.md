@@ -1,6 +1,18 @@
-# FrameGuide · Android 0.1
+# FrameGuide · Android 0.2.0
 
-使用 JDK 17、Android SDK 35、Build Tools 35.0.0。Android Studio 打开项目根目录，或运行 ./gradlew testDebugUnitTest assembleDebug。Windows 使用 gradlew.bat。APK 位于 app/build/outputs/apk/debug/。最低 Android 10，使用后置摄像头。
+[变更记录](docs/RELEASE_NOTES.md) · [执行进度](docs/STATUS.md) · [完整开发计划](docs/DEVELOPMENT_PLAN.md) · [云端构建](docs/CLOUD.md) · [验收矩阵](docs/TEST_MATRIX.md)
+
+导入一张人像参考照，在本机提取骨架并叠加到相机预览上，跟拍时实时提示如何对齐姿势，拍出不带辅助线的照片。Android 原生 Kotlin + Jetpack Compose，最低 Android 10，使用后置摄像头。
+
+当前版本 **v0.2.0**（versionCode 2，首个安装包：从 [Releases](../../releases) 下载 `frameguide-release.apk`）。
+
+## 下载与更新
+
+- 安装包：本仓库 GitHub Releases 的 `frameguide-release.apk`（Android 10+），`adb install -r frameguide-release.apk`。
+- 每次 push 到 `main`，GitHub Actions（`.github/workflows/android.yml`）自动跑单元测试、`assembleRelease`、签名/对齐/权限校验，并把 APK 发布到对应 Release。
+- **检查更新**（右上角「关于」→「检查更新」，实现仿 bookkeeper-app）：读取 GitHub Releases 最新 tag，与当前版本比较；有新版本自动下载（支持断点续传、实时速率与剩余时间），下载完拉起系统安装器。失败时可改用「浏览器下载」或「安装本地 APK」。
+- **签名说明**：CI 使用仓库内固定自用密钥库（`keystore/frameguide-debug.p12`，口令公开、仅用于自用、不能上架，不是发布密钥），后续版本可覆盖安装。早期 0.1 调试包签名不同，首次需先卸载旧包再装本版。
+- **网络说明**：只有用户主动点「检查更新」时才会访问 GitHub Releases；其余功能（相机、骨架提取、拍照）全部在本机离线完成。
 
 ## 体验步骤
 
@@ -11,20 +23,17 @@
 
 ## 实现边界
 
-未接入云端服务。每隔约 220 ms 在上一次识别完成后读取预览，使用单线程运行 MediaPipe。实际帧率、热量、横竖屏、生命周期及低端机稳定性待测。后续考虑替换为 ImageAnalysis + 坐标变换，增加人体分割轮廓、模板持久化、镜头标定和锁定背景。当前不含自动审美评价和真实光圈模拟。
+未接入云端服务。每隔约 220 ms 在上一次识别完成后读取预览，使用单线程运行 MediaPipe。实际帧率、热量、横竖屏、生命周期及低端机稳定性待测。已抽出 `PreviewTransform` 纯几何映射（旋转 → FILL/FIT 居中缩裁 → 镜像 → 归一化 + 逆变换）并带单测；下一步（FG-102）是替换为 ImageAnalysis + 坐标变换，再往后是人体分割轮廓、模板持久化、镜头标定和锁定背景。当前不含自动审美评价和真实光圈模拟。
 
 模型来源 Google MediaPipe Pose Landmarker Lite float16 v1
 https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
 
 SHA256 59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a
 
+## 构建
+
+使用 JDK 17、Android SDK 35、Build Tools 35.0.0。构建与测试统一在 GitHub Actions 云端执行：`bash scripts/cloud-build.sh` 会跑 `:app:testDebugUnitTest :app:assembleRelease`，并校验模型 SHA256、`apksigner` 签名、`zipalign` 对齐、压缩包完整性与权限门禁（只允许 CAMERA / INTERNET / REQUEST_INSTALL_PACKAGES）。
+
 ## 真机验收
 
-检查拒绝相机权限、无人物照片、照片方向、手腕和脚踝遮挡、双指缩放、左右镜像、切换后台再返回、拍照结果无骨架，以及长时间预览。调试包用于自测。
-
-## 项目交接
-
-- [完整开发计划](docs/DEVELOPMENT_PLAN.md)
-- [云端构建与部署](docs/CLOUD.md)
-- [验收矩阵](docs/TEST_MATRIX.md)
-- [执行进度](docs/STATUS.md)
+检查拒绝相机权限、无人物照片、照片方向、手腕和脚踝遮挡、双指缩放、左右镜像、切换后台再返回、拍照结果无骨架、长时间预览，以及「关于 → 检查更新 → 下载 → 系统安装器 → 覆盖安装」。调试包用于自测。所有真机项当前均为待测，未标为已通过。

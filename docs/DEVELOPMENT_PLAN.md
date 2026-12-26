@@ -37,7 +37,7 @@
 
 ### M1 · 相机与坐标
 
-- [ ] FG-101 将 Guide.kt 的几何计算独立成 PreviewTransform。规定坐标为归一化图像左上原点，先裁剪、再旋转、最后镜像和预览映射。保留参考图 fit 和相机 fill 两种策略。测试四角、逆变换、极端宽高比、前后镜像两次回到原位。
+- [x] FG-101 将 Guide.kt 的几何计算独立成 PreviewTransform。规定坐标为归一化图像左上原点，先裁剪、再旋转、最后镜像和预览映射。保留参考图 fit 和相机 fill 两种策略。测试四角、逆变换、极端宽高比、前后镜像两次回到原位。（0.2.0 自动验证通过：`PreviewTransform` + `PreviewTransformTest`，仅纯几何，无真机依赖）
 - [ ] FG-102 从 MainActivity 拆出 CameraSession 和 PoseAnalyzer。替换 PreviewView.bitmap 轮询，使用 ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST，单线程持有模型，finally 释放每个 ImageProxy。传递帧时间戳，丢弃过期结果。用 FG-101 校验预览与拍照裁剪。
 - [ ] FG-103 统一无摄像头、被占用、权限拒绝或撤销、模型初始化失败及后台恢复。失败时显示可恢复操作。切到后台解绑资源，关闭页面不再更新 UI。添加前置相机及方向切换后再解除竖屏限制。
 
