@@ -132,7 +132,18 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
     Sheet("摄影配方", { if (!busy) close() }) { modifier ->
         Column(modifier) {
             if (note.isNotEmpty()) Text(note, color = lime)
+            if (!loaded) {
+                if (note.isEmpty()) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Note("正在读取配方…")
+                } else {
+                    TextButton({ runTask { refresh() } },enabled = !busy) { Text("重试") }
+                }
+                return@Column
+            }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            // 每次组合使用同一份列表，避免首次数据库回调在测量中途改变项目总数。
+            val savedRows = rows
             LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Button({ editing = null; saving = true }, Modifier.fillMaxWidth(), enabled = enabled) {
@@ -140,27 +151,27 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
                     }
                     Note("套用不会自动拍照，也不会更改相册保存方式。")
                 }
-                items(rows, key = { it.id }) { row ->
+                items(savedRows, key = { it.id }) { row ->
                     val recipe = remember(row.payload,row.version) { runCatching { Recipe.decode(row) }.getOrNull() }
                     Group {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(row.title, Modifier.weight(1f), color = lime)
-                        Button({ recipe?.let { activate(row.title,it,row) } },
-                            Modifier.semantics { contentDescription = "套用配方「${row.title}」" },
-                            enabled = enabled && recipe != null) {
-                            Text("套用")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(row.title, Modifier.weight(1f), color = lime)
+                            Button({ recipe?.let { activate(row.title,it,row) } },
+                                Modifier.semantics { contentDescription = "套用配方「${row.title}」" },
+                                enabled = enabled && recipe != null) {
+                                Text("套用")
+                            }
                         }
-                    }
-                    Text(recipe?.summary(colors.entries,templates) ?: "版本不兼容或内容损坏",
-                        style = MaterialTheme.typography.bodyMedium)
-                    Strip {
-                        TextButton({ runTask {
-                            withContext(Dispatchers.IO) { StudioDatabase.open(context).favoriteRecipe(row.id) }
-                            refresh()
-                        } }, enabled = enabled) { Text(if (row.favorite) "取消收藏" else "收藏") }
-                        TextButton({ editing = row; saving = true }, enabled = enabled && recipe != null) { Text("用当前设置更新") }
-                        TextButton({ deleting = row }, enabled = enabled) { Text("删除",color = MaterialTheme.colorScheme.error) }
-                    }
+                        Text(recipe?.summary(colors.entries,templates) ?: "版本不兼容或内容损坏",
+                            style = MaterialTheme.typography.bodyMedium)
+                        Strip {
+                            TextButton({ runTask {
+                                withContext(Dispatchers.IO) { StudioDatabase.open(context).favoriteRecipe(row.id) }
+                                refresh()
+                            } }, enabled = enabled) { Text(if (row.favorite) "取消收藏" else "收藏") }
+                            TextButton({ editing = row; saving = true }, enabled = enabled && recipe != null) { Text("用当前设置更新") }
+                            TextButton({ deleting = row }, enabled = enabled) { Text("删除",color = MaterialTheme.colorScheme.error) }
+                        }
                     }
                 }
                 item { SectionLabel("内置配方") }

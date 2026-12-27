@@ -247,6 +247,23 @@ class FinderUiTest {
         button("拍照").assertIsNotEnabled()
     }
 
+    @Test fun reopeningStoredRecipesAlwaysShowsTheLoadedList() {
+        val store = StudioDatabase.database(RuntimeEnvironment.getApplication())
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            storeRecipe(store,"反复打开",sampleRecipes.last().second,null)
+        }
+        launch {
+            repeat(4) {
+                waitForEnabled("摄影配方")
+                button("摄影配方").performClick()
+                waitForEnabled("套用配方「反复打开」")
+                button("反复打开").assertIsDisplayed()
+                button("关闭").performClick()
+                button("反复打开").assertDoesNotExist()
+            }
+        }
+    }
+
     @Test fun deletingReferencedTemplateOffersRepairBeforeApply() {
         val store = StudioDatabase.database(RuntimeEnvironment.getApplication())
         kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {

@@ -180,6 +180,8 @@ import java.util.Locale
     LaunchedEffect(Unit) { access { null } }
     fun show(name: String, type: String, favorite: Boolean) = name.contains(query.trim(), true) &&
         (category == "全部" || category == type || (category == "收藏" && favorite))
+    val examples = listOf("自然站姿" to "站姿", "放松坐姿" to "坐姿").filter { show(it.first,it.second,false) }
+    val matches = entries.filter { show(it.title,it.category,it.favorite) }
     Sheet("模板库", close, secondary = {
         if (entries.isNotEmpty()) TextButton({ confirm = 0L }) { Text("清空自定义") }
     }) { modifier ->
@@ -198,7 +200,7 @@ import java.util.Locale
                 } else SectionLabel("试试内置姿势")
                 if (error) Text("模板读取或写入失败，请检查版本和剩余空间。")
             }
-            items(listOf("自然站姿" to "站姿", "放松坐姿" to "坐姿").filter { show(it.first,it.second,false) }) {
+            items(examples) {
                 val seated = it.second == "坐姿"
                 val pose = remember(seated) { preset(seated) }
                 Spacer(Modifier.height(8.dp))
@@ -211,7 +213,7 @@ import java.util.Locale
                     Glyph(Mark.RIGHT,secondaryText,17.dp)
                 }
             }
-            items(entries.filter { show(it.title, it.category, it.favorite) }, key = { it.id }) { row ->
+            items(matches, key = { it.id }) { row ->
                 Spacer(Modifier.height(8.dp))
                 Group {
                     LinkRow(Mark.POSE,row.title,row.category,enabled = !busy) {

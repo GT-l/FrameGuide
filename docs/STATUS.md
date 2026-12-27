@@ -12,7 +12,9 @@
 ### 本轮验证
 
 - JDK 17、Android SDK 35，使用 `bash scripts/cloud-build.sh --offline clean`（Gradle JVM 堆上限 3 GiB）。19 个测试套件共 136 项，其中 FinderUiTest 23 项，失败、错误、跳过均为 0。Release 组装、签名校验、ZIP、12 个原生库的 16 KiB ELF 对齐、模型及三项权限检查通过。
-- 本次云工作区自测 APK 的 SHA-256 为 `056b7a00f83407b1a0ba002fc3092c0feb39c9bdcb2ad3626fa4be1d1dc4dc34`。该摘要仅对应这次工作区输出，GitHub Actions 独立打包。
+- 首次 [GitHub Actions](https://github.com/GT-l/FrameGuide/actions/runs/52113122604) 在删除模板后修复配方的测试中出现 LazyColumn 测量越界。当时配方库正在从 5 项变为 6 项。修复后等首次读取结束再显示列表，读取失败可重试，配方和模板的列表项均在组合时确定。新增已存配方连续打开四次的回归测试，保留原修复流程的所有断言。
+- 修复后重新运行 `bash scripts/cloud-build.sh --offline`，19 个套件共 137 项通过，其中 FinderUiTest 24 项，失败、错误和跳过均为 0。Release APK 与上述全部门禁通过。
+- 修复后的云工作区自测 APK 的 SHA-256 为 `df22df4c6902efef3703ea048dda7bfde1c9431ca3d79254754a60b9554f6b69`。该摘要仅对应这次工作区输出，GitHub Actions 独立打包。
 - `scripts/test-video.py` 4 项、`scripts/test-performance.py` 3 项通过。`scripts/check-lut-gl.py` 使用 Mesa llvmpipe 通过着色器编译、链接和三档混合检查。
 - 工作区独立副本用 Robolectric API 35 的原生绘制运行 15 组界面场景，图册选取 56 个状态。合成姿势、计时和空取景区仅用于布局检查。测试注入和图册脚本未加入应用。
 - 暂无连接的 Android 设备。真机的触感、辅助功能、预览坐标、相机管线、录像和长时性能仍待核验，历史设备记录不作为本次结果。
