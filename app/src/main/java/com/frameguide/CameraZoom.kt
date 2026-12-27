@@ -4,6 +4,7 @@ import android.hardware.camera2.CameraCharacteristics
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
@@ -31,6 +32,21 @@ internal data class ZoomRange(val min: Float, val max: Float) {
         fraction <= 0f -> min
         fraction >= 1f -> max
         else -> min * (max/min).pow(fraction)
+    }
+}
+
+/** 跟随约 30 fps 的预览节奏，屏幕高刷时不重复提交同一帧。 */
+internal class ZoomTransition(private val from: Float, private val to: Float) {
+    private val steps = (8 + 3 * abs(log2(to/from))).roundToInt().coerceIn(8,15)
+    val durationMs = steps * 33
+
+    fun valueAt(progress: Float): Float {
+        val index = (progress * steps).roundToInt().coerceIn(0,steps)
+        if (index == 0) return from
+        if (index == steps) return to
+        val t = index.toFloat()/steps
+        val eased = t*t*(3f-2f*t)
+        return (from*(to/from).pow(eased)).coerceIn(minOf(from,to),maxOf(from,to))
     }
 }
 
@@ -131,12 +147,13 @@ internal class CameraZoom(
     fun switchTo(scope: CoroutineScope, stop: Float) {
         motion?.cancel()
         val limits = range ?: return
-        if (stop == ratio) return
+        val target = stop.coerceIn(limits.min,limits.max)
+        if (target == ratio) return
+        val transition = ZoomTransition(ratio,target)
         val job = scope.launch {
-            animate(limits.fraction(ratio),limits.fraction(stop),animationSpec = tween(210)) { position,_ ->
-                request(limits.at(position))
+            animate(0f,1f,animationSpec = tween(transition.durationMs,easing = LinearEasing)) { progress,_ ->
+                request(transition.valueAt(progress))
             }
-            request(stop)
         }
         motion = job
         job.invokeOnCompletion { if (motion === job) motion = null }

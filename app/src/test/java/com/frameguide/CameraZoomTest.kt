@@ -18,6 +18,20 @@ class CameraZoomTest {
         assertEquals(100f,bounds.at(2f))
     }
 
+    @Test fun presetTransitionIsMonotonicAndHasExactEndpointsAcrossRefreshRates() {
+        for ((from,to) in listOf(.6f to 5f,5f to 1f,1f to 2f,2f to .6f)) {
+            val transition = ZoomTransition(from,to)
+            for (hz in listOf(60,90,120)) {
+                val count = (transition.durationMs*hz/1000)+1
+                val values = (0..count).map { transition.valueAt(it.toFloat()/count) }
+                assertEquals(from,values.first())
+                assertEquals(to,values.last())
+                assertTrue(values.zipWithNext().all { (a,b) -> if (from < to) a <= b else a >= b })
+                assertEquals(transition.durationMs/33+1,values.distinct().size)
+            }
+        }
+    }
+
     @Test fun lastRequestWinsEvenWhenOldSessionCompletesLate() {
         val zoom = CameraZoom()
         val callbacks = mutableListOf<(Boolean) -> Unit>()

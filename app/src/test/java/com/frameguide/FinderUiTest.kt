@@ -3,6 +3,10 @@ package com.frameguide
 import android.Manifest
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.layout.onSizeChanged
@@ -135,6 +139,47 @@ class FinderUiTest {
         button("5 秒").assertIsNotEnabled()
     }
 
+    @Test fun imageImportsUseSingleImagePhotoPickerAndRespectCancel() {
+        val picker = PhotoPicker()
+        val intent = picker.createIntent(RuntimeEnvironment.getApplication(),Unit)
+        org.junit.Assert.assertEquals(android.provider.MediaStore.ACTION_PICK_IMAGES,intent.action)
+        org.junit.Assert.assertEquals("image/*",intent.type)
+        org.junit.Assert.assertFalse(intent.getBooleanExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE,false))
+        val uri = android.net.Uri.parse("content://media/picker/42")
+        val result = android.content.Intent().setData(uri)
+        org.junit.Assert.assertNull(picker.parseResult(android.app.Activity.RESULT_CANCELED,result))
+        org.junit.Assert.assertEquals(uri,picker.parseResult(android.app.Activity.RESULT_OK,result))
+    }
+
+    @Test fun intermediateZoomDoesNotResizePreviewOrMoveButtons() {
+        val zoom = CameraZoom()
+        zoom.attach(ZoomRange(.6f,8f),1f,24f) { _,done -> done(true) }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            ui.waitForIdle()
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    val density = Density(LocalDensity.current.density,1.25f)
+                    CompositionLocalProvider(LocalDensity provides density) {
+                        MaterialTheme {
+                            FinderArea(Modifier.size(380.dp,440.dp),54.dp,{
+                                Box(Modifier.fillMaxSize().testTag("preview"))
+                            },{},{ ZoomBar(zoom) })
+                        }
+                    }
+                }
+            }
+            fun preview() = ui.onNodeWithTag("preview").fetchSemanticsNode().boundsInRoot
+            fun buttonBounds() = button("切换到 2 倍").fetchSemanticsNode().boundsInRoot
+            val before = preview()
+            val button = buttonBounds()
+            for (value in listOf(1.4f,2f,3.8f,5f,.6f,1f)) {
+                ui.runOnIdle { zoom.set(value) }
+                org.junit.Assert.assertEquals("preview at $value",before,preview())
+                org.junit.Assert.assertEquals("2x control at $value",button,buttonBounds())
+            }
+        }
+    }
+
     @Test fun zoomControlsSwitchDragAndRespectTemplateEditing() {
         val studio = Studio().apply {
             load(preset(false),null)
@@ -153,6 +198,7 @@ class FinderUiTest {
             }
             button("切换到 2 倍").performClick()
             button("约 48 mm").assertIsDisplayed()
+            ui.onNodeWithTag("fg_zoom_2_on").assertIsSelected().assertHasClickAction()
             button("切换到 2 倍").performTouchInput { longClick() }
             button("变焦倍率").performTouchInput { swipeRight() }
             ui.runOnIdle { check(studio.zoom.ratio > 2f) }

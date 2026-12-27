@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
         val pickLut = rememberLauncherForActivityResult(OpenDocument()) { uri ->
             if (uri != null) color.importFile(uri)
         }
-        val pickColor = rememberLauncherForActivityResult(GetContent()) { uri ->
+        val pickColor = rememberLauncherForActivityResult(PhotoPicker()) { uri ->
             if (uri != null) color.reference(uri)
         }
         fun importLut() { pickLut.launch(arrayOf("*/*")) }
@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
         val gear = recipeGear ?: profiles.last()
         val camera = if (s.front) "前置" else "后置"
         var calibration by remember(prefs,s.front) { mutableStateOf(prefs.phoneCalibration(s.front)) }
-        val lens = calibration
+        val lens = calibration.takeIf { s.mode == Mode.LENS }
         val scale = if (lens != null && s.viewport.width > 0 && s.viewport.height > 0)
             lens.widthScale(s.viewport,s.crop,horizontal,s.zoom.ratio) else 1.0
         val frame = lens?.let { gear.frame(it.degrees, s.aspect.toDouble(), scale) }
@@ -173,7 +173,7 @@ class MainActivity : ComponentActivity() {
                     it.lastModified() < cutoff }?.forEach { it.delete() }
             }
         }
-        val pick = rememberLauncherForActivityResult(GetContent()) { uri ->
+        val pick = rememberLauncherForActivityResult(PhotoPicker()) { uri ->
             if (uri != null) scope.launch {
                 s.loading = true
                 try {
@@ -192,7 +192,7 @@ class MainActivity : ComponentActivity() {
         fun close() { openCustom = false; s.menu = null }
         fun finishTools() { closeColor(); quickFrame = false; close() }
         fun open(menu: Menu) { finishTools(); s.cancel(); s.menu = menu }
-        fun importPose() { finishTools(); s.cancel(); pick.launch("image/*") }
+        fun importPose() { finishTools(); s.cancel(); pick.launch(Unit) }
         val tray: Tray = when {
             color.opened -> ToolTray.COLOR
             quickFrame -> ToolTray.RATIO
@@ -306,7 +306,7 @@ class MainActivity : ComponentActivity() {
         })
         if (color.choosingReference) Panel("参考照片配色", { color.choosingReference = false }) {
             Text("选一张有权使用的照片，再对准要拍的场景。匹配后只在本机保存色表，不保存参考照片。相似光线下效果更好。")
-            Button({ color.choosingReference = false; pickColor.launch("image/*") }, enabled = !color.busy) {
+            Button({ color.choosingReference = false; pickColor.launch(Unit) }, enabled = !color.busy) {
                 Text("选择配色照片")
             }
             s.photo?.let { image ->

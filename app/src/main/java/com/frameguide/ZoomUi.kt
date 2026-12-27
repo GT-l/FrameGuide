@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
@@ -25,7 +27,7 @@ import kotlin.math.*
 
 private val glass = Color(0xd917171a)
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable internal fun ZoomBar(zoom: CameraZoom, modifier: Modifier = Modifier) {
     val bounds = zoom.range ?: return
     if (!zoom.available) return
@@ -47,12 +49,19 @@ private val glass = Color(0xd917171a)
             ZoomDial(zoom,bounds)
         }
     } else {
-        Row(modifier.clip(CircleShape).background(glass).horizontalScroll(rememberScrollState()),
+        // FinderArea 根据工具栏高度缩放画面。给中间倍率的双行读数预留固定空间。
+        val density = LocalDensity.current
+        val height = with(density) { maxOf(48.dp,36.sp.toDp()) }
+        val readoutWidth = with(density) { maxOf(82.dp,68.sp.toDp() + 12.dp) }
+        Row(modifier.height(height).clip(CircleShape).background(glass)
+            .semantics { testTagsAsResourceId = true }.horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically) {
             for (stop in bounds.presets) {
                 val active = abs(stop-value) < .005f
-                val label = stop.zoomLabel()
-                Box(Modifier.sizeIn(minWidth = 48.dp,minHeight = 48.dp).clip(CircleShape)
+                val label = remember(stop) { stop.zoomLabel() }
+                val width = with(density) { maxOf(48.dp,((label.length+1)*10).sp.toDp()+10.dp) }
+                val tag = "fg_zoom_" + label.replace('.','_') + if (active) "_on" else ""
+                Box(Modifier.size(width,height).clip(CircleShape).testTag(tag)
                     .combinedClickable(role = Role.Button,onLongClickLabel = "展开变焦拨盘",
                         onLongClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -64,18 +73,19 @@ private val glass = Color(0xd917171a)
                     contentAlignment = Alignment.Center) {
                     Text(if (active) "$label×" else label,
                         Modifier.background(if (active) Color.White.copy(.16f) else Color.Transparent,CircleShape)
-                            .padding(horizontal = 8.dp,vertical = 7.dp),
-                        color = if (active) gold else Color.White,fontSize = 14.sp,fontWeight = FontWeight.SemiBold)
+                            .padding(horizontal = 5.dp,vertical = 7.dp),
+                        color = if (active) gold else Color.White,fontSize = 14.sp,lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold,maxLines = 1)
                 }
             }
             val between = bounds.presets.none { abs(it-value) < .005f }
             Box(Modifier.width(1.dp).height(17.dp).background(Color.White.copy(.3f)))
-            Column(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { expanded = true }
+            Column(Modifier.size(readoutWidth,height).clickable(role = Role.Button) { expanded = true }
                 .semantics { contentDescription = "展开变焦拨盘"; stateDescription = listOfNotNull(reading,mm).joinToString() }
-                .padding(horizontal = 12.dp),horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(horizontal = 4.dp),horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center) {
-                Text(if (between) reading else mm ?: "刻度",color = gold,fontSize = 13.sp,maxLines = 1)
-                if (between && mm != null) Text(mm,color = Color.White,fontSize = 11.sp,maxLines = 1)
+                Text(if (between) reading else mm ?: "刻度",color = gold,fontSize = 13.sp,lineHeight = 17.sp,maxLines = 1)
+                if (between && mm != null) Text(mm,color = Color.White,fontSize = 11.sp,lineHeight = 15.sp,maxLines = 1)
             }
         }
     }
