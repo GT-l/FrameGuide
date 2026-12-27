@@ -61,6 +61,9 @@ class MainActivity : ComponentActivity() {
         val pickLut = rememberLauncherForActivityResult(OpenDocument()) { uri ->
             if (uri != null) color.importFile(uri)
         }
+        val pickColor = rememberLauncherForActivityResult(GetContent()) { uri ->
+            if (uri != null) color.reference(uri)
+        }
         fun importLut() { pickLut.launch(arrayOf("*/*")) }
         var allowed by remember { mutableStateOf(permitted()) }
         var settings by rememberSaveable { mutableStateOf(false) }
@@ -69,15 +72,19 @@ class MainActivity : ComponentActivity() {
             settings = !it && !shouldShowRequestPermissionRationale(CAMERA)
         }
         var binding by remember { mutableStateOf<Any?>(null) }
-        val rotation = observeRotation(view, binding != null, s)
+        var video by remember { mutableStateOf(false) }
+        val videoView = if (video) remember {
+            PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE }
+        } else null
+        val rotation = observeRotation(videoView ?: view, binding != null, s)
         SpeakCountdown(this, s, binding != null)
-        val metrics = monitor(s, binding != null)
+        val metrics = monitor(s, binding != null && !video && allowed)
         DisposableEffect(Unit) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_RESUME -> {
                         allowed = permitted()
-                        if (allowed) settings = false
+                        if (allowed) settings = false else video = false
                         binding = Any()
                     }
                     Lifecycle.Event.ON_PAUSE -> { binding = null; color.comparing = false; s.disconnect() }
@@ -87,9 +94,9 @@ class MainActivity : ComponentActivity() {
             lifecycle.addObserver(observer)
             onDispose { lifecycle.removeObserver(observer) }
         }
-        DisposableEffect(allowed, binding, s.viewport, s.front, rotation, color.selected != null) {
+        DisposableEffect(allowed, binding, s.viewport, s.front, rotation, color.selected != null, video) {
             s.error = ""
-            if (allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
+            if (!video && allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
                 s.session = CameraSession(this@MainActivity, view, worker.executor, reader, s.front,
                     initialGrade = color.preview, onPreviewFailure = {
                         color.reset()
@@ -172,11 +179,20 @@ class MainActivity : ComponentActivity() {
                 finally { s.loading = false }
             }
         }
-        fun open(menu: Menu) { color.opened = false; quickFrame = false; s.cancel(); s.menu = menu }
+        fun closeColor() {
+            color.opened = false
+            if (!color.busy) color.cancelMatch()
+        }
+        fun open(menu: Menu) { closeColor(); quickFrame = false; s.cancel(); s.menu = menu }
         fun close() { openCustom = false; s.menu = null }
-        BackHandler(color.opened) { color.opened = false }
+        BackHandler(color.opened) { closeColor() }
         BackHandler(quickFrame) { quickFrame = false }
         BackHandler(s.seconds != 0) { s.cancel() }
+
+        if (videoView != null) {
+            VideoFinder(this@MainActivity,videoView,binding,rotation,s.front,color.grade,color.name) { video = false }
+            return
+        }
 
         Column(Modifier.fillMaxSize().background(Color(0xff101114)).systemBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally) {
@@ -191,7 +207,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                TextButton({ s.cancel(); color.opened = false; quickFrame = !quickFrame }) { Text(if (quickFrame) "完成" else "画幅") }
+                TextButton({ s.cancel(); closeColor(); quickFrame = !quickFrame }) { Text(if (quickFrame) "完成" else "画幅") }
                 TextButton({ open(Menu.TOOLS) }) { Text("更多") }
             }
             if (metrics.isNotEmpty()) Text(metrics, style = MaterialTheme.typography.labelSmall)
@@ -237,7 +253,7 @@ class MainActivity : ComponentActivity() {
                 else if (s.seconds != 0) Button({ s.cancel() }, bottom) { Text("取消自动拍摄 · ${s.seconds} 秒") }
             }
             if (color.opened) {
-                ColorBar(color,settingsFrame.output,::importLut)
+                ColorBar(color,settingsFrame.output,::importLut,s)
             } else if (quickFrame) {
                 RatioBar(settingsFrame, ::setFrame) { openCustom = true; open(Menu.TOOLS) }
             } else when (s.mode) {
@@ -265,11 +281,20 @@ class MainActivity : ComponentActivity() {
                 TextButton({
                     s.cancel()
                     quickFrame = false
-                    color.opened = !color.opened
+                    if (color.opened) closeColor() else color.opened = true
                 }, Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) {
                     Text(if (color.opened) "完成" else if (color.selected != null) "色彩●" else "色彩")
                 }
                 TextButton({ s.disconnect(); s.front = !s.front }, Modifier.weight(1.2f)) { Text(if (s.front) "切后置" else "切前置") }
+            }
+        }
+        if (color.choosingReference) Panel("参考照片配色", { color.choosingReference = false }) {
+            Text("选一张有权使用的照片，再对准要拍的场景。匹配后只在本机保存色表，不保存参考照片。相似光线下效果更好。")
+            Button({ color.choosingReference = false; pickColor.launch("image/*") }, enabled = !color.busy) {
+                Text("选择配色照片")
+            }
+            s.photo?.let { image ->
+                OutlinedButton({ color.reference(image) }, enabled = !color.busy) { Text("使用当前跟拍参考图") }
             }
         }
         if (color.managing) LutManager(color, ::importLut)
@@ -310,6 +335,14 @@ class MainActivity : ComponentActivity() {
             Menu.TOOLS -> Panel("照着拍 · 拍摄选项", ::close) {
                 OutlinedButton({ open(Menu.RECIPES) }, Modifier.fillMaxWidth(),
                     enabled = !s.loading && !s.saving) { Text("摄影配方") }
+                OutlinedButton({
+                    close()
+                    s.disconnect()
+                    video = true
+                },Modifier.fillMaxWidth(),enabled = allowed && !s.loading && !s.saving && !color.busy) {
+                    Text("静音录像 · 16:9")
+                }
+                Text(if (!allowed) "请先开启相机再录像" else "沿用当前色彩，视频独立取景。录像时转屏或离开应用会结束录制。")
                 FrameOptions(settingsFrame, s.viewport, horizontal, openCustom, ::setFrame)
                 if (!s.free && (s.mode == Mode.FRAME || s.mode == Mode.POSE)) {
                     TextButton({ open(Menu.SELFIE) }) { Text("设置自动自拍") }

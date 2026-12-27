@@ -34,10 +34,19 @@ import kotlin.math.roundToInt
     }
 }
 
-@Composable internal fun ColorBar(state: ColorState, output: PhotoOutput, pick: () -> Unit) {
+@Composable internal fun ColorBar(state: ColorState, output: PhotoOutput, pick: () -> Unit, studio: Studio) {
     DisposableEffect(state) { onDispose { state.comparing = false } }
     Box(Modifier.fillMaxWidth().height(4.dp)) {
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+    if (state.target != null) {
+        Text(if (studio.ready) "对准要拍的场景，再点匹配" else "请先开启相机", color = lime)
+        Strip {
+            Button({ studio.session?.let { state.match(it,studio.shot.geometry) } },
+                enabled = studio.ready && !state.busy) { Text("匹配当前画面") }
+            TextButton(state::cancelMatch,enabled = !state.busy) { Text("取消配色") }
+        }
+        return
     }
     if (state.selected != null) {
         if (output == PhotoOutput.ORIGINAL) Text("仅保存原图，调色只用于预览", color = lime)
@@ -63,6 +72,7 @@ import kotlin.math.roundToInt
     }
     Strip {
         FilterChip(state.selected == null, state::reset, { Text("原色") }, enabled = !state.busy)
+        TextButton({ state.choosingReference = true }, enabled = !state.busy) { Text("参考配色") }
         TextButton(pick, enabled = !state.busy) { Text("导入 LUT") }
         TextButton({ state.managing = true }, enabled = !state.busy) { Text("管理") }
         for (entry in state.entries.sortedByDescending { it.favorite }) {

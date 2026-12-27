@@ -2,6 +2,7 @@ package com.frameguide
 
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14.*
+import android.opengl.EGLExt
 import android.opengl.EGLConfig
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES
@@ -21,15 +22,16 @@ import java.util.concurrent.Executor
 private val glHandler by lazy { Handler(HandlerThread("FrameGuide-LUT").apply { start() }.looper) }
 private val glExecutor = Executor { glHandler.post(it) }
 
-internal class LutPreview(initial: Grade, private val unavailable: () -> Unit) : SurfaceProcessor {
+internal class LutPreview(initial: Grade, private val video: Boolean = false, private val unavailable: () -> Unit) : SurfaceProcessor {
     @Volatile var grade = initial
-    val effect = object : CameraEffect(CameraEffect.PREVIEW, glExecutor, this@LutPreview, { fail() }) {}
+    private val targets = if (video) CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE else CameraEffect.PREVIEW
+    val effect = object : CameraEffect(targets, glExecutor, this@LutPreview, { fail() }) {}
     private var stopping = false
     private var inputs = 0
     private var renderer: LutRenderer? = null
     private val windows = mutableMapOf<SurfaceOutput,EGLSurface>()
 
-    private fun gpu() = renderer ?: LutRenderer().also { renderer = it; it.start() }
+    private fun gpu() = renderer ?: LutRenderer(video).also { renderer = it; it.start() }
     private fun fail() {
         if (stopping) return
         release()
@@ -57,7 +59,7 @@ internal class LutPreview(initial: Grade, private val unavailable: () -> Unit) :
                         stream.updateTexImage()
                         stream.getTransformMatrix(matrix)
                         val snapshot = grade
-                        for ((output, window) in windows) gl.draw(output, window, name, matrix, snapshot)
+                        for ((output, window) in windows) gl.draw(output, window, name, matrix, snapshot, stream.timestamp)
                     } catch (_: Exception) { fail() }
                     catch (_: OutOfMemoryError) { fail() }
                 }
@@ -113,7 +115,7 @@ internal class LutPreview(initial: Grade, private val unavailable: () -> Unit) :
     }
 }
 
-private class LutRenderer {
+private class LutRenderer(private val video: Boolean) {
     private val display = eglGetDisplay(EGL_DEFAULT_DISPLAY)
     private lateinit var config: EGLConfig
     private var context = EGL_NO_CONTEXT
@@ -132,7 +134,8 @@ private class LutRenderer {
         check(display != EGL_NO_DISPLAY && eglInitialize(display, IntArray(1), 0, IntArray(1), 0))
         val configs = arrayOfNulls<EGLConfig>(1)
         val args = intArrayOf(EGL_RENDERABLE_TYPE, 0x40, EGL_SURFACE_TYPE, EGL_WINDOW_BIT or EGL_PBUFFER_BIT,
-            EGL_RED_SIZE,8, EGL_GREEN_SIZE,8, EGL_BLUE_SIZE,8, EGL_ALPHA_SIZE,8, EGL_NONE)
+            EGL_RED_SIZE,8, EGL_GREEN_SIZE,8, EGL_BLUE_SIZE,8, EGL_ALPHA_SIZE,8) +
+            if (video) intArrayOf(EGLExt.EGL_RECORDABLE_ANDROID,EGL_TRUE,EGL_NONE) else intArrayOf(EGL_NONE)
         check(eglChooseConfig(display,args,0,configs,0,1,IntArray(1),0))
         config = checkNotNull(configs[0])
         context = eglCreateContext(display,config,EGL_NO_CONTEXT,intArrayOf(EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE),0)
@@ -198,7 +201,7 @@ private class LutRenderer {
     fun window(surface: Surface): EGLSurface =
         eglCreateWindowSurface(display,config,surface,end,0).also { check(it != EGL_NO_SURFACE) }
 
-    fun draw(output: SurfaceOutput, window: EGLSurface, name: Int, camera: FloatArray, grade: Grade) {
+    fun draw(output: SurfaceOutput, window: EGLSurface, name: Int, camera: FloatArray, grade: Grade, timestamp: Long) {
         current(window)
         output.updateTransformMatrix(transform,camera)
         glViewport(0,0,output.size.width,output.size.height)
@@ -219,6 +222,8 @@ private class LutRenderer {
             glActiveTexture(GL_TEXTURE0)
         }
         glDrawArrays(GL_TRIANGLES,0,3)
+        // 先传递相机帧的纳秒时间戳，避免用绘制完成时间作为编码时钟。
+        if (video) check(EGLExt.eglPresentationTimeANDROID(display,window,timestamp))
         check(glGetError() == GL_NO_ERROR && eglSwapBuffers(display,window))
     }
 

@@ -6,6 +6,9 @@ import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import androidx.camera.core.CameraSelector
@@ -45,6 +48,17 @@ internal class CameraSession(
         LutPreview(grade) { main.execute { if (!closed) onPreviewFailure() } }
     }
     fun updatePreview(grade: Grade) { lut?.grade = grade }
+    private class Sample(val frame: FrameGeometry, val result: CompletableDeferred<ColorProfile>)
+    private val pending = AtomicReference<Sample?>(null)
+    suspend fun sampleColor(frame: FrameGeometry): ColorProfile {
+        check(ready && !closed) { "请先开启相机" }
+        val request = Sample(frame,CompletableDeferred())
+        check(pending.compareAndSet(null,request)) { "正在采样" }
+        return try {
+            withTimeoutOrNull(3500) { request.result.await() } ?: error("取景超时，请重试")
+        } finally { pending.compareAndSet(request,null) }
+    }
+
     private val gate = FrameGate()
     private val clearPose = Runnable {
         onPose(emptyList())
@@ -124,6 +138,10 @@ internal class CameraSession(
                 // 锁定后保持特征坐标系不变。
                 val edge = if (scene != null) 480 else sampling.limit(thermal)
                 reader.detectFrame(proxy, width, height, front, edge) { image, joints ->
+                    pending.getAndSet(null)?.let { request ->
+                        try { request.result.complete(ColorProfile.sample(image,request.frame,front)) }
+                        catch (e: Exception) { request.result.completeExceptionally(e) }
+                    }
                     match = scene?.let { it to it.analyze(image, joints) }
                 }
             },
@@ -223,6 +241,7 @@ internal class CameraSession(
     fun close() {
         if (closed) return
         closed = true
+        pending.getAndSet(null)?.result?.completeExceptionally(IllegalStateException("取景已中断"))
         val old = tracker
         tracker = null
         old?.let { worker.execute(it::close) }

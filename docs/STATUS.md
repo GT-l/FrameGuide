@@ -1,6 +1,29 @@
 # 当前执行进度
 
-## 续接入口 · 摄影配方与器材预设（2026-12-27）
+## 续接入口 · C3 参考配色与静音录像（2026-12-27）
+
+**当前节点**　以 `3abaf63` 为基线，已完成 C3 的本机参考配色和静音录像开发。测试包沿用 `com.frameguide`、版本代码 4 和仓库自测签名。v0.3.1 的发布包保持原样。[使用说明](../README.md) · [技术约定](FRAMING_AND_COLOR.md) · [真机验收](TEST_MATRIX.md)
+
+|范围|入口与实现|验证边界|
+|---|---|---|
+|参考配色|「色彩 → 参考配色」，选图后对准场景点「匹配当前画面」。ColorMatch.kt、CameraSession.kt 与 LutStore.kt 处理下一帧原色、前置镜像、画幅偏移、17 阶色表和色彩库|合成冷暖、黑白、明暗、透明和裁切用例。不同场景、真实肤色、相机白平衡待测|
+|静音录像|「更多 → 静音录像 · 16:9」。VideoUi.kt、VideoSession.kt 和 LutPreview.kt 共用 CameraX 预览与录像效果，写入 Movies/FrameGuide。保留手动开启，支持录制前对比与超时恢复|状态机、效果目标、模拟界面和保存提示已测。相机、EGL 驱动、编码器、相册与生命周期须实测|
+|验收工具|scripts/check-video.py 检查 MP4 和 PTS。scripts/check-performance.py 汇总照片取景性能 CSV|脚本使用合成输入自测。读取日志不能证明真机持续预览帧率|
+
+### 本轮验证
+
+- 参考配色阶段 124 项、接入视频后 129 项、增加预览和录像目标检查后 131 项全部通过。使用 JDK 17 执行 `bash scripts/cloud-build.sh --offline clean '-Dorg.gradle.jvmargs=-Xmx3g -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=384m'` 从头构建，用时 2 分 42 秒。**19 个测试类共 131 项，零失败、错误或跳过**。Release 构建、签名、ZIP 对齐、12 个原生库 16 KiB 加载段、模型、压缩和权限检查均通过。工作区开发包 SHA-256 为 `00bd9df0f5b04cc5638c96ac5b823401d58fc9ad8a4251c3acd5ec214a020f5d`，GitHub 独立构建的摘要可能不同。
+- `python3 scripts/test-video.py` 在 FFmpeg 7.1.5 下 4 项通过。两个合成样片各 45 帧，30 FPS，分别为横屏和带 90° 旋转标记的竖屏。带音轨、方向不符和截断文件按预期被拒绝。`python3 scripts/test-performance.py` 的 3 项合成 CSV 测试通过。`python3 scripts/check-lut-gl.py` 使用 Mesa llvmpipe 离屏验证生产着色器的 0%、50%、100% 强度通过。
+- 工作区没有连接 Android 设备，未把软件模拟或合成视频记为真机实拍。未实现带声音的录像。当前权限仅相机、主动检查更新联网、请求安装更新。
+- 从旧版覆盖安装后，首次使用配方或模板会升级到 Room v2。旧包无法读取升级后的库，卸载会删除私有数据。不要靠卸载来回退需要保留模板及色表的设备。
+
+### 下次继续
+
+1. 先核对 `git status -sb`、`git log -3 --oneline` 与本节，保留工作区改动后拉取 main。环境见 [CLOUD.md](CLOUD.md)。
+2. 在设备上运行 T52–T57，优先看后置镜头原色与 LUT 的实拍对照、前置镜像、转屏、锁屏、相册完整解码与 20 分钟持续录制。复查 T34–T51 的画幅、拍摄时机、色彩库、配方及数据库升级。记录具体设备及证据。
+3. FG-304 需要授权样片回放，FG-601 需要 TalkBack 与单手操作验收，FG-602 需要连续实测，FG-701 需要核验 P0、许可和分发。没有真机验收结论前，保留实验功能说明。带声录制另行评估录音授权、音频中断、音画同步与权限门禁。
+
+## 摄影配方与器材预设（2026-12-27，历史记录）
 
 **当前节点**　基于 main 的 `582ad85` 开发。开发包使用原有测试签名与版本代码 4，没有修改 v0.3.1 发布标签。[使用说明](../README.md) · [技术约定](FRAMING_AND_COLOR.md) · [验收矩阵](TEST_MATRIX.md) · [构建环境](CLOUD.md)
 

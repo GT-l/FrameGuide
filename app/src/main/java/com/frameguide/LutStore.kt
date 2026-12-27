@@ -1,6 +1,7 @@
 package com.frameguide
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.runtime.*
@@ -73,7 +74,19 @@ internal class LutStore(context: Context) {
         return checkNotNull(resolver.openInputStream(uri)).use { add(it,name ?: "导入色彩.cube") }
     }
 
-    fun add(input: InputStream, name: String): Pair<LutEntry,CubeLut> {
+    fun addMatch(lut: CubeLut): Pair<LutEntry,CubeLut> {
+        require(lut.size == 17)
+        val text = buildString {
+            appendLine("LUT_3D_SIZE 17")
+            for (i in lut.data.indices step 4) {
+                append(lut.data[i]).append(' ').append(lut.data[i+1]).append(' ').appendLine(lut.data[i+2])
+            }
+        }
+        val title = java.text.SimpleDateFormat("MM-dd HH:mm:ss",java.util.Locale.ROOT).format(java.util.Date())
+        return text.byteInputStream().use { add(it,"参考 $title.cube","参考配色") }
+    }
+
+    fun add(input: InputStream, name: String, category: String = "导入"): Pair<LutEntry,CubeLut> {
         check(folder.isDirectory || folder.mkdirs())
         val id = UUID.randomUUID().toString()
         val dest = file(id)
@@ -91,7 +104,7 @@ internal class LutStore(context: Context) {
             }
             val cube = dest.inputStream().use(CubeLut::parse)
             val label = cube.title?.takeIf { it.isNotBlank() } ?: name.substringBeforeLast('.')
-            val entry = LutEntry.make(id,label.trim().take(48).ifBlank { "导入色彩" },"导入",cube)
+            val entry = LutEntry.make(id,label.trim().take(48).ifBlank { "导入色彩" },category,cube)
             save(entry)
             return entry to cube
         } catch (e: Exception) {
@@ -104,6 +117,30 @@ internal class LutStore(context: Context) {
 /** 只在本次打开相机期间应用上次选择的 LUT。已导入的文件与收藏保留在本机。 */
 internal class ColorState(context: Context, private val scope: CoroutineScope, private val message: (String) -> Unit) {
     private val store = LutStore(context)
+    private val resolver = context.applicationContext.contentResolver
+    var target by mutableStateOf<ColorProfile?>(null)
+        private set
+    var choosingReference by mutableStateOf(false)
+    fun cancelMatch() { target = null; choosingReference = false }
+    fun reference(uri: Uri) = readReference { ColorProfile.read(resolver,uri) }
+    fun reference(image: Bitmap) = readReference { ColorProfile.sample(image) }
+    private fun readReference(read: () -> ColorProfile) = launchTask("读取参考色彩失败") {
+        target = withContext(Dispatchers.IO) { read() }
+        choosingReference = false
+        opened = true
+    }
+    fun match(session: CameraSession, frame: FrameGeometry) = launchTask("配色失败") {
+        val reference = target ?: return@launchTask
+        val source = session.sampleColor(frame)
+        val (entry,lut) = withContext(Dispatchers.IO) { store.addMatch(source.match(reference)) }
+        refresh()
+        selected = entry.id
+        cube = lut
+        strength = .75f
+        comparing = false
+        target = null
+        message("配色已存入色彩库，可拖动调整强度")
+    }
     var entries by mutableStateOf(emptyList<LutEntry>())
         private set
     var selected by mutableStateOf<String?>(null)
@@ -125,6 +162,7 @@ internal class ColorState(context: Context, private val scope: CoroutineScope, p
         scope.launch {
             try { task() }
             catch (e: CancellationException) { throw e }
+            catch (_: OutOfMemoryError) { message("内存不足，请换用较小的文件") }
             catch (e: Exception) {
                 val detail = if (e is IllegalArgumentException || e is IllegalStateException) e.message else null
                 message(if (detail != null && detail.length <= 40) "$failure · $detail" else failure)

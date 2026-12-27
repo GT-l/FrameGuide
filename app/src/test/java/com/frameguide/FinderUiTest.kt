@@ -121,6 +121,46 @@ class FinderUiTest {
         button("5 秒").assertIsNotEnabled()
     }
 
+    @Test fun offlineVideoScreenLetsUserCompareAndExitButNeverStarts() {
+        val grade = Grade(CubeLut.preset("film"),.75f)
+        var exited = false
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val view = androidx.camera.view.PreviewView(activity)
+                activity.setContent {
+                    VideoFinder(activity,view,null,0,false,grade,"胶片") { exited = true }
+                }
+            }
+            button("开始录像").assertIsNotEnabled()
+            button("静音视频 · 胶片 · 75%").assertExists()
+            button("切原色").performClick()
+            button("静音视频 · 原色").assertExists()
+            button("恢复调色").performClick()
+            button("静音视频 · 胶片 · 75%").assertExists()
+            button("返回拍照").performClick()
+            ui.runOnIdle { org.junit.Assert.assertTrue(exited) }
+        }
+    }
+
+    @Test fun recordingRequiresCameraAndIsMarkedSilent() = launch {
+        button("更多").performClick()
+        button("静音录像 · 16:9").performScrollTo().assertIsNotEnabled()
+        button("请先开启相机再录像").assertExists()
+        button("关闭").performClick()
+        button("拍照").assertIsNotEnabled()
+    }
+
+    @Test fun matchExplainsLocalStorageBeforeOpeningPicker() = launch {
+        button("色彩").performClick()
+        button("参考配色").performScrollTo().performClick()
+        button("参考照片配色").assertExists()
+        button("选择配色照片").assertIsEnabled()
+        button("使用当前跟拍参考图").assertDoesNotExist()
+        button("关闭").performClick()
+        button("完成").performClick()
+        button("拍照").assertIsNotEnabled()
+    }
+
     @Test fun colorToolbarAppliesAndClearsWithoutCameraPermission() = launch {
         button("色彩").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("黑白").fetchSemanticsNodes().isNotEmpty() }

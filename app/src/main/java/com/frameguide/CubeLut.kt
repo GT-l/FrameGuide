@@ -116,21 +116,25 @@ internal class CubeLut private constructor(
         }
 
         /** 本机生成的原创色彩变换。 */
-        fun preset(id: String): CubeLut {
+        fun preset(id: String): CubeLut = generate { r,g,b ->
+            val y = .2126f*r + .7152f*g + .0722f*b
+            val gray = (y-.5f)*1.12f+.5f
+            when (id) {
+                "clear" -> floatArrayOf(.86f*r+.11f*y+.051f, .87f*g+.11f*y+.057f, .88f*b+.10f*y+.065f)
+                "film" -> floatArrayOf(.89f*r+.05f*y+.07f, .83f*g+.09f*y+.051f, .78f*b+.05f*y+.09f)
+                "cinema" -> floatArrayOf(1.06f*r+.16f*y-.11f, g+.035f-.04f*y, b+.12f-.24f*y)
+                "mono" -> floatArrayOf(gray,gray,gray)
+                else -> error("未知预设")
+            }
+        }
+
+        fun generate(transform: (Float,Float,Float) -> FloatArray): CubeLut {
             val n = 17
             val table = FloatArray(n*n*n*4)
             var i = 0
             for (blue in 0 until n) for (green in 0 until n) for (red in 0 until n) {
                 val r = red/16f; val g = green/16f; val b = blue/16f
-                val y = .2126f*r + .7152f*g + .0722f*b
-                val gray = (y-.5f)*1.12f+.5f
-                val rgb = when (id) {
-                    "clear" -> floatArrayOf(.86f*r+.11f*y+.051f, .87f*g+.11f*y+.057f, .88f*b+.10f*y+.065f)
-                    "film" -> floatArrayOf(.89f*r+.05f*y+.07f, .83f*g+.09f*y+.051f, .78f*b+.05f*y+.09f)
-                    "cinema" -> floatArrayOf(1.06f*r+.16f*y-.11f, g+.035f-.04f*y, b+.12f-.24f*y)
-                    "mono" -> floatArrayOf(gray,gray,gray)
-                    else -> error("未知预设")
-                }
+                val rgb = transform(r,g,b)
                 for (channel in rgb) table[i++] = channel
                 table[i++] = 1f
             }
