@@ -2,6 +2,19 @@ package com.frameguide
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -28,21 +41,46 @@ import java.util.Locale
 }
 
 @Composable internal fun Sheet(
-    title: String,
-    dismiss: () -> Unit,
-    secondary: @Composable () -> Unit = {},
+    title: String, dismiss: () -> Unit, secondary: @Composable () -> Unit = {},
     body: @Composable (Modifier) -> Unit
 ) {
-    Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.widthIn(max = 540.dp).fillMaxWidth(.95f).fillMaxHeight(.88f),
-            shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
-            Column(Modifier.padding(18.dp)) {
-                Text(title, style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(12.dp))
-                body(Modifier.weight(1f).fillMaxWidth())
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    secondary()
-                    TextButton(dismiss) { Text("关闭") }
+    val latestDismiss by rememberUpdatedState(dismiss)
+    Dialog(dismiss,DialogProperties(usePlatformDefaultWidth = false)) {
+        val density = LocalDensity.current
+        val threshold = with(density) { 75.dp.toPx() }
+        var offset by remember { mutableFloatStateOf(0f) }
+        var dragging by remember { mutableStateOf(false) }
+        val position by animateFloatAsState(offset,if (dragging) snap() else spring(.82f,560f),label = "sheet drag")
+        val enter = remember { Animatable(0f) }
+        LaunchedEffect(Unit) { enter.animateTo(1f,tween(235,easing = FastOutSlowInEasing)) }
+        Box(Modifier.fillMaxSize().imePadding(),contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.matchParentSize().clickable(remember { MutableInteractionSource() },null) {
+                latestDismiss()
+            }.clearAndSetSemantics {})
+            Surface(Modifier.widthIn(max = 580.dp).fillMaxWidth().fillMaxHeight(.93f).wrapContentHeight(Alignment.Bottom)
+                .graphicsLayer { translationY = (1-enter.value)*threshold+position; alpha = enter.value },
+                color = MaterialTheme.colorScheme.surface,shape = RoundedCornerShape(topStart = 29.dp,topEnd = 29.dp)) {
+                Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 18.dp)) {
+                    Column(Modifier.fillMaxWidth().pointerInput(threshold) {
+                        detectVerticalDragGestures(
+                            onDragStart = { dragging = true },
+                            onDragEnd = {
+                                dragging = false
+                                if (offset >= threshold) latestDismiss()
+                                offset = 0f
+                            },
+                            onDragCancel = { dragging = false; offset = 0f }
+                        ) { change,dy -> change.consume(); offset = (offset+dy).coerceAtLeast(0f) }
+                    },horizontalAlignment = Alignment.CenterHorizontally) {
+                        Spacer(Modifier.height(9.dp))
+                        Box(Modifier.size(38.dp,5.dp).background(Color(0xff616167),CircleShape))
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),verticalAlignment = Alignment.CenterVertically) {
+                            Text(title,Modifier.weight(1f),fontSize = 22.sp,fontWeight = FontWeight.Bold)
+                            secondary()
+                            SymbolButton(Mark.CLOSE,"关闭") { latestDismiss() }
+                        }
+                    }
+                    body(Modifier.weight(1f,fill = false).fillMaxWidth())
                 }
             }
         }
@@ -57,15 +95,15 @@ import java.util.Locale
 }
 
 @Composable internal fun Choice(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = change),
+    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).toggleable(checked, role = Role.Switch, onValueChange = change),
         verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        Switch(checked, null)
+        Switch(checked,null,colors = SwitchDefaults.colors(checkedTrackColor = mint,checkedThumbColor = Color.Black))
     }
 }
 
 @Composable private fun Categories(value: String, options: List<String>, select: (String) -> Unit) {
-    Strip { options.forEach { FilterChip(value == it, { select(it) }, { Text(it) }) } }
+    Strip { options.forEach { Segment(it,value == it) { select(it) } } }
 }
 
 @Composable internal fun SavePanel(template: Template, photo: Bitmap?, close: () -> Unit, saved: (Long) -> Unit) {
@@ -77,9 +115,9 @@ import java.util.Locale
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
     Panel("保存到模板库", { if (!busy) close() }) {
-        OutlinedTextField(title, { title = it.take(40) }, label = { Text("模板名称") }, singleLine = true)
+        OutlinedTextField(title, { title = it.take(40) }, Modifier.fillMaxWidth(), shape = panelShape, label = { Text("模板名称") }, singleLine = true)
         Categories(category, categories) { category = it }
-        Text("仅在本机保存姿势、轮廓和编辑参数。删除模板会同时删除小图。")
+        Note("默认只保存姿势和编辑参数，原图留在相册。")
         if (photo != null) Choice("附带参考小图（最长边 384 px）", thumb) { thumb = it }
         if (error) Text("保存失败，请检查存储空间。原有模板已保留。")
         Button({
@@ -103,11 +141,11 @@ import java.util.Locale
                 catch (_: Exception) { error = true }
                 finally { busy = false }
             }
-        }, enabled = !busy && title.isNotBlank() && (template.joints.isNotEmpty() || thumb)) { Text("保存") }
+        }, Modifier.fillMaxWidth().heightIn(min = 50.dp), enabled = !busy && title.isNotBlank() && (template.joints.isNotEmpty() || template.outline.isNotEmpty() || thumb)) { Text("保存") }
     }
 }
 
-@Composable internal fun LibraryPanel(close: () -> Unit, recipes: () -> Unit, apply: (Template, Bitmap?, Long) -> Unit) {
+@Composable internal fun LibraryPanel(close: () -> Unit, importPhoto: () -> Unit, apply: (Template, Bitmap?, Long) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf(emptyList<StudioDatabase.Entry>()) }
@@ -127,7 +165,13 @@ import java.util.Locale
                     val result = store.task()
                     result to if (result == null) store.list() else emptyList()
                 }
-                if (result != null) apply(result.first, result.second, result.third) else entries = list
+                if (result != null) apply(result.first, result.second, result.third) else {
+                    entries = list
+                    if (list.isEmpty()) {
+                        query = ""
+                        category = "全部"
+                    }
+                }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = true }
             finally { busy = false }
@@ -141,30 +185,55 @@ import java.util.Locale
     }) { modifier ->
         LazyColumn(modifier) {
             item {
-                OutlinedTextField(query, { query = it }, label = { Text("搜索名称") }, singleLine = true)
-                TextButton(recipes, enabled = !busy) { Text("摄影配方") }
-                Categories(category, listOf("全部","收藏") + categories) { category = it }
+                Button(importPhoto,Modifier.fillMaxWidth().heightIn(min = 50.dp),enabled = !busy) {
+                    Glyph(Mark.PHOTO,Color.Black,20.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("导入单人参考照")
+                }
+                Note("选择关节清晰的单人照片，仅在本机分析。")
+                if (entries.isNotEmpty()) {
+                    OutlinedTextField(query,{ query = it },Modifier.fillMaxWidth(),shape = panelShape,
+                        label = { Text("搜索名称") },singleLine = true)
+                    Categories(category,listOf("全部","收藏") + categories) { category = it }
+                } else SectionLabel("试试内置姿势")
                 if (error) Text("模板读取或写入失败，请检查版本和剩余空间。")
             }
             items(listOf("自然站姿" to "站姿", "放松坐姿" to "坐姿").filter { show(it.first,it.second,false) }) {
-                OutlinedButton({ apply(preset(it.second == "坐姿"), null, if (it.second == "坐姿") SITTING else STANDING) }, Modifier.fillMaxWidth()) {
-                    Text("示例 · ${it.first}")
+                val seated = it.second == "坐姿"
+                val pose = remember(seated) { preset(seated) }
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth().clip(panelShape).background(card)
+                    .clickable(enabled = !busy) { apply(pose,null,if (seated) SITTING else STANDING) }
+                    .padding(14.dp),verticalAlignment = Alignment.CenterVertically) {
+                    PoseSymbol(pose)
+                    Spacer(Modifier.width(16.dp))
+                    Text(it.first,Modifier.weight(1f),fontWeight = FontWeight.SemiBold)
+                    Glyph(Mark.RIGHT,secondaryText,17.dp)
                 }
             }
             items(entries.filter { show(it.title, it.category, it.favorite) }, key = { it.id }) { row ->
-                HorizontalDivider()
-                TextButton({ access {
-                    val record = checkNotNull(load(row.id))
-                    Triple(Template.decode(record.version, record.geometry), record.thumbnail?.let {
-                        checkNotNull(BitmapFactory.decodeByteArray(it, 0, it.size))
-                    }, record.id)
-                } }, enabled = !busy) { Text("${row.category} · ${row.title}  套用") }
-                Strip {
-                    TextButton({ access { toggle(row.id); null } }) { Text(if (row.favorite) "取消收藏" else "收藏") }
-                    TextButton({ confirm = row.id }) { Text("删除") }
+                Spacer(Modifier.height(8.dp))
+                Group {
+                    LinkRow(Mark.POSE,row.title,row.category,enabled = !busy) {
+                        access {
+                            val record = checkNotNull(load(row.id))
+                            Triple(Template.decode(record.version, record.geometry), record.thumbnail?.let {
+                                checkNotNull(BitmapFactory.decodeByteArray(it,0,it.size))
+                            },record.id)
+                        }
+                    }
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton({ access { toggle(row.id); null } },enabled = !busy) {
+                            Text(if (row.favorite) "取消收藏" else "收藏")
+                        }
+                        TextButton({ confirm = row.id },enabled = !busy) {
+                            Text("删除",color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                 }
             }
-            if (entries.isEmpty() && !busy && !error) item { Text("尚未保存自定义模板") }
+            if (entries.isEmpty() && !busy && !error) item { Note("保存的模板会显示在这里。") }
         }
     }
     confirm?.let { id ->
@@ -186,8 +255,8 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
 ) {
     var selected by remember { mutableStateOf(active) }
     Panel("镜头与标定", close) {
-        Strip { profiles.forEach { item ->
-            FilterChip(selected == item, { selected = item }, { Text(item.name) })
+        if (profiles.size > 1 || selected !in profiles) Strip { profiles.forEach { item ->
+            Segment(item.name,selected == item) { selected = item }
         } }
         key(selected) {
             val labels = listOf("名称", "传感器宽 mm", "传感器高 mm", "实际焦距 mm", "最大光圈 f/",
@@ -206,49 +275,100 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
                     values[4].toDouble(), values[5].toDouble(), portrait, values[6].toDouble(), values[7].toDouble(),
                     values[8].takeIf { it.isNotBlank() }?.toDouble(), values[9].takeIf { it.isNotBlank() }?.toDouble(), moving)
             }.isSuccess
-            Text("编辑当前器材，修改名称可另存。焦距使用镜头标注的实际值。")
-            Text("传感器预设 · 选择后仍可编辑尺寸和名称")
-            Strip {
-                for (sensor in SensorFormat.entries) {
-                    FilterChip(values[1].toDoubleOrNull() == sensor.width && values[2].toDoubleOrNull() == sensor.height, {
-                        values[1] = sensor.width.toString()
-                        values[2] = sensor.height.toString()
-                        values[0] = "${sensor.label} · ${values[3].take(12)} mm"
-                    }, { Text(sensor.label) })
+            var page by remember { mutableIntStateOf(0) }
+            var confirm by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceEvenly) {
+                listOf("器材","标定","景深与曝光").forEachIndexed { index,label ->
+                    Segment(label,index == page) { page = index }
                 }
             }
-            labels.forEachIndexed { i, label ->
-                OutlinedTextField(values[i], { values[i] = it.take(32) }, label = { Text(label) }, singleLine = true,
+            @Composable fun field(i: Int, modifier: Modifier = Modifier) {
+                OutlinedTextField(values[i],{ values[i] = it.take(32) },modifier,shape = RoundedCornerShape(14.dp),
+                    label = { Text(labels[i]) },singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = if (i in 1..8) KeyboardType.Decimal else KeyboardType.Text))
             }
-            Choice("目标相机竖构图", portrait) { portrait = it }
-            Choice("运动主体", moving) { moving = it }
-            if (valid) {
-                val d = gear.depth()
-                Text("目标视场 ${gear.horizontal.pretty()}° × ${gear.vertical.pretty()}°\n超焦距 ${d.hyperfocal.pretty()} m")
-                Text(if (d.near == null) "缺少拍摄距离，无法计算景深" else
-                    "清晰范围约 ${d.near.pretty()} m 至 ${d.far?.let { it.pretty()+" m" } ?: "无穷远"}")
-                Text(gear.exposure() + " · 参数仅供参考")
-            } else Text("请检查数值、拍摄距离和光圈范围")
-            HorizontalDivider()
-            Text("$camera · 让已知宽度的平面刚好填满预览横向，保持镜头正对中心。两项用相同单位。")
-            OutlinedTextField(span, { span = it }, label = { Text("平面宽度") }, singleLine = true)
-            OutlinedTextField(distance, { distance = it }, label = { Text("手机到平面距离") }, singleLine = true)
-            TextButton({
-                val w = span.toDoubleOrNull() ?: 0.0
-                val d = distance.toDoubleOrNull() ?: 0.0
-                if (w > 0 && d > 0) angle = fov(w,d).pretty()
-            }, enabled = (span.toDoubleOrNull() ?: 0.0) > 0 && (distance.toDoubleOrNull() ?: 0.0) > 0) { Text("计算手机视场") }
-            OutlinedTextField(angle, { angle = it }, label = { Text("手机水平视场 °（留空取消）") }, singleLine = true)
-            Button({
-                save(profiles.filterNot { it.name == gear.name } + gear, gear, angle.toDoubleOrNull())
-            }, enabled = valid && (angle.isBlank() || angle.toDoubleOrNull()?.let { it in 1.0..175.0 } == true)) {
-                Text("保存并预览")
+            when(page) {
+                0 -> {
+                    SectionLabel("传感器预设")
+                    Column(Modifier.fillMaxWidth().background(card,panelShape)) {
+                        val screen = LocalConfiguration.current
+                        val columns = if (screen.screenWidthDp < 360 || screen.fontScale > 1.25f) 2 else 4
+                        for (group in SensorFormat.entries.chunked(columns)) Row(Modifier.fillMaxWidth()) {
+                            for (sensor in group) Segment(sensor.label,
+                                values[1].toDoubleOrNull() == sensor.width && values[2].toDoubleOrNull() == sensor.height,
+                                Modifier.weight(1f)) {
+                                values[1] = sensor.width.toString(); values[2] = sensor.height.toString()
+                                values[0] = "${sensor.label} · ${values[3].take(12)} mm"
+                            }
+                        }
+                    }
+                    field(0,Modifier.fillMaxWidth())
+                    for (i in listOf(1,3)) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        field(i,Modifier.weight(1f));field(i+1,Modifier.weight(1f))
+                    }
+                    Group { Choice("目标相机竖构图",portrait) { portrait = it } }
+                    Note("修改名称可另存器材。焦距请填镜头标注的实际值。")
+                }
+                1 -> {
+                    SectionLabel(camera)
+                    Note("让已知宽度的平面填满预览横向，镜头正对中心。下方两项使用同一单位。")
+                    val keys = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(span,{ span = it },Modifier.weight(1f),label = { Text("平面宽度") },
+                            keyboardOptions = keys,singleLine = true,shape = panelShape)
+                        OutlinedTextField(distance,{ distance = it },Modifier.weight(1f),label = { Text("手机到平面距离") },
+                            keyboardOptions = keys,singleLine = true,shape = panelShape)
+                    }
+                    val w = span.toDoubleOrNull() ?: 0.0
+                    val d = distance.toDoubleOrNull() ?: 0.0
+                    TextButton({ angle = fov(w,d).pretty() },enabled = w > 0 && d > 0) { Text("计算手机视场") }
+                    OutlinedTextField(angle,{ angle = it },Modifier.fillMaxWidth(),label = { Text("手机水平视场 °（留空取消）") },
+                        keyboardOptions = keys,singleLine = true,shape = panelShape)
+                }
+                else -> {
+                    for (i in listOf(5,7)) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        field(i,Modifier.weight(1f));field(i+1,Modifier.weight(1f))
+                    }
+                    field(9,Modifier.fillMaxWidth())
+                    Group { Choice("运动主体",moving) { moving = it } }
+                    if (valid) {
+                        val d = gear.depth()
+                        Text("超焦距 ${d.hyperfocal.pretty()} m")
+                        Text(if (d.near == null) "填入拍摄距离可计算景深" else
+                            "清晰范围约 ${d.near.pretty()} m 至 ${d.far?.let { it.pretty()+" m" } ?: "无穷远"}")
+                        Note(gear.exposure()+" · 参数仅供参考")
+                    }
+                }
             }
-            TextButton({
+            val angleValid = angle.isBlank() || angle.toDoubleOrNull()?.let { it in 1.0..175.0 } == true
+            if (!valid) Text("请检查器材数值、拍摄距离和光圈范围",color = MaterialTheme.colorScheme.error)
+            else if (!angleValid) Text("请在标定中输入 1° 至 175° 的视场",color = MaterialTheme.colorScheme.error)
+            else Note("目标视场 ${gear.horizontal.pretty()}° × ${gear.vertical.pretty()}°")
+            Button({ save(profiles.filterNot { it.name == gear.name } + gear,gear,angle.toDoubleOrNull()) },
+                Modifier.fillMaxWidth().heightIn(min = 50.dp),enabled = valid && angleValid) { Text("保存并预览") }
+            if (page == 0 && selected in profiles && profiles.size > 1)
+                TextButton({ confirm = true }) { Text("删除当前器材",color = MaterialTheme.colorScheme.error) }
+            if (confirm) ConfirmRemoval("删除「${selected.name}」？",{ confirm = false }) {
                 val rest = profiles - selected
-                save(rest, rest.first(), calibration)
-            }, enabled = selected in profiles && profiles.size > 1) { Text("删除当前器材") }
+                save(rest,rest.first(),calibration)
+            }
         }
+    }
+}
+
+@Composable internal fun ConfirmRemoval(title: String, cancel: () -> Unit, remove: () -> Unit) {
+    AlertDialog(onDismissRequest = cancel,title = { Text(title) },
+        dismissButton = { TextButton(cancel) { Text("取消") } },
+        confirmButton = { TextButton(remove) { Text("确认删除",color = MaterialTheme.colorScheme.error) } })
+}
+
+@Composable private fun PoseSymbol(template: Template) {
+    Canvas(Modifier.size(56.dp,72.dp).background(ink,RoundedCornerShape(12.dp)).padding(5.dp)) {
+        fun point(i: Int) = template.joints[i].let { androidx.compose.ui.geometry.Offset(it.x*size.width,it.y*size.height) }
+        for ((a,b) in links) if (template.joints[a].confidence > .5f && template.joints[b].confidence > .5f) {
+            drawLine(gold,point(a),point(b),1.5.dp.toPx())
+            drawCircle(Color.White,1.55.dp.toPx(),point(b))
+        }
+        drawCircle(gold,3.4.dp.toPx(),point(0))
     }
 }

@@ -1,6 +1,11 @@
 package com.frameguide
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
@@ -48,72 +53,96 @@ internal fun Modifier.insideFrame(geometry: FrameGeometry) = layout { measurable
     }
 }
 
-@Composable internal fun RatioBar(settings: FrameSettings, change: (FrameSettings) -> Unit,
-                                 custom: () -> Unit) {
-    Strip {
-        PhotoRatio.entries.forEach { option ->
-            FilterChip(settings.ratio == option, {
-                if (option == PhotoRatio.CUSTOM) custom() else change(settings.select(option))
-            }, { Text(option.label) })
+@Composable internal fun FrameTray(
+    settings: FrameSettings, change: (FrameSettings) -> Unit, details: (Boolean) -> Unit, done: () -> Unit
+) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceEvenly) {
+        for (ratio in listOf(PhotoRatio.STANDARD,PhotoRatio.WIDE,PhotoRatio.SQUARE,PhotoRatio.FULL,PhotoRatio.SOCIAL)) {
+            Segment(ratio.label,ratio == settings.ratio) { change(settings.select(ratio)) }
         }
+    }
+    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly) {
+        TextButton({ details(false) }) { Text("全部比例") }
+        TextButton({ details(true) }) { Text("自定义") }
+        TextButton(done) { Text("完成") }
     }
 }
 
 @Composable internal fun FrameOptions(settings: FrameSettings, viewport: IntSize,
                                      horizontal: Boolean, openCustom: Boolean, change: (FrameSettings) -> Unit) {
     var custom by rememberSaveable { mutableStateOf(openCustom || settings.ratio == PhotoRatio.CUSTOM) }
-    Text("照片比例 · 左右滑动查看更多")
-    RatioBar(settings, { custom = false; change(it) }, { custom = true })
+    var w by rememberSaveable { mutableStateOf(settings.width.toString()) }
+    var h by rememberSaveable { mutableStateOf(settings.height.toString()) }
     if (custom) {
-        var w by rememberSaveable { mutableStateOf(settings.width.toString()) }
-        var h by rememberSaveable { mutableStateOf(settings.height.toString()) }
         val width = w.toFloatOrNull() ?: 0f
         val height = h.toFloatOrNull() ?: 0f
-        val valid = FrameSettings.validDimensions(width, height)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val valid = FrameSettings.validDimensions(width,height)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val keys = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-            OutlinedTextField(w, { w = it }, Modifier.weight(1f), label = { Text("宽") },
-                keyboardOptions = keys, singleLine = true)
-            OutlinedTextField(h, { h = it }, Modifier.weight(1f), label = { Text("高") },
-                keyboardOptions = keys, singleLine = true)
+            OutlinedTextField(w,{ w = it.take(12) },Modifier.weight(1f),label = { Text("宽") },
+                keyboardOptions = keys,singleLine = true,shape = panelShape)
+            OutlinedTextField(h,{ h = it.take(12) },Modifier.weight(1f),label = { Text("高") },
+                keyboardOptions = keys,singleLine = true,shape = panelShape)
         }
-        if (!valid) Text("宽高各填 0.01 至 10000，比例限 1:4 到 4:1", color = MaterialTheme.colorScheme.error)
-        Button({ change(settings.copy(width = width, height = height).select(PhotoRatio.CUSTOM)) },
-            enabled = valid) { Text("应用自定义比例") }
+        if (!valid) Text("宽高各填 0.01 至 10000，比例限 1:4 到 4:1",color = MaterialTheme.colorScheme.error)
+        Button({
+            change(settings.copy(width = width,height = height).select(PhotoRatio.CUSTOM))
+            custom = false
+        },Modifier.fillMaxWidth(),enabled = valid) { Text("应用自定义比例") }
+    }
+    SectionLabel("照片比例")
+    val screen = LocalConfiguration.current
+    val columns = ((screen.screenWidthDp.coerceAtMost(580)-36)/(27 + 46*screen.fontScale)).toInt().coerceIn(2,4)
+    Column(Modifier.background(card,androidx.compose.foundation.shape.RoundedCornerShape(18.dp))) {
+        for (group in PhotoRatio.entries.chunked(columns)) Row(Modifier.fillMaxWidth()) {
+            for (ratio in group) Segment(ratio.label,
+                if (custom) ratio == PhotoRatio.CUSTOM else settings.ratio == ratio,Modifier.weight(1f)) {
+                custom = ratio == PhotoRatio.CUSTOM
+                if (!custom) change(settings.select(ratio))
+            }
+            repeat(columns-group.size) { Spacer(Modifier.weight(1f)) }
+        }
     }
     if (settings.ratio != PhotoRatio.FILL && settings.ratio != PhotoRatio.SQUARE) {
-        Strip {
-            for (d in FrameDirection.entries) {
-                FilterChip(d == settings.direction, { change(settings.copy(direction = d, offset = .5f)) }, { Text(d.label) })
+        SectionLabel("方向")
+        Group { Strip {
+            for (d in FrameDirection.entries) Segment(d.label,d == settings.direction) {
+                change(settings.copy(direction = d,offset = .5f))
             }
-        }
+        } }
     }
     if (viewport.width > 0 && viewport.height > 0) {
-        val b = settings.geometry(horizontal).box(viewport.width, viewport.height)
+        val b = settings.geometry(horizontal).box(viewport.width,viewport.height)
         if (b.size != viewport) {
-            Text("框外显示")
-            Strip {
-                for (m in FrameMask.entries) {
-                    FilterChip(m == settings.mask, { change(settings.copy(mask = m)) }, { Text(m.label) })
+            SectionLabel("框外显示")
+            Group {
+                Strip {
+                    for (m in FrameMask.entries) Segment(m.label,m == settings.mask) { change(settings.copy(mask = m)) }
+                }
+                val axis = if (b.width < viewport.width) "左 → 右" else "上 → 下"
+                Text("裁切位置 · $axis",style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Slider(settings.offset,{ change(settings.copy(offset = it)) },
+                        Modifier.weight(1f).semantics { contentDescription = "裁切位置" })
+                    TextButton({ change(settings.copy(offset = .5f)) }) { Text("居中") }
                 }
             }
-            val axis = if (b.width < viewport.width) "左 → 右" else "上 → 下"
-            Text("裁切位置 · $axis")
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Slider(settings.offset, { change(settings.copy(offset = it)) },
-                    Modifier.weight(1f).semantics { contentDescription = "裁切位置" })
-                TextButton({ change(settings.copy(offset = .5f)) }) { Text("居中") }
+        }
+    }
+    SectionLabel("保存到相册")
+    Group {
+        for (o in PhotoOutput.entries) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .selectable(settings.output == o,role = androidx.compose.ui.semantics.Role.RadioButton) {
+                    change(settings.copy(output = o))
+                },verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(o.label,Modifier.weight(1f))
+                if (settings.output == o) Glyph(Mark.CHECK,gold,20.dp)
             }
         }
     }
-    Text("保存到相册")
-    Strip {
-        for (o in PhotoOutput.entries) {
-            FilterChip(o == settings.output, { change(settings.copy(output = o)) }, { Text(o.label) })
-        }
-    }
-    if (settings.output != PhotoOutput.CROP) Text("原图包含框外内容。没有裁切时仅保存一张。")
-    TextButton({ custom = false; change(FrameSettings()) }) { Text("恢复默认画幅") }
+    if (settings.output != PhotoOutput.CROP) Note("原图包含框外内容。无裁切且未调色时只保存一张。")
+    TextButton({ custom = false; w = "3.0"; h = "2.0"; change(FrameSettings()) }) { Text("恢复默认画幅") }
 }
 
 /** 裁切框仅在一条轴上有移动余量。拖动期间不要重启 pointerInput。 */

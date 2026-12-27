@@ -1,6 +1,10 @@
 package com.frameguide
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,7 +21,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import kotlin.math.*
 
-internal val lime = Color(0xffd7ff65)
+internal val lime = gold
 
 internal fun Modifier.editGesture(s: Studio): Modifier = pointerInput(s.mode, s.photo) {
     if (s.mode != Mode.POSE) return@pointerInput
@@ -123,12 +127,12 @@ internal fun Modifier.editGesture(s: Studio): Modifier = pointerInput(s.mode, s.
 }
 
 @Composable internal fun BoxScope.Guidance(s: Studio, label: String) {
-    if (s.free && s.ready && s.error.isEmpty() && !s.loading) return
+    if (s.free && s.ready && s.error.isEmpty() && !s.loading && !s.saving) return
     val poseMode = s.mode == Mode.POSE
     val text = when {
         s.saving -> "正在保存照片…"
         s.countdown != null -> "即将自动拍摄"
-        s.canShootNow -> "✓ 可以拍了 · 点下方快门"
+        s.canShootNow -> "可以拍了 · 点快门"
         s.phase != CapturePhase.ADJUST && s.ready && s.error.isEmpty() -> when {
             s.seconds != 0 && listOf(0,11,12,23,24).any { (s.current.getOrNull(it)?.confidence ?: 0f) < .6f } ->
                 "自拍请露出脸、双肩和髋部"
@@ -137,47 +141,94 @@ internal fun Modifier.editGesture(s: Studio): Modifier = pointerInput(s.mode, s.
         }
         else -> label
     }
-    val badge = Modifier.background(if (s.canShootNow) lime else Color.Black.copy(.82f),
-        RoundedCornerShape(16.dp)).padding(12.dp,7.dp)
-    Column(Modifier.align(Alignment.TopCenter).padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(text, badge.semantics { liveRegion = LiveRegionMode.Polite },
-            color = if (s.canShootNow) Color.Black else Color.White)
-        if (s.phase == CapturePhase.HOLD && s.seconds == 0) {
-            LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.width(120.dp))
+    val ready = s.canShootNow && !s.loading
+    val bg by animateColorAsState(if (ready) mint else Color(0xe51e1e22),tween(160),label = "guidance")
+    val pop by animateFloatAsState(if (ready) 1.04f else 1f,spring(.62f,480f),label = "ready")
+    val progress by animateFloatAsState(if (s.phase == CapturePhase.HOLD) s.progress else 0f,tween(90),label = "hold")
+    val badge = Modifier.background(Color.Black.copy(.72f),RoundedCornerShape(18.dp)).padding(13.dp,7.dp)
+    Column(Modifier.align(Alignment.TopCenter).padding(9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.graphicsLayer { scaleX = pop; scaleY = pop }
+            .background(bg,RoundedCornerShape(22.dp)).padding(15.dp,9.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (ready) Glyph(Mark.CHECK,Color.Black,18.dp)
+            else if (s.phase == CapturePhase.HOLD && s.seconds == 0)
+                CircularProgressIndicator(progress = { progress },modifier = Modifier.size(18.dp),
+                    color = gold,trackColor = Color.White.copy(.25f),strokeWidth = 2.dp)
+            Text(text,color = if (ready) Color.Black else Color.White,fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,textAlign = TextAlign.Center)
         }
         if (poseMode && s.showScore && s.tip.score != null && s.error.isEmpty()) {
-            Text("${s.tip.score} 分 · ${s.tip.details}", badge, color = if (s.canShootNow) Color.Black else lime, style = MaterialTheme.typography.labelMedium)
+            Text("${s.tip.score} 分 · ${s.tip.details}", badge, color = gold, style = MaterialTheme.typography.labelMedium)
         }
     }
-    s.countdown?.let { Text("$it", Modifier.align(Alignment.Center).then(badge).semantics {
-        liveRegion = LiveRegionMode.Assertive
-        contentDescription = "倒计时 $it 秒"
-    }, color = lime,
-        style = MaterialTheme.typography.displayLarge) }
+    s.countdown?.let { count ->
+        key(count) {
+            val pulse = remember { Animatable(1.24f) }
+            LaunchedEffect(Unit) { pulse.animateTo(1f,tween(270)) }
+            Text("$count",Modifier.align(Alignment.Center).graphicsLayer { scaleX=pulse.value;scaleY=pulse.value }
+                .then(badge).semantics {
+                    liveRegion = LiveRegionMode.Assertive
+                    contentDescription = "倒计时 $count 秒"
+                },color = gold, fontWeight = FontWeight.Bold,style = MaterialTheme.typography.displayLarge)
+        }
+    }
 }
 
-@Composable internal fun EditBar(s: Studio) {
+@Composable internal fun EditBar(s: Studio, open: (Menu) -> Unit) {
+    val t = s.template ?: return
+    val layers = Layer.entries.filter { when (it) {
+        Layer.PHOTO -> s.photo != null
+        Layer.OUTLINE -> t.outline.isNotEmpty()
+        Layer.BONES -> t.joints.isNotEmpty()
+    } }
+    Row(Modifier.widthIn(max = 460.dp).fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically) {
+        SymbolButton(Mark.POSE,"模板") { open(Menu.LIBRARY) }
+        if (layers.size > 1) TextButton({
+            s.layer = layers[(layers.indexOf(s.layer)+1)%layers.size]
+        }) { Text(s.layer.label); Glyph(Mark.STACK,gold,16.dp) }
+        SymbolButton(Mark.MIRROR,"镜像",t.place.mirror) {
+            s.checkpoint(); s.edit { it.copy(mirror = !it.mirror) }
+        }
+        SymbolButton(Mark.UNDO,"撤销",enabled = s.canUndo) { s.undo() }
+        TextButton({ open(Menu.EDIT) }) { Text("微调") }
+        SymbolButton(Mark.SAVE,"保存模板",enabled = !s.saving && (s.photo != null || t.joints.isNotEmpty() || t.outline.isNotEmpty())) {
+            open(Menu.SAVE)
+        }
+    }
+}
+
+@Composable internal fun PoseAdjustments(s: Studio, close: () -> Unit) {
     val t = s.template ?: return
     var dragging by remember { mutableStateOf(false) }
-    Strip {
-        Layer.entries.forEach { layer ->
-            val enabled = when (layer) {
-                Layer.PHOTO -> s.photo != null
-                Layer.OUTLINE -> t.outline.isNotEmpty()
-                Layer.BONES -> t.joints.isNotEmpty()
-            }
-            if (enabled) FilterChip(s.layer == layer, { s.layer = layer }, { Text(layer.label) })
+    Column(Modifier.fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("透明度",fontSize = 14.sp)
+            Slider(t.place.opacity,{ value ->
+                if (!dragging) s.checkpoint()
+                dragging = true
+                s.edit { it.copy(opacity = value) }
+            },Modifier.weight(1f).semantics { contentDescription = "参考透明度" },
+                valueRange = .1f..1f,onValueChangeFinished = { dragging = false })
+            TextButton(close) { Text("完成") }
         }
-        TextButton({ s.checkpoint(); s.edit { it.copy(mirror = !it.mirror) } }) { Text("镜像") }
-        TextButton({ s.undo() }, enabled = s.canUndo) { Text("撤销") }
-        TextButton({ s.checkpoint(); s.edit { Placement() } }) { Text("复位") }
-        Slider(t.place.opacity, { value ->
-            if (!dragging) s.checkpoint()
-            dragging = true
-            s.edit { it.copy(opacity = value) }
-        }, Modifier.width(140.dp).semantics { contentDescription = "参考透明度" },
-            valueRange = .1f..1f, onValueChangeFinished = { dragging = false })
-        TextButton({ s.cancel(); s.menu = Menu.SAVE }, enabled = t.joints.isNotEmpty()) { Text("保存模板") }
-        TextButton({ s.load(null, null) }) { Text("移除") }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly) {
+            for ((label,delta) in listOf("左移" to (-.02f to 0f),"右移" to (.02f to 0f),
+                "上移" to (0f to -.02f),"下移" to (0f to .02f),"缩小" to (0f to 0f),"放大" to (0f to 0f))) {
+                Press(label,action = {
+                    s.checkpoint()
+                    s.edit { it.move(delta.first,delta.second,when(label) { "缩小" -> .95f; "放大" -> 1.05f; else -> 1f }) }
+                }) {
+                    Text(when(label) { "左移"->"←";"右移"->"→";"上移"->"↑";"下移"->"↓";"缩小"->"−";else->"+" },
+                        color = Color.White,fontSize = 22.sp)
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly) {
+            TextButton({ s.undo() },enabled = s.canUndo) { Text("撤销") }
+            TextButton({ s.checkpoint(); s.edit { Placement() } }) { Text("复位") }
+            TextButton({ s.load(null,null) }) { Text("移除参考",color = MaterialTheme.colorScheme.error) }
+        }
     }
 }

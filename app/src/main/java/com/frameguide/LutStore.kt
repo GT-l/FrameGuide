@@ -22,10 +22,10 @@ internal data class LutEntry(
     companion object {
         val defaults = linkedMapOf("clear" to "清透", "film" to "胶片", "cinema" to "青橙", "mono" to "黑白")
         // 统一的冷暖色、肤色与灰阶色卡。缩略图不需要访问用户照片。
-        fun make(id: String, name: String, category: String, lut: CubeLut): LutEntry {
-            val card = listOf(0x8bcee5,0xffd8ac,0xc78365,0x77432e,0x628558,0x1a4444,
+        val chart = listOf(0x8bcee5,0xffd8ac,0xc78365,0x77432e,0x628558,0x1a4444,
                 0xfdedf1,0xcfcfcf,0x9e9e9e,0x666666,0x404040,0x121212)
-            return LutEntry(id,name,category,lut.size, card.map { lut.color(it or (255 shl 24),1f) })
+        fun make(id: String, name: String, category: String, lut: CubeLut): LutEntry {
+            return LutEntry(id,name,category,lut.size, chart.map { lut.color(it or (255 shl 24),1f) })
         }
     }
 }

@@ -4,6 +4,10 @@ import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,43 +56,46 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     val busy = phase != ClipPhase.IDLE
     val error = session?.error.orEmpty()
     BackHandler { if (busy) session?.stop() else exit() }
-    Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding(),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-            TextButton(exit,enabled = !busy) { Text("返回拍照") }
-            val style = if (active == null) "原色" else "$name · ${(active.strength*100).roundToInt()}%"
-            Text("静音视频 · $style",Modifier.weight(1f),maxLines = 1)
+    val style = if (active == null) "原色" else "$name · ${(active.strength*100).roundToInt()}%"
+    val label = clipLabel(phase,session?.clip?.seconds ?: 0L)
+    val hint = when {
+        error.isNotEmpty() -> error
+        phase == ClipPhase.STARTING -> "正在启动…"
+        phase == ClipPhase.RECORDING -> label.removePrefix("停止 ")
+        phase == ClipPhase.FINISHING -> "正在保存视频…"
+        session?.ready != true -> "正在连接相机…"
+        else -> "点红色按钮开始 · 转屏会结束录制"
+    }
+    val canRecord = if (busy) phase != ClipPhase.FINISHING else session?.ready == true
+    Box(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
+        Box(Modifier.fillMaxSize().padding(horizontal = if (wide) 86.dp else 0.dp,
+                vertical = if (wide) 0.dp else 60.dp),contentAlignment = Alignment.Center) {
+            AndroidView({ view },Modifier.aspectRatio(if (wide) 16f/9 else 9f/16))
+            Column(Modifier.align(Alignment.TopCenter).padding(top = if (wide) 58.dp else 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(hint,Modifier.background(if (busy) Color(0xffc32931) else Color(0xdd232326),CircleShape)
+                    .padding(horizontal = 15.dp,vertical = 8.dp),color = Color.White,
+                    fontSize = if (busy) 18.sp else 14.sp,fontWeight = FontWeight.SemiBold)
+                if (error.isNotEmpty()) TextButton({ retry++ },enabled = !busy) { Text("重试") }
+            }
+        }
+        Row(Modifier.fillMaxWidth().background(Color.Black.copy(.75f)).padding(horizontal = 7.dp,vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SymbolButton(Mark.BACK,"返回拍照",enabled = !busy,action = exit)
+            Glyph(Mark.SOUND_OFF,gold,16.dp)
+            Text("静音视频 · $style",Modifier.weight(1f),maxLines = 1,overflow = TextOverflow.Ellipsis,
+                color = Color.White,fontSize = 14.sp)
             if (grade != null && grade.strength > 0f) {
                 TextButton({ original = !original },enabled = !busy) {
                     Text(if (original) "恢复调色" else "切原色")
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().weight(1f),contentAlignment = Alignment.Center) {
-            AndroidView({ view },Modifier.aspectRatio(if (wide) 16f/9 else 9f/16))
-            val hint = when {
-                error.isNotEmpty() -> error
-                phase == ClipPhase.STARTING -> "正在启动…"
-                phase == ClipPhase.RECORDING -> "● 录制中 · 保持手机方向"
-                phase == ClipPhase.FINISHING -> "正在保存视频…"
-                session?.ready != true -> "正在连接相机…"
-                else -> "点开始录像 · 转屏会结束录制"
+        Box(Modifier.align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
+            .padding(horizontal = 4.dp,vertical = 9.dp)) {
+            CaptureButton(canRecord,label,saving = phase == ClipPhase.FINISHING,video = true,recording = busy) {
+                if (busy) session?.stop() else session?.start()
             }
-            Text(hint, Modifier.align(Alignment.TopCenter).padding(6.dp)
-                .background(Color.Black.copy(.82f)).padding(8.dp),color = Color.White)
-        }
-        if (error.isNotEmpty()) {
-            Strip {
-                TextButton({ retry++ },enabled = !busy) { Text("重试") }
-            }
-        }
-        Button({
-            if (busy) session?.stop() else session?.start()
-        },enabled = if (busy) phase != ClipPhase.FINISHING else session?.ready == true,
-            modifier = Modifier.padding(8.dp).heightIn(min = 56.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = if (busy) Color(0xffb42035) else lime,
-                contentColor = if (busy) Color.White else Color.Black)) {
-            Text(clipLabel(phase,session?.clip?.seconds ?: 0L))
         }
     }
 }

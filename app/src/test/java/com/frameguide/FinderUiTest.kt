@@ -2,7 +2,11 @@ package com.frameguide
 
 import android.Manifest
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -24,20 +28,22 @@ class FinderUiTest {
         shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.CAMERA)
         ActivityScenario.launch(MainActivity::class.java).use { block() }
     }
-    private fun button(text: String) = ui.onNodeWithText(text)
+    private fun label(text: String) = hasText(text) or hasContentDescription(text)
+    private fun button(text: String) = ui.onNode(label(text))
     @Test fun noPermissionStillAllowsTemplates() = launch {
         button("拍照").assertIsNotEnabled()
         button("开启相机").assertIsDisplayed()
-        button("模板").performClick()
-        button("示例 · 自然站姿").performClick()
+        button("跟拍").performClick()
+        button("自然站姿").performClick()
         button("镜像").performClick()
         button("撤销").assertIsEnabled().performClick()
         button("撤销").assertIsNotEnabled()
-        button("保存模板").performScrollTo().performClick()
+        button("保存模板").assertIsDisplayed().performClick()
         button("保存到模板库").assertExists()
         button("关闭").performClick()
-        button("导入").performClick()
-        button("选择照片").assertExists()
+        button("导入参考照").assertIsEnabled()
+        button("模板").performClick()
+        button("导入单人参考照").assertExists()
     }
 
     @Test fun cameraModesAndCalibrationOpen() = launch {
@@ -64,9 +70,9 @@ class FinderUiTest {
         try {
             launch {
                 button("拍照").assertIsDisplayed()
-                button("更多").performClick()
+                button("画幅").performClick()
                 button("16:9").performScrollTo().performClick().assertIsSelected()
-                button("关闭").assertIsDisplayed().performClick()
+                button("完成").assertIsDisplayed().performClick()
             }
         } finally { RuntimeEnvironment.setFontScale(1f) }
     }
@@ -76,8 +82,9 @@ class FinderUiTest {
         button("1:1").performScrollTo().performClick().assertIsSelected()
         button("完成").performClick()
         button("自由拍").performScrollTo().performClick().assertIsSelected()
-        button("自拍").assertDoesNotExist()
-        button("更多").performClick()
+        button("自拍").assertIsNotEnabled()
+        button("画幅").performClick()
+        button("全部比例").performClick()
         button("1:1").assertIsSelected()
         button("半透明").performScrollTo().performClick().assertIsSelected()
         button("原图和成片").performScrollTo().performClick().assertIsSelected()
@@ -107,15 +114,15 @@ class FinderUiTest {
             ui.runOnIdle { s.updateAt(pose,0) }
             button("保持不动").assertIsDisplayed()
             ui.runOnIdle { s.updateAt(pose,300); s.updateAt(pose,600) }
-            button("✓ 可以拍了 · 点下方快门").assertIsDisplayed()
+            button("可以拍了 · 点快门").assertIsDisplayed()
             ui.runOnIdle { s.updateAt(emptyList(),700) }
-            button("✓ 可以拍了 · 点下方快门").assertDoesNotExist()
+            button("可以拍了 · 点快门").assertDoesNotExist()
             button("调整位置").assertIsDisplayed()
         }
     }
 
     @Test fun selfieButtonDirectlyOpensCountdown() = launch {
-        button("自拍").performScrollTo().performClick()
+        button("自拍").assertIsDisplayed().performClick()
         button("自动自拍").assertIsDisplayed()
         button("3 秒").assertIsNotEnabled()
         button("5 秒").assertIsNotEnabled()
@@ -143,10 +150,8 @@ class FinderUiTest {
     }
 
     @Test fun recordingRequiresCameraAndIsMarkedSilent() = launch {
-        button("更多").performClick()
-        button("静音录像 · 16:9").performScrollTo().assertIsNotEnabled()
-        button("请先开启相机再录像").assertExists()
-        button("关闭").performClick()
+        button("视频").assertIsDisplayed().assertIsNotEnabled()
+        button("开启相机").assertIsDisplayed()
         button("拍照").assertIsNotEnabled()
     }
 
@@ -163,13 +168,15 @@ class FinderUiTest {
 
     @Test fun colorToolbarAppliesAndClearsWithoutCameraPermission() = launch {
         button("色彩").performClick()
-        ui.waitUntil(5000) { ui.onAllNodesWithText("黑白").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(5000) { ui.onAllNodesWithText("清透").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("黑白"))
         button("黑白").performScrollTo().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("按住对比").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("调色强度").assertExists()
         button("管理").performScrollTo().performClick()
         button("色彩库").assertExists()
         button("关闭").performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         button("原色").performScrollTo().performClick()
         button("按住对比").assertDoesNotExist()
         button("完成").performClick()
@@ -206,7 +213,7 @@ class FinderUiTest {
 
     private fun waitForEnabled(text: String) {
         ui.waitUntil(10000) {
-            ui.onAllNodes(hasText(text) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            ui.onAllNodes(label(text) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
     }
 
@@ -217,15 +224,13 @@ class FinderUiTest {
     }
 
     @Test fun sampleThenSaveAndReuseRecipe() = launch {
-        button("更多").performClick()
         button("摄影配方").performClick()
         waitForEnabled("保存当前设置为配方")
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("清透人像"))
         waitForEnabled("清透人像")
         button("清透人像").performClick()
         waitForEnabled("镜像")
-        button("色彩●").assertExists()
-        button("更多").performClick()
+        button("色彩").assertIsEnabled()
         button("摄影配方").performClick()
         waitForEnabled("保存当前设置为配方")
         button("保存当前设置为配方").performClick()
@@ -235,7 +240,6 @@ class FinderUiTest {
         button("旅行人像").assertExists()
         button("关闭").performClick()
         button("构图").performClick()
-        button("模板").performClick()
         waitForEnabled("摄影配方")
         button("摄影配方").performClick()
         applyNamedRecipe("旅行人像")
@@ -251,7 +255,6 @@ class FinderUiTest {
             store.library().remove(row.templateId!!)
         }
         launch {
-            button("更多").performClick()
             button("摄影配方").performClick()
             applyNamedRecipe("待修复")
             waitForEnabled("改用构图")
@@ -274,6 +277,77 @@ class FinderUiTest {
         ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("62")
         button("XPan").assertIsNotSelected()
         button("关闭").performClick()
+    }
+
+    @Test fun toolsSwitchInPlaceAndDismiss() = launch {
+        button("色彩").performClick()
+        button("导入 LUT").assertIsDisplayed()
+        button("画幅").performClick()
+        button("导入 LUT").assertDoesNotExist()
+        button("全部比例").assertIsDisplayed()
+        button("完成").performClick()
+        button("三分").assertIsSelected()
+    }
+
+    @Test fun poseAdjustmentAllowsRepeatedMovesWithoutReopening() = launch {
+        button("跟拍").performClick()
+        button("放松坐姿").performClick()
+        button("微调").performClick()
+        button("左移").performClick()
+        button("放大").performClick()
+        button("撤销").assertIsEnabled().performClick()
+        button("撤销").assertIsEnabled().performClick()
+        button("撤销").assertIsNotEnabled()
+        button("完成").performClick()
+        button("微调").assertExists()
+    }
+
+    @Test fun diagnosticsAndAboutReturnToSettings() = launch {
+        button("更多").performClick()
+        button("性能与诊断").performScrollTo().performClick()
+        button("显示性能采样").assertExists()
+        button("关闭").performClick()
+        button("关于与更新").performScrollTo().performClick()
+        button("检查更新").assertExists()
+        button("关闭").performClick()
+        button("相机设置").assertExists()
+    }
+
+    @Test fun gearFieldsSurviveChangingSections() = launch {
+        button("镜头").performClick()
+        button("器材与标定 · 后置").performClick()
+        button("标定").performClick()
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("120")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("200")
+        button("计算手机视场").performClick()
+        button("景深与曝光").performClick()
+        button("运动主体").assertExists()
+        button("标定").performClick()
+        ui.onAllNodes(hasSetTextAction())[2].assertTextContains("33.40")
+    }
+
+    @Test fun toolsKeepCameraSizeAndLeaveTheWholeFrameVisible() {
+        val measurements = mutableListOf<androidx.compose.ui.unit.IntSize>()
+        val height = androidx.compose.runtime.mutableStateOf(54.dp)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    FinderArea(Modifier.size(300.dp,320.dp),54.dp,{
+                        Box(Modifier.fillMaxSize().testTag("view").onSizeChanged { measurements.add(it) })
+                    },{},{
+                        Box(Modifier.fillMaxWidth().height(height.value).testTag("tools"))
+                    })
+                }
+            }
+            for (h in listOf(160,200,54)) {
+                ui.runOnIdle { height.value = h.dp }
+                val camera = ui.onNodeWithTag("view").fetchSemanticsNode().boundsInRoot
+                val tools = ui.onNodeWithTag("tools").fetchSemanticsNode().boundsInRoot
+                org.junit.Assert.assertEquals(tools.top,camera.bottom,1f)
+                org.junit.Assert.assertTrue(camera.width > 0)
+            }
+            org.junit.Assert.assertEquals(1,measurements.distinct().size)
+        }
     }
 
     @Test fun localizedLabelAndAdaptiveIcon() {

@@ -1,0 +1,163 @@
+package com.frameguide
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+
+internal val gold = Color(0xffffd454)
+internal val mint = Color(0xff75f5be)
+internal val ink = Color(0xff08090b)
+internal val card = Color(0xff27282c)
+internal val secondaryText = Color(0xffb9bac2)
+internal val recordingRed = Color(0xffff453a)
+internal val panelShape = RoundedCornerShape(18.dp)
+internal val cameraColors = darkColorScheme(
+    primary = gold, onPrimary = Color.Black, primaryContainer = gold, onPrimaryContainer = Color.Black,
+    secondary = gold, secondaryContainer = Color(0xff44454a), onSecondaryContainer = Color.White,
+    surface = Color(0xff18191c), background = ink, onBackground = Color.White,
+    surfaceVariant = card, onSurfaceVariant = secondaryText, onSurface = Color.White,
+    surfaceContainer = card, surfaceContainerHigh = Color(0xff28292d), surfaceContainerHighest = card,
+    outline = Color(0xff57585e), outlineVariant = Color(0xff3b3c42),
+    surfaceTint = Color.Transparent, error = Color(0xffff8278)
+)
+
+// 24 dp 线性图标。独立绘制，所有交互目标另提供中文名称。
+internal enum class Mark(val path: String) {
+    TIMER("M9 2H15 M12 2V5 M18 6L20 4 M12 9V13L15 15 M12 5A8 8 0 1 1 11.99 5"),
+    FRAME("M3 9V6Q3 4 5 4H9 M15 4H19Q21 4 21 6V9 M21 15V18Q21 20 19 20H15 M9 20H5Q3 20 3 18V15"),
+    SETTINGS("M3 6H6 M10 6H21 M3 12H14 M18 12H21 M3 18H7 M11 18H21 M6 6A2 2 0 1 1 10 6A2 2 0 1 1 6 6 M14 12A2 2 0 1 1 18 12A2 2 0 1 1 14 12 M7 18A2 2 0 1 1 11 18A2 2 0 1 1 7 18"),
+    PALETTE("M12 2.5A5.5 5.5 0 1 1 11.99 2.5 M7.6 10A5.5 5.5 0 1 1 7.59 10 M16.4 10A5.5 5.5 0 1 1 16.39 10"),
+    STACK("M2 7L12 2L22 7L12 12Z M2 12L12 17L22 12 M2 17L12 22L22 17"),
+    PHOTO("M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3Z M3 17L8 12L12 16L16 11L21 16 M8.5 6.5A1.6 1.6 0 1 1 8.49 6.5"),
+    FLIP("M3 10C4 3 14 0 20 8L20 3 M20 8H15 M21 14C20 21 10 24 4 16L4 21 M4 16H9 M12 9A3 3 0 1 1 11.99 9"),
+    CLOSE("M6 6L18 18 M6 18L18 6"), CHECK("M4 12L10 18L20 6"),
+    RIGHT("M9 5L16 12L9 19"), BACK("M15 5L8 12L15 19"),
+    LOCK("M7 10V7A5 5 0 0 1 17 7V10 M6 10H18Q20 10 20 12V19Q20 21 18 21H6Q4 21 4 19V12Q4 10 6 10Z M12 14V17"),
+    UNLOCK("M7 10V7A5 5 0 0 1 17 7 M6 10H18Q20 10 20 12V19Q20 21 18 21H6Q4 21 4 19V12Q4 10 6 10Z M12 14V17"),
+    LENS("M12 2A10 10 0 1 1 11.99 2 M12 6A6 6 0 1 1 11.99 6 M9 12Q9 9 12 9"),
+    POSE("M12 2A2.2 2.2 0 1 1 11.99 2 M4 8L12 9L20 8 M12 9V14 M8 22L12 14L16 22"),
+    MIRROR("M12 2V22 M8.5 5L2 18H8.5Z M15.5 5L22 18H15.5Z"),
+    UNDO("M3 10H14Q21 10 21 17V19 M9 4L3 10L9 16"),
+    SAVE("M6 3H18V21L12 17L6 21Z"),
+    PLUS("M12 4V20 M4 12H20"),
+    CAMERA("M3 7H7L9 4H15L17 7H21Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18V9Q2 7 3 7Z M12 9A4 4 0 1 1 11.99 9"),
+    HEART("M12 21L4 13C-2 6 6 0 12 7C18 0 26 6 20 13Z"),
+    TRASH("M3 6H21 M9 6V3H15V6 M6 6L7 21H17L18 6 M10 10V17 M14 10V17"),
+    PULSE("M2 12H7L10 4L14 20L17 12H22"),
+    INFO("M12 2A10 10 0 1 1 11.99 2 M12 11V17 M12 7V7.4"),
+    SOUND_OFF("M3 9H7L12 5V19L7 15H3Z M16 10L21 15 M16 15L21 10"),
+    GRID("M8 3V21 M16 3V21 M3 8H21 M3 16H21"),
+    EYE("M2 12Q12 -2 22 12Q12 26 2 12Z M12 9A3 3 0 1 1 11.99 9")
+}
+
+@Composable internal fun Glyph(mark: Mark, tint: Color = LocalContentColor.current, size: Dp = 23.dp) {
+    val path = remember(mark) { PathParser().parsePathString(mark.path).toPath() }
+    Canvas(Modifier.size(size)) {
+        scale(this.size.width / 24f, pivot = androidx.compose.ui.geometry.Offset.Zero) {
+            drawPath(path,tint,style = Stroke(1.75f,cap = StrokeCap.Round,join = StrokeJoin.Round))
+        }
+    }
+}
+
+@Composable internal fun Press(
+    label: String, modifier: Modifier = Modifier, enabled: Boolean = true, selected: Boolean? = null,
+    action: () -> Unit, body: @Composable BoxScope.() -> Unit
+) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val zoom by animateFloatAsState(if (pressed) .9f else 1f, spring(.78f,680f),label = "press")
+    Box(modifier.sizeIn(minWidth = 48.dp,minHeight = 48.dp)
+        .semantics { contentDescription = label; if (selected != null) this.selected = selected }
+        .clickable(source,null,enabled,role = Role.Button,onClick = action)
+        .graphicsLayer { scaleX = zoom; scaleY = zoom; alpha = if (enabled) 1f else .42f },
+        contentAlignment = Alignment.Center,content = body)
+}
+
+@Composable internal fun SymbolButton(mark: Mark, label: String, active: Boolean = false,
+                                    enabled: Boolean = true, action: () -> Unit) {
+    val tint by animateColorAsState(if (active) gold else Color.White,tween(160),label = "tool")
+    Press(label,enabled = enabled,selected = active,action = action) {
+        Box(Modifier.size(38.dp).background(if (active) gold.copy(.15f) else Color.White.copy(.085f),CircleShape),
+            contentAlignment = Alignment.Center) { Glyph(mark,tint,if (mark == Mark.CLOSE) 18.dp else 22.dp) }
+    }
+}
+
+@Composable internal fun Segment(label: String, chosen: Boolean, modifier: Modifier = Modifier,
+                                 enabled: Boolean = true, action: () -> Unit) {
+    val bg by animateColorAsState(if (chosen) gold else Color.Transparent,tween(150),label = "selection")
+    val fg by animateColorAsState(if (chosen) Color.Black else Color.White,tween(150),label = "type")
+    Box(modifier.sizeIn(minWidth = 48.dp,minHeight = 48.dp).selectable(chosen,enabled,Role.RadioButton,action),
+        contentAlignment = Alignment.Center) {
+        Text(label,Modifier.background(bg,CircleShape).padding(horizontal = 11.dp, vertical = 6.dp),
+            color = fg, fontSize = 14.sp,fontWeight = if(chosen) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable internal fun SectionLabel(text: String) {
+    Text(text,color = secondaryText,fontSize = 13.sp,fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 5.dp,top = 6.dp))
+}
+
+@Composable internal fun Note(text: String) {
+    Text(text,color = secondaryText,style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(horizontal = 4.dp))
+}
+
+@Composable internal fun Group(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(panelShape).background(card).padding(horizontal = 14.dp, vertical = 4.dp),
+        content = content)
+}
+
+@Composable internal fun LinkRow(mark: Mark, title: String, value: String = "", enabled: Boolean = true,
+                                 action: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(enabled = enabled,role = Role.Button,onClick = action),
+        verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Glyph(mark,if (enabled) gold else secondaryText,21.dp)
+        Text(title,Modifier.weight(1f),color = if (enabled) Color.White else secondaryText)
+        if (value.isNotBlank()) Text(value,style = MaterialTheme.typography.bodySmall,color = secondaryText)
+        Glyph(Mark.RIGHT,secondaryText,16.dp)
+    }
+}
+
+@Composable internal fun CaptureButton(
+    enabled: Boolean, label: String, ready: Boolean = false, saving: Boolean = false,
+    video: Boolean = false, recording: Boolean = false, action: () -> Unit
+) {
+    val tint by animateColorAsState(when {video -> recordingRed; ready -> mint; else -> Color.White},
+        tween(170),label = "shutter")
+    val size by animateDpAsState(if (recording) 29.dp else 60.dp,spring(.82f,590f),label = "record")
+    val radius by animateDpAsState(if (recording) 8.dp else 32.dp,tween(190),label = "stop")
+    val haptic = LocalHapticFeedback.current
+    Press(label,Modifier.size(80.dp),enabled,action = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        action()
+    }) {
+        Box(Modifier.size(74.dp).border(3.dp,if (video) Color.White else tint,CircleShape))
+        Box(Modifier.size(size).background(tint,RoundedCornerShape(radius)),contentAlignment = Alignment.Center) {
+            if (saving) CircularProgressIndicator(Modifier.size(27.dp),color = Color.Black,strokeWidth = 3.dp)
+            else if (ready) Glyph(Mark.CHECK,Color.Black,29.dp)
+        }
+    }
+}

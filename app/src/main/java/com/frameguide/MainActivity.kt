@@ -43,7 +43,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme = darkColorScheme(primary = lime)) { Finder() } }
+        setContent {
+            MaterialTheme(colorScheme = cameraColors) {
+                CompositionLocalProvider(LocalContentColor provides Color.White) { Finder() }
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -183,10 +187,18 @@ class MainActivity : ComponentActivity() {
             color.opened = false
             if (!color.busy) color.cancelMatch()
         }
-        fun open(menu: Menu) { closeColor(); quickFrame = false; s.cancel(); s.menu = menu }
         fun close() { openCustom = false; s.menu = null }
-        BackHandler(color.opened) { closeColor() }
-        BackHandler(quickFrame) { quickFrame = false }
+        fun finishTools() { closeColor(); quickFrame = false; close() }
+        fun open(menu: Menu) { finishTools(); s.cancel(); s.menu = menu }
+        fun importPose() { finishTools(); s.cancel(); pick.launch("image/*") }
+        val tray: Tray = when {
+            color.opened -> ToolTray.COLOR
+            quickFrame -> ToolTray.RATIO
+            s.menu == Menu.EDIT -> ToolTray.ADJUST
+            else -> s.mode
+        }
+        val unlocked = !s.loading && !s.saving && !color.busy
+        BackHandler(!video && tray !is Mode) { finishTools() }
         BackHandler(s.seconds != 0) { s.cancel() }
 
         if (videoView != null) {
@@ -194,100 +206,96 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        Column(Modifier.fillMaxSize().background(Color(0xff101114)).systemBarsPadding(),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    Strip {
-                        Mode.entries.forEach { mode ->
-                            FilterChip(s.mode == mode, {
-                                if (mode == Mode.POSE && s.template == null) open(Menu.LIBRARY)
-                                else s.select(mode)
-                            }, { Text(mode.label) }, enabled = !s.loading)
-                        }
-                    }
-                }
-                TextButton({ s.cancel(); closeColor(); quickFrame = !quickFrame }) { Text(if (quickFrame) "完成" else "画幅") }
-                TextButton({ open(Menu.TOOLS) }) { Text("更多") }
-            }
-            if (metrics.isNotEmpty()) Text(metrics, style = MaterialTheme.typography.labelSmall)
-            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                val base = if (settingsFrame.ratio == PhotoRatio.FILL) null else PhotoRatio.STANDARD.aspect(horizontal)
-                val size = base?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()
-                Box(size.clipToBounds().background(Color.Black).onSizeChanged { s.viewport = it }) {
-                    if (allowed) AndroidView({ view }, Modifier.fillMaxSize())
-                    FrameShade(geometry, settingsFrame.mask)
+        CameraLayout(horizontal,tools = {
+            FinderTools(s,color,settingsFrame,quickFrame,::open,ratio = {
+                val show = !quickFrame
+                finishTools(); s.cancel(); quickFrame = show
+            },palette = {
+                val show = !color.opened
+                finishTools(); s.cancel(); color.opened = show
+            })
+        },finder = {
+            val base = if (settingsFrame.ratio == PhotoRatio.FILL) null else PhotoRatio.STANDARD.aspect(horizontal)
+            val size = base?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()
+            Box(size.clipToBounds().background(Color.Black).onSizeChanged { s.viewport = it }) {
+                if (allowed) AndroidView({ view },Modifier.fillMaxSize())
+                if (allowed || quickFrame || s.mode != Mode.FRAME) {
+                    FrameShade(geometry,settingsFrame.mask)
                     Box(Modifier.insideFrame(geometry).clipToBounds()
                         .then(if (quickFrame) Modifier else Modifier.editGesture(s))) {
-                        Overlay(s, frame)
+                        Overlay(s,frame)
                     }
                     if (quickFrame) PositionHandle(geometry) { setFrame(settingsFrame.copy(offset = it)) }
                 }
-                val label = when {
-                    s.loading -> "正在提取姿势和轮廓…"
-                    !allowed -> "可先导入参考照"
-                    s.error.isNotEmpty() -> s.error
-                    !s.ready -> "正在连接相机…"
-                    s.mode == Mode.LENS -> when {
-                        frame == null -> "请先标定当前手机镜头"
-                        !frame.covered -> "目标超出取景范围，请换广角或后退"
-                        else -> "${gear.name} · 已标定 ${angle?.pretty()}°"
-                    }
-                    s.mode == Mode.SCENE -> if (s.locked) s.scene?.label ?: "正在锁定无人背景…" else "固定机位，让人物离开画面"
-                    else -> s.tip.text
-                }
-                if (quickFrame && s.ready && s.error.isEmpty()) {
-                    val hint = if (s.box == s.viewport) "左右滑动下方比例" else "拖动画面调整位置"
-                    Text("${settingsFrame.ratio.label} · $hint", Modifier.align(Alignment.TopCenter)
-                        .background(Color.Black.copy(.8f)).padding(8.dp), color = Color.White)
-                } else Guidance(s, label)
-                val bottom = Modifier.align(Alignment.BottomCenter).padding(6.dp)
-                if (!allowed) Button({
-                    if (settings) {
-                        val uri = Uri.fromParts("package", packageName, null)
-                        runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)) }
-                            .onFailure { message("请在系统设置中允许「照着拍」使用相机") }
-                    } else ask.launch(CAMERA)
-                }, bottom) { Text(if (settings) "前往设置授权" else "开启相机") }
-                else if (s.error.isNotEmpty()) Button({ binding = Any() }, bottom) { Text("重试") }
-                else if (s.seconds != 0) Button({ s.cancel() }, bottom) { Text("取消自动拍摄 · ${s.seconds} 秒") }
             }
-            if (color.opened) {
-                ColorBar(color,settingsFrame.output,::importLut,s)
-            } else if (quickFrame) {
-                RatioBar(settingsFrame, ::setFrame) { openCustom = true; open(Menu.TOOLS) }
-            } else when (s.mode) {
-                Mode.FRAME -> Strip {
-                    Framing.entries.forEach { f ->
-                        FilterChip(s.framing == f, { s.cancel(); s.framing = f; s.resetHint() }, { Text(f.label) })
-                    }
-                    if (!s.free) TextButton({ open(Menu.SELFIE) }) { Text("自拍") }
+        },hints = {
+            val label = when {
+                s.loading -> "正在提取姿势和轮廓…"
+                !allowed -> "可先导入参考照"
+                s.error.isNotEmpty() -> s.error
+                !s.ready -> "正在连接相机…"
+                s.mode == Mode.LENS -> when {
+                    frame == null -> "请先标定当前手机镜头"
+                    !frame.covered -> "目标超出取景范围，请换广角或后退"
+                    else -> "${gear.name} · 已标定 ${angle?.pretty()}°"
                 }
-                Mode.POSE -> EditBar(s)
-                Mode.SCENE -> TextButton({ s.lock(!s.locked) }, enabled = s.ready && s.error.isEmpty()) {
-                    Text(if (s.locked) "解除锁定" else "锁定无人背景")
-                }
-                Mode.LENS -> TextButton({ open(Menu.GEAR) }) { Text("器材与标定 · $camera") }
+                s.mode == Mode.SCENE -> if (s.locked) s.scene?.label ?: "正在锁定无人背景…" else "固定机位，让人物离开画面"
+                else -> s.tip.text
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ open(Menu.IMPORT) }, Modifier.weight(1f), enabled = !s.loading) { Text("导入") }
-                TextButton({ open(Menu.LIBRARY) }, Modifier.weight(1f), enabled = !s.loading) { Text("模板") }
-                Button({ s.cancel(); s.session?.takePicture(s.shot) }, enabled = s.ready && !s.saving && !color.busy && !color.comparing,
-                    modifier = Modifier.sizeIn(minWidth = 68.dp, minHeight = 68.dp),
-                    shape = CircleShape, contentPadding = PaddingValues(8.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (s.canShootNow) lime else Color.White,
-                        contentColor = Color.Black)) { Text(when { s.saving -> "保存中"; s.canShootNow -> "✓ 拍照"; else -> "拍照" }) }
-                TextButton({
-                    s.cancel()
-                    quickFrame = false
-                    if (color.opened) closeColor() else color.opened = true
-                }, Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) {
-                    Text(if (color.opened) "完成" else if (color.selected != null) "色彩●" else "色彩")
-                }
-                TextButton({ s.disconnect(); s.front = !s.front }, Modifier.weight(1.2f)) { Text(if (s.front) "切后置" else "切前置") }
+            val bottom = Modifier.align(Alignment.BottomCenter).padding(6.dp)
+            val permissionRequest: () -> Unit = {
+                if (settings) {
+                    val uri = Uri.fromParts("package",packageName,null)
+                    runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,uri)) }
+                        .onFailure { message("请在系统设置中允许「照着拍」使用相机") }
+                } else ask.launch(CAMERA)
             }
-        }
+            if (!allowed && !s.loading && s.mode == Mode.FRAME && tray is Mode) {
+                CameraPermission(settings,permissionRequest)
+            } else {
+                if (quickFrame && s.error.isEmpty()) {
+                    val hint = if (s.box == s.viewport) "选择下方比例" else "拖动画面调整位置"
+                    Text("${settingsFrame.ratio.label} · $hint",Modifier.align(Alignment.TopCenter).padding(8.dp)
+                        .background(card,CircleShape).padding(14.dp,8.dp),color = Color.White)
+                } else Guidance(s,label)
+                if (!allowed && !s.loading && !quickFrame) Button(permissionRequest,bottom) {
+                    Text(if (settings) "前往设置授权" else "开启相机")
+                } else if (s.error.isNotEmpty()) Button({ binding = Any() },bottom) { Text("重试") }
+                else if (s.seconds != 0) Button({ s.cancel() },bottom) { Text("取消自动拍摄 · ${s.seconds} 秒") }
+                else if (metrics.isNotEmpty()) Text(metrics,bottom.background(Color.Black.copy(.75f)).padding(5.dp),
+                    style = MaterialTheme.typography.labelSmall)
+            }
+        },tray = {
+            AnimatedTray(tray) { current ->
+                when (current) {
+                    ToolTray.COLOR -> ColorBar(color,output,::importLut,s,::finishTools)
+                    ToolTray.RATIO -> FrameTray(settingsFrame,::setFrame,{ custom ->
+                        open(Menu.FRAME); openCustom = custom
+                    },::finishTools)
+                    ToolTray.ADJUST -> PoseAdjustments(s,::finishTools)
+                    is Mode -> ContextBar(s,current,camera,::open)
+                }
+            }
+        },modes = {
+            for (mode in listOf(Mode.SCENE,Mode.POSE,Mode.FRAME,Mode.LENS)) {
+                ModeKey(mode.label,s.mode == mode,unlocked) {
+                    finishTools()
+                    if (mode == Mode.POSE && s.template == null) open(Menu.LIBRARY)
+                    else if (s.mode != mode) s.select(mode)
+                }
+            }
+            ModeKey("视频",false,unlocked && allowed) {
+                finishTools(); s.disconnect(); video = true
+            }
+        },dock = {
+            DockShortcut("导入参考照",Mark.PHOTO,unlocked,action = ::importPose)
+            CaptureButton(s.ready && unlocked && !color.comparing,"拍照",s.canShootNow,s.saving) {
+                s.cancel(); s.session?.takePicture(s.shot)
+            }
+            DockShortcut(if (s.front) "切后置" else "切前置",Mark.FLIP,unlocked,s.front) {
+                s.disconnect(); s.front = !s.front
+            }
+        })
         if (color.choosingReference) Panel("参考照片配色", { color.choosingReference = false }) {
             Text("选一张有权使用的照片，再对准要拍的场景。匹配后只在本机保存色表，不保存参考照片。相似光线下效果更好。")
             Button({ color.choosingReference = false; pickColor.launch("image/*") }, enabled = !color.busy) {
@@ -299,14 +307,10 @@ class MainActivity : ComponentActivity() {
         }
         if (color.managing) LutManager(color, ::importLut)
         when (s.menu) {
-            Menu.IMPORT -> Panel("导入单人参考照", ::close) {
-                Text("照片只在本机分析。默认仅在当前页面显示原图，主动保存模板时可选择附带小图。请选择关节清晰的单人照片。")
-                Button({ close(); pick.launch("image/*") }) { Text("选择照片") }
-            }
             Menu.SAVE -> s.template?.let {
                 SavePanel(it, s.photo, ::close) { id -> s.templateId = id; close(); message("模板已保存") }
             }
-            Menu.LIBRARY -> LibraryPanel(::close, { open(Menu.RECIPES) }, s::load)
+            Menu.LIBRARY -> LibraryPanel(::close, ::importPose, s::load)
             Menu.RECIPES -> RecipePanel(s, Recipe.capture(s,settingsFrame,gear,color),color,::close) { name, ready ->
                 ready.applyTo(s,color)
                 setFrame(ready.recipe.frameFor(settingsFrame))
@@ -321,72 +325,56 @@ class MainActivity : ComponentActivity() {
                 close()
             }
             Menu.SELFIE -> Panel("自动自拍", ::close) {
-                Text("选好倒数时间，把脸、双肩和髋部放进框内。对齐并站稳后自动拍一张。")
-                Strip {
+                Note("脸、双肩和髋部入框并站稳后开始倒数，只拍一张。")
+                Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (n in listOf(3,5)) Button({
                         s.seconds = n
                         close()
-                    }, enabled = s.ready && !s.saving && s.error.isBlank() && (s.mode == Mode.FRAME || !s.template?.joints.isNullOrEmpty())) {
+                    }, Modifier.weight(1f).heightIn(min = 52.dp), enabled = s.ready && !s.saving && s.error.isBlank() && (s.mode == Mode.FRAME || !s.template?.joints.isNullOrEmpty())) {
                         Text("$n 秒")
                     }
                 }
                 Choice("语音倒数（需离线中文语音）", s.voice) { s.voice = it }
             }
-            Menu.TOOLS -> Panel("照着拍 · 拍摄选项", ::close) {
-                OutlinedButton({ open(Menu.RECIPES) }, Modifier.fillMaxWidth(),
-                    enabled = !s.loading && !s.saving) { Text("摄影配方") }
-                OutlinedButton({
-                    close()
-                    s.disconnect()
-                    video = true
-                },Modifier.fillMaxWidth(),enabled = allowed && !s.loading && !s.saving && !color.busy) {
-                    Text("静音录像 · 16:9")
-                }
-                Text(if (!allowed) "请先开启相机再录像" else "沿用当前色彩，视频独立取景。录像时转屏或离开应用会结束录制。")
-                FrameOptions(settingsFrame, s.viewport, horizontal, openCustom, ::setFrame)
-                if (!s.free && (s.mode == Mode.FRAME || s.mode == Mode.POSE)) {
-                    TextButton({ open(Menu.SELFIE) }) { Text("设置自动自拍") }
-                }
-                Choice("显示性能采样", s.diagnostics) { s.diagnostics = it }
-                if (s.diagnostics || s.samples.count > 0) {
-                    Text("仅记录最近 600 组性能数据，不包含照片或关节坐标。")
-                    Strip {
-                        TextButton({ export.launch("FrameGuide-performance.csv") }, enabled = s.samples.count > 0) {
-                            Text("导出 CSV（${s.samples.count}）")
-                        }
-                        TextButton({ s.samples.clear() }) { Text("清空记录") }
-                    }
-                }
-                Choice("水平参考线", s.showLevel) { s.showLevel = it }
-                Choice("显示姿势分项", s.showScore) { s.showScore = it }
-                if (s.mode == Mode.POSE) {
-                    Text("微调模板")
-                    Strip {
-                        listOf("左移" to (-.02f to 0f), "右移" to (.02f to 0f),
-                            "上移" to (0f to -.02f), "下移" to (0f to .02f)).forEach { (label, delta) ->
-                            TextButton({
-                                s.checkpoint()
-                                s.edit { it.move(delta.first, delta.second, 1f) }
-                                close()
-                            }) { Text(label) }
-                        }
-                    }
-                    Strip {
-                        for (amount in listOf(.95f, 1.05f)) TextButton({
-                            s.checkpoint()
-                            s.edit { it.move(0f, 0f, amount) }
-                            close()
-                        }) { Text(if (amount > 1) "放大" else "缩小") }
-                    }
-                    TextButton({ open(Menu.SAVE) }, enabled = !s.template?.joints.isNullOrEmpty()) { Text("保存模板") }
-                    TextButton({ s.load(null, null) }) { Text("移除当前参考") }
-                }
-                TextButton({ open(Menu.ABOUT) }) { Text("关于与更新") }
+            Menu.FRAME -> Panel("画幅与保存",::close) {
+                FrameOptions(settingsFrame,s.viewport,horizontal,openCustom,::setFrame)
             }
+            Menu.TOOLS -> Panel("相机设置",::close) {
+                SectionLabel("照片")
+                Group {
+                    LinkRow(Mark.FRAME,"画幅与保存",settingsFrame.ratio.label) { open(Menu.FRAME) }
+                    HorizontalDivider()
+                    LinkRow(Mark.POSE,"模板库",enabled = unlocked) { open(Menu.LIBRARY) }
+                }
+                SectionLabel("取景辅助")
+                Group {
+                    Choice("水平参考线",s.showLevel) { s.showLevel = it }
+                    HorizontalDivider()
+                    Choice("显示姿势分项",s.showScore) { s.showScore = it }
+                }
+                SectionLabel("应用")
+                Group {
+                    LinkRow(Mark.PULSE,"性能与诊断") { open(Menu.DIAGNOSTICS) }
+                    HorizontalDivider()
+                    LinkRow(Mark.INFO,"关于与更新","v${BuildConfig.VERSION_NAME}") { open(Menu.ABOUT) }
+                }
+            }
+            Menu.DIAGNOSTICS -> Panel("性能与诊断",{ open(Menu.TOOLS) }) {
+                Group { Choice("显示性能采样",s.diagnostics) { s.diagnostics = it } }
+                Note("仅记录最近 600 组性能数据，不包含照片或关节坐标。")
+                Group {
+                    LinkRow(Mark.PULSE,"导出 CSV","${s.samples.count} 组",s.samples.count > 0) {
+                        export.launch("FrameGuide-performance.csv")
+                    }
+                    HorizontalDivider()
+                    LinkRow(Mark.TRASH,"清空记录",enabled = s.samples.count > 0) { s.samples.clear() }
+                }
+            }
+            Menu.EDIT -> Unit
             Menu.ABOUT -> AboutDialog(state = about, onCheck = { about.checkForUpdate(scope) },
                 onBrowser = { about.openInBrowser() },
                 onPickLocal = { pickApk.launch(arrayOf("application/vnd.android.package-archive","application/octet-stream")) },
-                onDismiss = ::close)
+                onDismiss = { open(Menu.TOOLS) })
             null -> Unit
         }
     }

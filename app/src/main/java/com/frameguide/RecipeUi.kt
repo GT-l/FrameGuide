@@ -1,6 +1,10 @@
 package com.frameguide
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -118,7 +122,7 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
                     refresh()
                     note = "已保存「$name」"
                 }
-            }, enabled = enabled && title.isNotBlank() && canSave) {
+            },Modifier.fillMaxWidth(), enabled = enabled && title.isNotBlank() && canSave) {
                 Text(if (original != null) "确认替换" else if (needsTemplate) "保存姿势和配方" else "保存配方")
             }
         }
@@ -129,17 +133,16 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
         Column(modifier) {
             if (note.isNotEmpty()) Text(note, color = lime)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Button({ editing = null; saving = true }, Modifier.fillMaxWidth(), enabled = enabled) {
                         Text("保存当前设置为配方")
                     }
-                    Text("套用会更换取景、姿势、器材和色彩。沿用当前保存方式，不自动拍照。",
-                        style = MaterialTheme.typography.bodySmall)
+                    Note("套用不会自动拍照，也不会更改相册保存方式。")
                 }
                 items(rows, key = { it.id }) { row ->
                     val recipe = remember(row.payload,row.version) { runCatching { Recipe.decode(row) }.getOrNull() }
-                    HorizontalDivider()
+                    Group {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(row.title, Modifier.weight(1f), color = lime)
                         Button({ recipe?.let { activate(row.title,it,row) } },
@@ -156,16 +159,21 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
                             refresh()
                         } }, enabled = enabled) { Text(if (row.favorite) "取消收藏" else "收藏") }
                         TextButton({ editing = row; saving = true }, enabled = enabled && recipe != null) { Text("用当前设置更新") }
-                        TextButton({ deleting = row }, enabled = enabled) { Text("删除") }
+                        TextButton({ deleting = row }, enabled = enabled) { Text("删除",color = MaterialTheme.colorScheme.error) }
+                    }
                     }
                 }
-                item { Text("试试这些配方", style = MaterialTheme.typography.titleMedium) }
+                item { SectionLabel("内置配方") }
                 items(sampleRecipes) { (name,recipe) ->
-                    OutlinedButton({ activate(name,recipe) }, Modifier.fillMaxWidth(), enabled = enabled) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Text(name)
-                            Text(recipe.summary(colors.entries,templates), style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.fillMaxWidth().clip(panelShape).background(card)
+                        .clickable(enabled = enabled) { activate(name,recipe) }.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Swatch(colors.entries.find { it.id == recipe.lutId })
+                        Column(Modifier.weight(1f)) {
+                            Text(name,fontWeight = FontWeight.SemiBold)
+                            Text(recipe.summary(colors.entries,templates),style = MaterialTheme.typography.bodySmall,color = secondaryText)
                         }
+                        Glyph(Mark.RIGHT,secondaryText,16.dp)
                     }
                 }
             }

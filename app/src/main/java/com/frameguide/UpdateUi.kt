@@ -3,13 +3,7 @@ package com.frameguide
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -20,10 +14,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
 import com.frameguide.core.update.GithubUpdateChecker
 import com.frameguide.core.update.UpdateInfo
 import com.frameguide.core.update.UpdateInstaller
@@ -153,63 +145,29 @@ fun AboutDialog(
     onPickLocal: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("照着拍 v${BuildConfig.VERSION_NAME}") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "参考照片、骨架模板与推理都在本机完成，不上传。只有点「检查更新」时才会访问 GitHub Releases 读取新版本并下载安装包。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = .72f)
-                )
-                state.update?.let {
-                    Text(
-                        "发现新版本 v${it.version} · ${GithubUpdateChecker.formatSize(it.sizeBytes)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                if (state.downloading) {
-                    LinearProgressIndicator(
-                        progress = { state.progress / 100f },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    if (state.progressDetail.isNotBlank()) {
-                        Text(
-                            state.progressDetail,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = .8f)
-                        )
-                    }
-                }
-                state.message?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (state.messageIsError) Color(0xffff8a80) else Color.White
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = onCheck, enabled = !state.checking && !state.downloading) {
-                Text(if (state.checking) "检查中…" else "检查更新")
-            }
-        },
-        dismissButton = {
-            Column(horizontalAlignment = Alignment.End) {
-                Row {
-                    if (state.update != null && !state.downloading) {
-                        TextButton(onClick = onBrowser) { Text("浏览器下载") }
-                    }
-                    if (!state.checking && !state.downloading) {
-                        TextButton(onClick = onPickLocal) { Text("安装本地 APK") }
-                    }
-                }
-                TextButton(onClick = onDismiss) { Text("关闭") }
-            }
+    Panel("关于照着拍",onDismiss) {
+        Group {
+            SectionLabel("当前版本  v${BuildConfig.VERSION_NAME}")
+            Note("照片、模板和识别结果都留在本机。点「检查更新」后才会连接 GitHub 检查版本并下载更新。")
         }
-    )
+        state.update?.let {
+            Text("发现新版本 v${it.version} · ${GithubUpdateChecker.formatSize(it.sizeBytes)}",color = gold)
+        }
+        if (state.downloading) {
+            LinearProgressIndicator(progress = { state.progress / 100f },modifier = Modifier.fillMaxWidth())
+            if (state.progressDetail.isNotBlank()) Note(state.progressDetail)
+        }
+        state.message?.let {
+            Text(it,style = MaterialTheme.typography.bodySmall,
+                color = if (state.messageIsError) MaterialTheme.colorScheme.error else Color.White)
+        }
+        val idle = !state.checking && !state.downloading
+        Button(onCheck,Modifier.fillMaxWidth(),enabled = idle) {
+            Text(if (state.checking) "检查中…" else if (state.downloading) "正在下载…" else "检查更新")
+        }
+        if (idle) {
+            if (state.update != null) TextButton(onBrowser,Modifier.fillMaxWidth()) { Text("浏览器下载") }
+            TextButton(onPickLocal,Modifier.fillMaxWidth()) { Text("安装本地 APK") }
+        }
+    }
 }

@@ -1,0 +1,185 @@
+package com.frameguide
+
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.*
+
+/** 工具区展开时只变换取景图层。相机、裁切框、手势共享稳定坐标，提示文字保留系统字号。 */
+@Composable internal fun FinderArea(
+    modifier: Modifier, reserve: Dp, finder: @Composable BoxScope.() -> Unit,
+    hints: @Composable BoxScope.() -> Unit, controls: @Composable () -> Unit
+) {
+    Layout(content = {
+        Box(Modifier.fillMaxSize(),contentAlignment = Alignment.Center,content = finder)
+        Box(Modifier.fillMaxSize(),contentAlignment = Alignment.Center,content = hints)
+        Box(Modifier.fillMaxWidth(),contentAlignment = Alignment.Center) { controls() }
+    },modifier = modifier) { children, bounds ->
+        val width = bounds.maxWidth
+        val height = bounds.maxHeight
+        val fixed = (height-reserve.roundToPx()).coerceAtLeast(1)
+        val tools = children[2].measure(Constraints.fixedWidth(width).copy(maxHeight = height))
+        val room = (height-tools.height).coerceAtLeast(0)
+        val view = children[0].measure(Constraints.fixed(width,fixed))
+        val labels = children[1].measure(Constraints.fixed(width,room))
+        val scale = (room.toFloat()/fixed).coerceAtMost(1f)
+        layout(width,height) {
+            view.placeWithLayer(0,(room-fixed).coerceAtLeast(0)/2) {
+                transformOrigin = TransformOrigin(.5f,0f)
+                scaleX = scale
+                scaleY = scale
+            }
+            labels.place(0,0)
+            tools.place(0,room)
+        }
+    }
+}
+
+@Composable internal fun CameraLayout(
+    wide: Boolean,
+    tools: @Composable () -> Unit, finder: @Composable BoxScope.() -> Unit,
+    hints: @Composable BoxScope.() -> Unit, tray: @Composable () -> Unit, modes: @Composable () -> Unit, dock: @Composable () -> Unit
+) {
+    val root = Modifier.fillMaxSize().background(ink).systemBarsPadding()
+    if (wide) {
+        Row(root,verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxHeight().width(61.dp).verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.SpaceEvenly) { tools() }
+            FinderArea(Modifier.weight(1f).fillMaxHeight(),54.dp,finder,hints,tray)
+            Column(Modifier.width(61.dp).verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally) { modes() }
+            Column(Modifier.width(92.dp).fillMaxHeight(),horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceEvenly) { dock() }
+        }
+    } else {
+        Column(root,horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 58.dp),horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically) { tools() }
+            FinderArea(Modifier.fillMaxWidth().weight(1f),104.dp,finder,hints) {
+                Column(Modifier.fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally) {
+                    tray()
+                    Row(Modifier.widthIn(max = 440.dp).fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically) { modes() }
+                }
+            }
+            Row(Modifier.widthIn(max = 470.dp).fillMaxWidth().height(100.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,verticalAlignment = Alignment.CenterVertically) { dock() }
+        }
+    }
+}
+
+@Composable internal fun ModeKey(name: String, active: Boolean, enabled: Boolean, action: () -> Unit) {
+    val textColor by animateColorAsState(if (active) gold else if (enabled) Color.White else secondaryText.copy(.6f),
+        tween(160),label = "mode")
+    val w by animateDpAsState(if (active) 15.dp else 0.dp,spring(.86f,520f),label = "mode bar")
+    Box(Modifier.sizeIn(minWidth = 50.dp,minHeight = 48.dp).selectable(active,enabled,Role.Tab,action),
+        contentAlignment = Alignment.Center) {
+        Text(name,color = textColor,fontSize = 15.sp,maxLines = 1,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp).size(w,3.dp).background(gold,CircleShape))
+    }
+}
+
+@Composable internal fun DockShortcut(label: String, mark: Mark, enabled: Boolean,
+                                     flip: Boolean = false, action: () -> Unit) {
+    val rotation by animateFloatAsState(if (flip) 180f else 0f,spring(.77f,340f),label = "switch camera")
+    Press(label,Modifier.size(64.dp),enabled,action = action) {
+        Box(Modifier.size(50.dp).background(card,CircleShape).graphicsLayer { rotationZ = rotation },
+            contentAlignment = Alignment.Center) { Glyph(mark,Color.White,26.dp) }
+    }
+}
+
+@Composable internal fun FinderTools(
+    s: Studio, color: ColorState, frame: FrameSettings, quick: Boolean,
+    open: (Menu) -> Unit, ratio: () -> Unit, palette: () -> Unit
+) {
+    val canTime = (s.mode == Mode.FRAME && !s.free) || (s.mode == Mode.POSE && !s.template?.joints.isNullOrEmpty())
+    SymbolButton(Mark.TIMER,"自拍",s.seconds > 0,enabled = canTime && !s.saving && !s.loading) {
+        if (s.seconds > 0) s.cancel() else open(Menu.SELFIE)
+    }
+    Press("画幅",selected = quick,action = ratio) {
+        val format = if (frame.ratio == PhotoRatio.CUSTOM) "自定" else frame.ratio.label
+        Box(Modifier.border(1.5.dp,if (quick) gold else Color.White,RoundedCornerShape(6.dp))
+            .padding(horizontal = 5.dp,vertical = 2.dp)) {
+            Text(format,Modifier.clearAndSetSemantics { stateDescription = format },maxLines = 1,fontSize = if (format.length > 4) 11.sp else 13.sp,
+                fontWeight = FontWeight.SemiBold,color = if (quick) gold else Color.White)
+        }
+    }
+    SymbolButton(Mark.PALETTE,"色彩",color.opened || color.selected != null,action = palette)
+    SymbolButton(Mark.STACK,"摄影配方",enabled = !s.loading && !s.saving && !color.busy) { open(Menu.RECIPES) }
+    SymbolButton(Mark.SETTINGS,"更多") { open(Menu.TOOLS) }
+}
+
+@Composable internal fun ContextBar(s: Studio, mode: Mode, camera: String, open: (Menu) -> Unit) {
+    when (mode) {
+        Mode.FRAME -> {
+            val large = LocalConfiguration.current.fontScale > 1.3f
+            Row(Modifier.background(Color(0xff1c1d20),CircleShape)
+                .horizontalScroll(rememberScrollState()).padding(horizontal = if (large) 6.dp else 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Framing.entries.forEach { f ->
+                    Segment(f.label,s.framing == f) {
+                        if (s.framing != f) { s.cancel(); s.framing = f; s.resetHint() }
+                    }
+                }
+            }
+        }
+        Mode.POSE -> EditBar(s,open)
+        Mode.SCENE, Mode.LENS -> {
+            val scene = mode == Mode.SCENE
+            val text = if (scene) (if (s.locked) "解除锁定" else "锁定无人背景") else "器材与标定 · $camera"
+            FilledTonalButton({ if (scene) s.lock(!s.locked) else open(Menu.GEAR) },
+                enabled = !scene || (s.ready && s.error.isEmpty()),
+                colors = ButtonDefaults.filledTonalButtonColors(containerColor = card,contentColor = Color.White)) {
+                Glyph(if (!scene) Mark.LENS else if (s.locked) Mark.UNLOCK else Mark.LOCK,gold,18.dp)
+                Spacer(Modifier.width(8.dp)); Text(text)
+            }
+        }
+    }
+}
+
+@Composable internal fun CameraPermission(blocked: Boolean, request: () -> Unit) {
+    val compact = LocalConfiguration.current.screenHeightDp < 630
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!compact) {
+            Box(Modifier.size(78.dp).background(gold.copy(.11f),CircleShape),contentAlignment = Alignment.Center) {
+                Glyph(Mark.CAMERA,gold,39.dp)
+            }
+            Text("照着拍",fontSize = 26.sp,fontWeight = FontWeight.Bold)
+        }
+        Text("开启取景指导，或先导入参考照",color = secondaryText,fontSize = 14.sp)
+        Button(request,Modifier.heightIn(min = 48.dp)) { Text(if (blocked) "前往设置授权" else "开启相机") }
+        if (!compact) Note("参考照片仅在本机分析")
+    }
+}
+
+@Composable internal fun AnimatedTray(key: Tray, content: @Composable (Tray) -> Unit) {
+    AnimatedContent(key,transitionSpec = {
+        (fadeIn(tween(170)) + slideInVertically(tween(210)) { it/5 })
+            .togetherWith(fadeOut(tween(100))).using(SizeTransform(clip = true) { _,_ -> tween(200) })
+    },contentAlignment = Alignment.BottomCenter,label = "camera tools") { name ->
+        if (name is Mode) Box(Modifier.heightIn(min = 54.dp),contentAlignment = Alignment.Center) { content(name) }
+        else Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()
+            .heightIn(max = if (LocalConfiguration.current.screenHeightDp < 450) 176.dp else 248.dp)
+            .background(Color(0xf21a1b1f),RoundedCornerShape(22.dp))
+            .verticalScroll(rememberScrollState()).padding(horizontal = 8.dp,vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) { content(name) }
+    }
+}
