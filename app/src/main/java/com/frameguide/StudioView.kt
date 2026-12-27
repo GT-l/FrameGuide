@@ -38,9 +38,9 @@ internal fun Modifier.editGesture(s: Studio): Modifier = pointerInput(s.mode, s.
     }
 }
 
-@Composable internal fun BoxScope.Overlay(s: Studio, lens: LensFrame?, label: String) {
+@Composable internal fun BoxScope.Overlay(s: Studio, lens: LensFrame?) {
     val poseMode = s.mode == Mode.POSE
-    val frameMode = s.mode == Mode.FRAME
+    val frameMode = s.mode == Mode.FRAME && !s.free
     val place = s.template?.place ?: Placement()
     if (poseMode && s.layer == Layer.PHOTO) s.photo?.let {
         Image(it.asImageBitmap(), "参考图", Modifier.fillMaxSize().graphicsLayer {
@@ -113,18 +113,39 @@ internal fun Modifier.editGesture(s: Studio): Modifier = pointerInput(s.mode, s.
             drawRect(shade, Offset(w-x,y), Size(x,box.height))
             drawRect(lime, Offset(x,y), box, style = Stroke(2.dp.toPx()))
         }
-        if (s.showLevel) s.level?.let {
+        if (s.showLevel && !s.free) s.level?.let {
             val y = h*.78f
             val delta = tan(Math.toRadians(it.coerceIn(-35f,35f).toDouble())).toFloat()*w*.12f
             drawLine(Color.White, Offset(w*.34f,y), Offset(w*.66f,y), 1.dp.toPx(), pathEffect = dash)
             drawLine(lime, Offset(w*.38f,y-delta), Offset(w*.62f,y+delta), 2.dp.toPx())
         }
     }
-    val badge = Modifier.background(Color.Black.copy(.76f), RoundedCornerShape(16.dp)).padding(12.dp,7.dp)
+}
+
+@Composable internal fun BoxScope.Guidance(s: Studio, label: String) {
+    if (s.free && s.ready && s.error.isEmpty() && !s.loading) return
+    val poseMode = s.mode == Mode.POSE
+    val text = when {
+        s.countdown != null -> "即将自动拍摄"
+        s.canShootNow -> "✓ 可以拍了 · 点下方快门"
+        s.phase != CapturePhase.ADJUST && s.ready && s.error.isEmpty() -> when {
+            s.seconds != 0 && listOf(0,11,12,23,24).any { (s.current.getOrNull(it)?.confidence ?: 0f) < .6f } ->
+                "自拍请露出脸、双肩和髋部"
+            s.seconds != 0 -> "保持不动 · 即将开始倒数"
+            else -> "保持不动"
+        }
+        else -> label
+    }
+    val badge = Modifier.background(if (s.canShootNow) lime else Color.Black.copy(.82f),
+        RoundedCornerShape(16.dp)).padding(12.dp,7.dp)
     Column(Modifier.align(Alignment.TopCenter).padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, badge.semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White)
+        Text(text, badge.semantics { liveRegion = LiveRegionMode.Polite },
+            color = if (s.canShootNow) Color.Black else Color.White)
+        if (s.phase == CapturePhase.HOLD && s.seconds == 0) {
+            LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.width(120.dp))
+        }
         if (poseMode && s.showScore && s.tip.score != null && s.error.isEmpty()) {
-            Text("${s.tip.score} 分 · ${s.tip.details}", badge, color = lime, style = MaterialTheme.typography.labelMedium)
+            Text("${s.tip.score} 分 · ${s.tip.details}", badge, color = if (s.canShootNow) Color.Black else lime, style = MaterialTheme.typography.labelMedium)
         }
     }
     s.countdown?.let { Text("$it", Modifier.align(Alignment.Center).then(badge).semantics {

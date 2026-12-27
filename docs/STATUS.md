@@ -1,11 +1,27 @@
 # 当前执行进度
 
-## 续接入口 · 画幅开发
+## 续接入口 · 画幅与拍摄提示（2026-12-27）
 
-- 先读本节，再查看 [技术方案](FRAMING_AND_COLOR.md) 和 [开发顺序](DEVELOPMENT_PLAN.md)。执行 `git status -sb`、`git log -3 --oneline`，保留工作区中未提交的改动。
-- 基线为 main 的 35f42f0，已发布 [v0.3.1](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.1)。开发阶段不改发版标签。2026-12-27 在云工作区执行下方 v0.3.1 构建命令（去掉 clean），增量验证通过，复用了测试缓存。模型、签名、对齐、压缩及权限检查通过。
-- 当前完成方案与计划。下一步 A1，从 Photos.kt 的 PhotoRatio 和 MainActivity.kt 的 ratio 偏好开始，先验证旧值迁移和方向，再接取景、拍摄与验收。B、C 尚未开始。
-- 每次中断前只更新本节，写清任务号、改动文件、构建命令和结果、未测项以及下一步。下方保留各版历史。
+**当前节点**　技术方案提交 `5d9226d`，已合入远端 `ca024cc` 的背景锁定修复和 v0.3.1 真机报告。本轮新增代码在 main 上，开发包沿用 versionCode 4，不发布新标签。已有 [v0.3.1 下载包](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.1) 不包含本轮改动。
+
+|任务|本轮结果|关键文件|
+|---|---|---|
+|A1 画幅设置|11 个固定比例、铺满、自定义、方向、旧设置兼容、持久化|Framing.kt、FramingUi.kt|
+|A2 实时取景|按目标比例裁切，支持拖动和滑块调位置、三种框外显示。网格、模板、关键点和背景复刻共用成片范围|MainActivity.kt、Studio.kt、StudioView.kt、Vision.kt|
+|A3 照片|手动和自拍均冻结快门时设置，按 EXIF 1–8 逆映射，在后台解码 JPEG 区域。仅成片、仅原图、双份保存，无裁切时只存一张|CameraSession.kt、Photos.kt|
+|A5 拍摄提示|一次提示一个动作，稳定 600 ms 后出现「可以拍了」并点亮快门。失配和画面过期后撤回。自由拍可隐藏指导，自拍另需主动选择倒数|Readiness.kt、Studio.kt、Coaching.kt、StudioView.kt|
+|A4 验收|自动化通过，新版实拍及长期性能待测。上游真机报告仅覆盖当时的版本|FramingTest、PhotoOutputTest、ReadinessTest、DetectFrameTest、FinderUiTest|
+
+### 验证记录
+
+- 在云工作区用 JDK 17 执行 `bash scripts/cloud-build.sh --offline '-Dorg.gradle.jvmargs=-Xmx3g -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=384m'`。合并后首轮 92 项中两项因模拟区域解码器要求非空 Options 失败，显式指定像素格式后重跑并补测。最终 **14 个测试类，95 项通过，0 失败、错误或跳过**。Release 构建、签名、ZIP 对齐、12 个 64 位原生库的 16 KB 加载段、模型、压缩和权限检查均通过。
+- 工作区开发包 SHA-256 为 `abe9d9b61c15248315a9807cde9d3f2cf9cfd2ae3446c43895c70452b921fe41`。仅供自测，使用公开测试签名。独立构建的哈希可能不同。Robolectric 4.14 的区域解码器仅产生等尺寸空白位图，自动测试分别核对输出尺寸、EXIF 和原 JPEG 取样位置。真机必须核对成片像素、遮罩边缘和镜像。
+
+### 中断后从这里继续
+
+1. 在仓库根目录执行 `git status -sb`、`git log -3 --oneline`，确认没有遗漏本地改动，再同步 main。先看 [技术方案](FRAMING_AND_COLOR.md)、[总体计划](DEVELOPMENT_PLAN.md) 和 [构建环境](CLOUD.md)。
+2. 有设备时优先执行 [T34–T39](TEST_MATRIX.md) 以及 T17、T25、T30。记录前后镜头、横竖屏、标尺边缘、双份保存、拖动、提示撤回、低存储、TalkBack 和持续预览。当前云工作区未接真机，沿用下方未完成的授权样片和长期性能项。
+3. 下一个代码任务是 B1，本地 .cube 解析器及恒等、通道交换、非法输入测试。B2 实时预览、B3 高清调色、B4 管理、C 摄影配方尚未实现。继续在本节维护当前任务、测试证据和下一步，保留历史记录。
 
 ## 2026-12-27 · v0.3.1 真机测试与背景锁定修复
 

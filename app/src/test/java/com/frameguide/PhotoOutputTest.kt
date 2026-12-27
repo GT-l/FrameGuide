@@ -1,0 +1,71 @@
+package com.frameguide
+
+import android.graphics.*
+import androidx.exifinterface.media.ExifInterface
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35])
+class PhotoOutputTest {
+    private fun sample(block: (File) -> Unit) {
+        val f = File.createTempFile("source-", ".jpg", RuntimeEnvironment.getApplication().cacheDir)
+        val bitmap = Bitmap.createBitmap(320,160,Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.RED)
+            Canvas(bitmap).drawRect(160f,0f,320f,160f, Paint().apply { color = Color.BLUE })
+            f.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG,98,it)) }
+            block(f)
+        } finally { bitmap.recycle(); f.delete() }
+    }
+
+    @Test fun mirroredCropPreservesOrientationAndSource() = sample { f ->
+        ExifInterface(f).apply { setAttribute(ExifInterface.TAG_ORIENTATION,"2"); saveAttributes() }
+        val original = f.readBytes()
+        lateinit var result: File
+        withPhotos(f,Shot(FrameGeometry(1f,0f),PhotoOutput.BOTH)) { files ->
+            assertEquals(2,files.size)
+            assertEquals(f,files.first())
+            result = files.last()
+            assertEquals(2, ExifInterface(result).getAttributeInt(ExifInterface.TAG_ORIENTATION,0))
+            val bmp = BitmapFactory.decodeFile(result.absolutePath)
+            assertEquals(160,bmp.width)
+            assertEquals(160,bmp.height)
+            // Robolectric 4.14 的区域解码器仅创建等尺寸空白位图，色块位置从原 JPEG 另行取样。
+            val area = FrameGeometry(1f,0f).rawBox(320,160,2)
+            val src = BitmapFactory.decodeFile(f.absolutePath)
+            assertTrue(Color.blue(src.getPixel(area.x+80,area.y+80)) > 200)
+            src.recycle()
+            bmp.recycle()
+        }
+        assertFalse(result.exists())
+        assertArrayEquals(original,f.readBytes())
+    }
+
+    @Test fun originalOnlyAndNoCropAvoidDuplicates() = sample { f ->
+        for (shot in listOf(Shot(FrameGeometry(1f),PhotoOutput.ORIGINAL),
+            Shot(FrameGeometry(2f),PhotoOutput.BOTH), Shot(FrameGeometry(),PhotoOutput.BOTH))) {
+            withPhotos(f,shot) { assertEquals(listOf(f),it) }
+        }
+    }
+
+    @Test fun failureDuringPublicationCleansUpCrop() = sample { f ->
+        lateinit var result: File
+        assertThrows(IllegalStateException::class.java) {
+            withPhotos(f, Shot(FrameGeometry(1f),PhotoOutput.CROP)) {
+                result = it.single()
+                assertNotEquals(f,result)
+                error("simulated storage failure")
+            }
+        }
+        assertFalse(result.exists())
+        assertTrue(f.exists())
+    }
+}

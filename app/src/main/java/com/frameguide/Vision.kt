@@ -34,10 +34,11 @@ internal fun extractContour(width: Int, height: Int, pixels: ByteArray): List<Jo
     }
 }
 
-internal data class Alignment(val ghost: Bitmap?, val label: String, val corners: List<Joint> = emptyList())
+internal data class Alignment(val ghost: Bitmap?, val label: String, val corners: List<Joint> = emptyList(),
+    val matched: Boolean = false)
 
 // 生命周期限定为一次相机绑定。仅在分析线程访问 Mat，不写入相册或模板库。
-internal class SceneTracker(private val mirror: Boolean) {
+internal class SceneTracker(private val mirror: Boolean, private val geometry: FrameGeometry = FrameGeometry()) {
     private var ghost: Bitmap? = null
     private var reference: Array<KeyPoint>? = null
     private var descriptors: Mat? = null
@@ -48,11 +49,15 @@ internal class SceneTracker(private val mirror: Boolean) {
     // 背景对齐失败只回退提示，绝不向上抛出中断实时姿势分析。
     fun analyze(image: Bitmap, pose: List<Joint>): Alignment {
         return try {
-            if (ghost == null) {
-                if (pose.isNotEmpty()) return Alignment(null, "请让人物离开画面再锁定")
-                ghost = image.copy(Bitmap.Config.ARGB_8888, false)
+            if (ghost == null && pose.isNotEmpty()) return Alignment(null, "请让人物离开画面再锁定")
+            val b = geometry.rawBox(image.width, image.height, if (mirror) 2 else 1)
+            val region = Bitmap.createBitmap(image, b.x, b.y, b.width, b.height)
+            try {
+                if (ghost == null) ghost = region.copy(Bitmap.Config.ARGB_8888, false)
+                if (!visionReady) fallback() else compare(region)
+            } finally {
+                if (region !== image) region.recycle()
             }
-            if (!visionReady) fallback() else compare(image)
         } catch (e: Exception) {
             e.printStackTrace()
             fallback()
@@ -108,14 +113,15 @@ internal class SceneTracker(private val mirror: Boolean) {
             val scale = hypot(a[0], a[3])
             if (scale !in .65..1.5) return fallback()
             val center = map(.5, .5)
-            val label = when {
+            val instruction = when {
                 abs(center.x-.5) > .035 -> if (center.x > .5) "向右转动取景" else "向左转动取景"
                 abs(center.y-.5) > .035 -> if (center.y > .5) "向下转动取景" else "向上转动取景"
                 abs(scale-1) > .05 -> if (scale > 1) "后退一点" else "靠近一点"
                 abs(atan2(a[3], a[0])) > .04 -> "沿虚线调整倾斜"
-                else -> "背景大致对齐"
+                else -> null
             }
-            return Alignment(ghost, label, listOf(map(0.0,0.0), map(1.0,0.0), map(1.0,1.0), map(0.0,1.0)))
+            return Alignment(ghost, instruction ?: "背景已对齐",
+                listOf(map(0.0,0.0), map(1.0,0.0), map(1.0,1.0), map(0.0,1.0)), instruction == null)
         } finally {
             transform?.release()
             matches.forEach { it.release() }

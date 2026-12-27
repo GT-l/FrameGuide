@@ -1,6 +1,8 @@
 package com.frameguide
 
 import android.Manifest
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -67,6 +69,56 @@ class FinderUiTest {
                 button("关闭").assertIsDisplayed().performClick()
             }
         } finally { RuntimeEnvironment.setFontScale(1f) }
+    }
+
+    @Test fun quickRatioAndFreeShootingAreReachable() = launch {
+        button("画幅").performClick()
+        button("1:1").performScrollTo().performClick().assertIsSelected()
+        button("完成").performClick()
+        button("自由拍").performScrollTo().performClick().assertIsSelected()
+        button("自拍").assertDoesNotExist()
+        button("更多").performClick()
+        button("1:1").assertIsSelected()
+        button("半透明").performScrollTo().performClick().assertIsSelected()
+        button("原图和成片").performScrollTo().performClick().assertIsSelected()
+        button("恢复默认画幅").performScrollTo().performClick()
+        button("4:3").assertIsSelected()
+    }
+
+    @Test fun rejectsBadCustomRatioAndAllowsFlipping() = launch {
+        button("画幅").performClick()
+        button("自定义").performScrollTo().performClick()
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("0")
+        button("应用自定义比例").assertIsNotEnabled()
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("5")
+        button("应用自定义比例").performScrollTo().performClick()
+        button("横幅").assertIsSelected()
+        button("竖幅").performScrollTo().performClick().assertIsSelected()
+        button("关闭").performClick()
+    }
+
+    @Test fun visibleReadyCueRetractsOnLoss() {
+        val s = Studio().apply { ready = true; framing = Framing.CENTER }
+        val pose = preset(false).joints
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent { Box { Guidance(s, "调整位置") } }
+            }
+            ui.runOnIdle { s.updateAt(pose,0) }
+            button("保持不动").assertIsDisplayed()
+            ui.runOnIdle { s.updateAt(pose,300); s.updateAt(pose,600) }
+            button("✓ 可以拍了 · 点下方快门").assertIsDisplayed()
+            ui.runOnIdle { s.updateAt(emptyList(),700) }
+            button("✓ 可以拍了 · 点下方快门").assertDoesNotExist()
+            button("调整位置").assertIsDisplayed()
+        }
+    }
+
+    @Test fun selfieButtonDirectlyOpensCountdown() = launch {
+        button("自拍").performScrollTo().performClick()
+        button("自动自拍").assertIsDisplayed()
+        button("3 秒").assertIsNotEnabled()
+        button("5 秒").assertIsNotEnabled()
     }
 
     @Test fun localizedLabelAndAdaptiveIcon() {

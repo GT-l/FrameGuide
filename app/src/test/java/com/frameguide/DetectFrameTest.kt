@@ -89,6 +89,18 @@ class DetectFrameTest {
         assertTrue(raw.isRecycled)
     }
 
+    @Test fun croppedBackgroundKeepsCallerBitmapAndUsesFrameShape() {
+        val tracker = SceneTracker(true, FrameGeometry(2f,.8f))
+        val frame = Bitmap.createBitmap(320,240,Bitmap.Config.ARGB_8888)
+        try {
+            val ghost = checkNotNull(tracker.analyze(frame,emptyList()).ghost)
+            assertEquals(320,ghost.width)
+            assertEquals(160,ghost.height)
+            assertFalse(ghost.isRecycled)
+            assertFalse(frame.isRecycled)
+        } finally { tracker.close(); frame.recycle() }
+    }
+
     @Test fun trackerRefusesLockWhenPersonInFrame() {
         val tracker = SceneTracker(mirror = false)
         val frame = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)

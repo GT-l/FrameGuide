@@ -6,7 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.unit.IntSize
 
 internal enum class Mode(val label: String) { FRAME("构图"), POSE("跟拍"), SCENE("复刻"), LENS("镜头") }
-internal enum class Menu { TOOLS, SAVE, LIBRARY, IMPORT, GEAR, ABOUT }
+internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, IMPORT, GEAR, ABOUT }
 
 internal class Studio {
     var mode by mutableStateOf(Mode.FRAME)
@@ -15,7 +15,21 @@ internal class Studio {
     var template by mutableStateOf<Template?>(null)
     var photo by mutableStateOf<Bitmap?>(null)
     var layer by mutableStateOf(Layer.BONES)
-    var box by mutableStateOf(IntSize.Zero)
+    var viewport by mutableStateOf(IntSize.Zero)
+    var shot by mutableStateOf(Shot(FrameGeometry(), PhotoOutput.CROP))
+        private set
+    val crop get() = shot.geometry.box(viewport.width.coerceAtLeast(1), viewport.height.coerceAtLeast(1))
+    val box get() = crop.size
+
+    fun configure(value: Shot) {
+        if (value.geometry != shot.geometry) {
+            cancel()
+            if (locked) lock(false)
+            current = emptyList()
+            resetHint()
+        }
+        shot = value
+    }
     var front by mutableStateOf(false)
     var ready by mutableStateOf(false)
     var error by mutableStateOf("")
@@ -23,7 +37,7 @@ internal class Studio {
     var current by mutableStateOf(emptyList<Joint>())
     var scene by mutableStateOf<Alignment?>(null)
     var locked by mutableStateOf(false)
-    var showScore by mutableStateOf(true)
+    var showScore by mutableStateOf(false)
     var showLevel by mutableStateOf(true)
     var level by mutableStateOf<Float?>(null)
     var tip by mutableStateOf(Tip("请让人物进入画面"))
@@ -34,6 +48,21 @@ internal class Studio {
     val samples = PerformanceLog()
     var stats: FrameStats? = null
     var session: CameraSession? = null
+    private val readiness = Readiness()
+    var phase by mutableStateOf(CapturePhase.ADJUST)
+        private set
+    var progress by mutableFloatStateOf(0f)
+        private set
+
+    val free get() = mode == Mode.FRAME && framing == Framing.FREE
+    val canShootNow get() = phase == CapturePhase.READY && seconds == 0 && ready && error.isEmpty()
+
+    private fun clearReadiness() {
+        readiness.clear()
+        phase = CapturePhase.ADJUST
+        progress = 0f
+    }
+
     private var filter = TipFilter()
     private val shutter = AutoShutter()
     private var lastFrameMs: Long? = null
@@ -50,6 +79,7 @@ internal class Studio {
         resetHint()
     }
     fun resetHint() {
+        clearReadiness()
         filter = TipFilter()
         tip = Tip("请让人物进入画面")
     }
@@ -72,6 +102,7 @@ internal class Studio {
         if (history.lastOrNull() != p) history = (history + p).takeLast(30)
     }
     fun edit(change: (Placement) -> Placement) {
+        clearReadiness()
         template = template?.let { it.copy(place = change(it.place)) }
     }
     fun undo() {
@@ -81,12 +112,14 @@ internal class Studio {
         edit { previous }
     }
     fun lock(value: Boolean) {
+        clearReadiness()
         locked = value
         scene = null
-        session?.lockBackground(value)
+        session?.lockBackground(value, shot.geometry)
     }
 
     fun cancel() {
+        clearReadiness()
         shutter.cancel()
         lastFrameMs = null
         seconds = 0
@@ -103,7 +136,10 @@ internal class Studio {
         resetHint()
     }
 
-    fun update(pose: List<Joint>) = updateAt(pose, SystemClock.elapsedRealtime())
+    fun update(pose: List<Joint>) {
+        val area = crop
+        updateAt(pose.map { area.project(it, viewport) }, SystemClock.elapsedRealtime())
+    }
 
     internal fun updateAt(pose: List<Joint>, now: Long) {
         current = pose
@@ -119,18 +155,32 @@ internal class Studio {
                 val target = mapped?.first.orEmpty()
                 if (target.isEmpty()) Tip("拖动参考图 · 双指缩放") else coach(target, pose, aspect, level)
             }
-            else -> Tip("")
+            Mode.SCENE -> Tip("", aligned = locked && scene?.matched == true)
+            Mode.LENS -> Tip("")
         }
         tip = filter.update(raw, now)
         val target = mapped?.first
-        val eligible = ready && menu == null && !loading && raw.aligned && tip.aligned &&
+        val aligned = ready && error.isEmpty() && menu == null && !loading && raw.aligned
+        val anchors = when (mode) {
+            Mode.FRAME -> pose.take(1)
+            Mode.SCENE -> scene?.corners.orEmpty()
+            Mode.POSE -> listOf(0,11,12,13,14,15,16,23,24,25,26,27,28).mapNotNull { pose.getOrNull(it) }
+            Mode.LENS -> emptyList()
+        }
+        progress = readiness.progress(anchors, aligned, now)
+        phase = when {
+            !aligned -> CapturePhase.ADJUST
+            progress >= 1f -> CapturePhase.READY
+            else -> CapturePhase.HOLD
+        }
+        val eligible = aligned && tip.aligned &&
             (mode != Mode.POSE || (target != null && listOf(15,16,27,28).all { i ->
                 target[i].confidence < .6f || pose[i].confidence >= .6f
             }))
         if (countdown != null && !eligible) cancel()
         if (shutter.frame(pose, eligible, seconds, now)) {
             seconds = 0
-            session?.takePicture()
+            session?.takePicture(shot)
         }
         countdown = shutter.remaining
     }

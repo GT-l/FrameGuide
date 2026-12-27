@@ -81,9 +81,9 @@ class MainActivity : ComponentActivity() {
             lifecycle.addObserver(observer)
             onDispose { lifecycle.removeObserver(observer) }
         }
-        DisposableEffect(allowed, binding, s.box, s.front, rotation) {
+        DisposableEffect(allowed, binding, s.viewport, s.front, rotation) {
             s.error = ""
-            if (allowed && binding != null && s.box.width > 0 && s.box.height > 0) {
+            if (allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
                 s.session = CameraSession(this@MainActivity, view, worker.executor, reader, s.front,
                     onAlignment = { s.scene = it }, onPose = s::update,
                     onTiming = { ms, shown -> s.stats?.analysis(ms, shown) },
@@ -104,9 +104,16 @@ class MainActivity : ComponentActivity() {
             }.getOrDefault(listOf(Gear())))
         }
         val horizontal = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-        var ratio by remember {
-            mutableStateOf(PhotoRatio.entries.find { it.name == prefs.getString("ratio", null) }
-                ?: PhotoRatio.STANDARD)
+        var settingsFrame by remember {
+            mutableStateOf(FrameSettings.restore(prefs.getString("frameSettings", null), prefs.getString("ratio", null)))
+        }
+        var quickFrame by remember { mutableStateOf(false) }
+        var openCustom by remember { mutableStateOf(false) }
+        val geometry = settingsFrame.geometry(horizontal)
+        SideEffect { s.configure(Shot(geometry, settingsFrame.output)) }
+        fun setFrame(value: FrameSettings) {
+            settingsFrame = value
+            prefs.edit().putString("frameSettings", Json.encodeToString(value)).apply()
         }
         val gear = profiles.last()
         val camera = if (s.front) "前置" else "后置"
@@ -149,8 +156,9 @@ class MainActivity : ComponentActivity() {
                 finally { s.loading = false }
             }
         }
-        fun open(menu: Menu) { s.cancel(); s.menu = menu }
-        fun close() { s.menu = null }
+        fun open(menu: Menu) { quickFrame = false; s.cancel(); s.menu = menu }
+        fun close() { openCustom = false; s.menu = null }
+        BackHandler(quickFrame) { quickFrame = false }
         BackHandler(s.seconds != 0) { s.cancel() }
 
         Column(Modifier.fillMaxSize().background(Color(0xff101114)).systemBarsPadding(),
@@ -166,28 +174,40 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                TextButton({ s.cancel(); quickFrame = !quickFrame }) { Text(if (quickFrame) "完成" else "画幅") }
                 TextButton({ open(Menu.TOOLS) }) { Text("更多") }
             }
             if (metrics.isNotEmpty()) Text(metrics, style = MaterialTheme.typography.labelSmall)
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                val size = ratio.aspect(horizontal)?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()
-                Box(size.clipToBounds().background(Color.Black).onSizeChanged { s.box = it }.editGesture(s)) {
+                val base = if (settingsFrame.ratio == PhotoRatio.FILL) null else PhotoRatio.STANDARD.aspect(horizontal)
+                val size = base?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()
+                Box(size.clipToBounds().background(Color.Black).onSizeChanged { s.viewport = it }) {
                     if (allowed) AndroidView({ view }, Modifier.fillMaxSize())
-                    val label = when {
-                        s.loading -> "正在提取姿势和轮廓…"
-                        !allowed -> "可先导入参考照"
-                        s.error.isNotEmpty() -> s.error
-                        !s.ready -> "正在连接相机…"
-                        s.mode == Mode.LENS -> when {
-                            frame == null -> "请先标定当前手机镜头"
-                            !frame.covered -> "目标超出取景范围，请换广角或后退"
-                            else -> "${gear.name} · 已标定 ${angle?.pretty()}°"
-                        }
-                        s.mode == Mode.SCENE -> if (s.locked) s.scene?.label ?: "正在锁定无人背景…" else "固定机位，让人物离开画面"
-                        else -> s.tip.text
+                    FrameShade(geometry, settingsFrame.mask)
+                    Box(Modifier.insideFrame(geometry).clipToBounds()
+                        .then(if (quickFrame) Modifier else Modifier.editGesture(s))) {
+                        Overlay(s, frame)
                     }
-                    Overlay(s, frame, label)
+                    if (quickFrame) PositionHandle(geometry) { setFrame(settingsFrame.copy(offset = it)) }
                 }
+                val label = when {
+                    s.loading -> "正在提取姿势和轮廓…"
+                    !allowed -> "可先导入参考照"
+                    s.error.isNotEmpty() -> s.error
+                    !s.ready -> "正在连接相机…"
+                    s.mode == Mode.LENS -> when {
+                        frame == null -> "请先标定当前手机镜头"
+                        !frame.covered -> "目标超出取景范围，请换广角或后退"
+                        else -> "${gear.name} · 已标定 ${angle?.pretty()}°"
+                    }
+                    s.mode == Mode.SCENE -> if (s.locked) s.scene?.label ?: "正在锁定无人背景…" else "固定机位，让人物离开画面"
+                    else -> s.tip.text
+                }
+                if (quickFrame && s.ready && s.error.isEmpty()) {
+                    val hint = if (s.box == s.viewport) "左右滑动下方比例" else "拖动画面调整位置"
+                    Text("${settingsFrame.ratio.label} · $hint", Modifier.align(Alignment.TopCenter)
+                        .background(Color.Black.copy(.8f)).padding(8.dp), color = Color.White)
+                } else Guidance(s, label)
                 val bottom = Modifier.align(Alignment.BottomCenter).padding(6.dp)
                 if (!allowed) Button({
                     if (settings) {
@@ -199,12 +219,14 @@ class MainActivity : ComponentActivity() {
                 else if (s.error.isNotEmpty()) Button({ binding = Any() }, bottom) { Text("重试") }
                 else if (s.seconds != 0) Button({ s.cancel() }, bottom) { Text("取消自动拍摄 · ${s.seconds} 秒") }
             }
-            when (s.mode) {
+            if (quickFrame) {
+                RatioBar(settingsFrame, ::setFrame) { openCustom = true; open(Menu.TOOLS) }
+            } else when (s.mode) {
                 Mode.FRAME -> Strip {
                     Framing.entries.forEach { f ->
                         FilterChip(s.framing == f, { s.cancel(); s.framing = f; s.resetHint() }, { Text(f.label) })
                     }
-                    TextButton({ open(Menu.TOOLS) }) { Text("自拍") }
+                    if (!s.free) TextButton({ open(Menu.SELFIE) }) { Text("自拍") }
                 }
                 Mode.POSE -> EditBar(s)
                 Mode.SCENE -> TextButton({ s.lock(!s.locked) }, enabled = s.ready && s.error.isEmpty()) {
@@ -216,9 +238,11 @@ class MainActivity : ComponentActivity() {
                 verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ open(Menu.IMPORT) }, Modifier.weight(1f), enabled = !s.loading) { Text("导入") }
                 TextButton({ open(Menu.LIBRARY) }, Modifier.weight(1f), enabled = !s.loading) { Text("模板") }
-                Button({ s.cancel(); s.session?.takePicture() }, enabled = s.ready,
+                Button({ s.cancel(); s.session?.takePicture(s.shot) }, enabled = s.ready,
                     modifier = Modifier.sizeIn(minWidth = 68.dp, minHeight = 68.dp),
-                    shape = CircleShape, contentPadding = PaddingValues(8.dp)) { Text("拍照") }
+                    shape = CircleShape, contentPadding = PaddingValues(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (s.canShootNow) lime else Color.White,
+                        contentColor = Color.Black)) { Text(if (s.canShootNow) "✓ 拍照" else "拍照") }
                 TextButton({ s.disconnect(); s.front = !s.front }, Modifier.weight(1.2f)) { Text(if (s.front) "切后置" else "切前置") }
             }
         }
@@ -237,27 +261,22 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putString("gears", Json.encodeToString(profiles)).putString(calibrationKey, angle?.toString()).apply()
                 close()
             }
-            Menu.TOOLS -> Panel("照着拍 · 拍摄选项", ::close) {
-                Text("照片比例")
+            Menu.SELFIE -> Panel("自动自拍", ::close) {
+                Text("选好倒数时间，把脸、双肩和髋部放进框内。对齐并站稳后自动拍一张。")
                 Strip {
-                    PhotoRatio.entries.forEach { option ->
-                        FilterChip(ratio == option, {
-                            ratio = option
-                            prefs.edit().putString("ratio", option.name).apply()
-                        }, { Text(option.label) })
+                    for (n in listOf(3,5)) Button({
+                        s.seconds = n
+                        close()
+                    }, enabled = s.ready && s.error.isBlank() && (s.mode == Mode.FRAME || !s.template?.joints.isNullOrEmpty())) {
+                        Text("$n 秒")
                     }
                 }
-                if (s.mode == Mode.FRAME || s.mode == Mode.POSE) {
-                    Text("自动自拍 · 构图或姿势就绪并稳定后拍一张。请保持面部、双肩与髋部可见。")
-                    Strip {
-                        for (n in listOf(3,5)) Button({
-                            s.seconds = n
-                            close()
-                        }, enabled = s.ready && s.error.isBlank() && (s.mode == Mode.FRAME || !s.template?.joints.isNullOrEmpty())) {
-                            Text("$n 秒")
-                        }
-                    }
-                    Choice("语音倒数（需离线中文语音）", s.voice) { s.voice = it }
+                Choice("语音倒数（需离线中文语音）", s.voice) { s.voice = it }
+            }
+            Menu.TOOLS -> Panel("照着拍 · 拍摄选项", ::close) {
+                FrameOptions(settingsFrame, s.viewport, horizontal, openCustom, ::setFrame)
+                if (!s.free && (s.mode == Mode.FRAME || s.mode == Mode.POSE)) {
+                    TextButton({ open(Menu.SELFIE) }) { Text("设置自动自拍") }
                 }
                 Choice("显示性能采样", s.diagnostics) { s.diagnostics = it }
                 if (s.diagnostics || s.samples.count > 0) {

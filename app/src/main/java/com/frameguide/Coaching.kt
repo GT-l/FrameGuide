@@ -2,7 +2,7 @@ package com.frameguide
 
 import kotlin.math.*
 
-internal enum class Framing(val label: String) { THIRD("三分"), CENTER("中心"), SPACE("留白") }
+internal enum class Framing(val label: String) { THIRD("三分"), CENTER("中心"), SPACE("留白"), FREE("自由拍") }
 internal enum class Advice { CAMERA, POSE, ALIGNED, INSUFFICIENT }
 internal data class Tip(
     val text: String, val score: Int? = null, val details: String = "",
@@ -86,11 +86,13 @@ internal fun coach(target: List<Joint>, live: List<Joint>, aspect: Float, level:
 }
 
 internal fun composeTip(live: List<Joint>, mode: Framing, level: Float?): Tip {
-    val nose = live.visible(0) ?: return Tip("请让面部进入画面")
+    if (mode == Framing.FREE) return Tip("")
+    val nose = live.visible(0) ?: return Tip("人脸入框后开始指导 · 也可直接拍")
     if (level != null && abs(level) > 5) return Tip("摄影师 · 调平手机")
     if (nose.y < .09f) return Tip("摄影师 · 镜头上抬，留出头顶")
     if (listOf(27,28).any { (live.visible(it)?.y ?: 0f) > .94f }) return Tip("摄影师 · 后退，留出脚下空间")
     val desired = when (mode) {
+        Framing.FREE -> return Tip("")
         Framing.CENTER -> .5f
         Framing.THIRD -> if (nose.x < .5f) 1f/3 else 2f/3
         Framing.SPACE -> {

@@ -55,9 +55,9 @@ internal class CameraSession(
     private var saving = false
     @Volatile private var tracker: SceneTracker? = null
 
-    fun lockBackground(lock: Boolean) {
+    fun lockBackground(lock: Boolean, geometry: FrameGeometry) {
         val old = tracker
-        tracker = if (lock && !closed) SceneTracker(front) else null
+        tracker = if (lock && !closed) SceneTracker(front, geometry) else null
         old?.let { worker.execute(it::close) }
         onAlignment(null)
     }
@@ -166,7 +166,7 @@ internal class CameraSession(
         }
     }
 
-    fun takePicture() {
+    fun takePicture(shot: Shot) {
         if (closed || !ready || saving) return
         if (!view.context.getSystemService(PowerManager::class.java).isInteractive ||
             view.context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
@@ -191,8 +191,8 @@ internal class CameraSession(
             capture.takePicture(out, Dispatchers.IO.asExecutor(), object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     try {
-                        publishPhoto(context.contentResolver, file)
-                        finish("已保存至相册 FrameGuide")
+                        val count = publishPhoto(context.contentResolver, file, shot)
+                        finish(if (count == 2) "已保存原图和成片" else "已保存至相册 FrameGuide")
                     } catch (_: Exception) {
                         finish("保存失败，请检查存储空间")
                     }
