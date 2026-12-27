@@ -24,7 +24,9 @@ internal class PoseAnalyzer(
             val timestamp = image.imageInfo.timestamp
             val joints = detect(image)
             onFrame(FrameResult(timestamp, started, joints))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // 输出到 logcat（System.err），避免静默失败难以定位，同时停止反复初始化失败的模型。
+            e.printStackTrace()
             // 停止反复初始化失败的模型，仍允许拍照，重试时创建新分析器。
             failed = true
             onFailure()
@@ -35,7 +37,8 @@ internal class PoseAnalyzer(
 }
 
 internal fun PoseReader.detectFrame(image: ImageProxy, viewWidth: Int, viewHeight: Int,
-    front: Boolean, longEdge: Int, onImage: (Bitmap, List<Joint>) -> Unit
+    front: Boolean, longEdge: Int, readPose: (Bitmap) -> List<Joint> = { read(it) },
+    onImage: (Bitmap, List<Joint>) -> Unit
 ): List<Joint> {
     // toBitmap() 返回完整缓冲区，不包含 cropRect 和 rotationDegrees 的变换。
     val crop = image.cropRect
@@ -49,13 +52,20 @@ internal fun PoseReader.detectFrame(image: ImageProxy, viewWidth: Int, viewHeigh
         )
         try {
             val transform = PreviewTransform(upright.width, upright.height, viewWidth, viewHeight, mirror = front)
-            val joints = transform.projectPose(read(upright))
+            // MediaPipe 推理结束会随 MPImage 回收输入 Bitmap；传入独立副本，保留 upright 供背景锁定等回调使用。
+            val input = upright.copy(Bitmap.Config.ARGB_8888, false)
+            val detected = try {
+                readPose(input)
+            } finally {
+                if (!input.isRecycled) input.recycle()
+            }
+            val joints = transform.projectPose(detected)
             onImage(upright, joints)
             return joints
         } finally {
             if (upright !== raw) upright.recycle()
         }
     } finally {
-        raw.recycle()
+        if (!raw.isRecycled) raw.recycle()
     }
 }

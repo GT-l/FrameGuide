@@ -45,13 +45,18 @@ internal class SceneTracker(private val mirror: Boolean) {
     private val matcher by lazy { DescriptorMatcher.create(DescriptorMatcher.BRUTEFORCE_HAMMING) }
     private fun fallback() = Alignment(ghost, "特征不足 · 请按透明图对齐或重新锁定")
 
+    // 背景对齐失败只回退提示，绝不向上抛出中断实时姿势分析。
     fun analyze(image: Bitmap, pose: List<Joint>): Alignment {
-        if (ghost == null) {
-            if (pose.isNotEmpty()) return Alignment(null, "请让人物离开画面再锁定")
-            ghost = image.copy(Bitmap.Config.ARGB_8888, false)
+        return try {
+            if (ghost == null) {
+                if (pose.isNotEmpty()) return Alignment(null, "请让人物离开画面再锁定")
+                ghost = image.copy(Bitmap.Config.ARGB_8888, false)
+            }
+            if (!visionReady) fallback() else compare(image)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            fallback()
         }
-        if (!visionReady) return fallback()
-        return try { compare(image) } catch (_: Exception) { fallback() }
     }
 
     private fun compare(image: Bitmap): Alignment {

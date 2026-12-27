@@ -7,6 +7,12 @@
 - 当前完成方案与计划。下一步 A1，从 Photos.kt 的 PhotoRatio 和 MainActivity.kt 的 ratio 偏好开始，先验证旧值迁移和方向，再接取景、拍摄与验收。B、C 尚未开始。
 - 每次中断前只更新本节，写清任务号、改动文件、构建命令和结果、未测项以及下一步。下方保留各版历史。
 
+## 2026-12-27 · v0.3.1 真机测试与背景锁定修复
+
+- 在 realme RMX3350（Android 13）完成 v0.3.1 覆盖安装与真机测试，发现并修复「锁定无人背景必现暂停实时姿势分析」P0 缺陷（`detectFrame` 把已被 MediaPipe 回收的位图交给 `SceneTracker` 拷贝）。详见 [v0.3.1 真机测试报告](TEST_REPORT_2026-12-27_v0.3.1.md) 和 [验收矩阵](TEST_MATRIX.md)。
+- 修复后单测 **77/77** 通过（新增 `DetectFrameTest` 3 项），真机复测持续锁定 25 秒特征匹配正常、5 次锁定/解锁往返无暂停。沿用开发阶段不改发版标签约定，`versionCode` 仍为 4，`RELEASE_TAG` 仍为 `v0.3.1`（已有 tag 的资产不会被覆盖）。
+- FG-003 真机项已补后置竖屏三档比例成片尺寸与 EXIF、前后镜头切换、Home/锁屏恢复、复刻锁定与解锁记录；真人样片、横拍四边标尺、应用内下载覆盖安装与 20 分钟温升仍未测。
+
 ## 2026-12-27 · 照着拍 v0.3.1
 
 Android 10+，包名 `com.frameguide`，versionCode 4。[下载与校验文件](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.1) · [本次变更](releases/v0.3.1.md) · [工作流记录](https://github.com/GT-l/FrameGuide/actions/workflows/android.yml)
@@ -29,7 +35,7 @@ Android 10+，包名 `com.frameguide`，versionCode 4。[下载与校验文件](
 
 |任务|所需证据|
 |---|---|
-|FG-003|本版真机拍摄、相册四边与镜像、生命周期、性能基线。已有 realme RMX3350 报告针对 0.2.0|
+|FG-003|本版真机拍摄、相册四边与镜像、生命周期、性能基线。v0.3.1 在 RMX3350 上已完成竖屏比例/EXIF、镜头切换与锁定复测（见上节报告），四边标尺、横拍组合与性能基线未测|
 |FG-304|不同人物、服装及场景的授权样片。当前仅有合成坐标测试，无法给出真实误提示率|
 |FG-601|小屏与大字体有自动测试。TalkBack、单手操作和系统图标显示仍需实机确认|
 |FG-602|基准机连续 20 分钟预览，实测预览帧率、端到端延迟、内存和温升|
