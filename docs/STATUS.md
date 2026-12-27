@@ -21,4 +21,6 @@
   1. 顶部标题 `FrameGuide` 在 RMX3350 上被右侧三个按钮挤压折行为 `FrameGui` + `de`（`MainActivity.kt` 标题 `Text` 为 `weight(1f)` 且未限制行数）。建议限制 `maxLines = 1` 或压缩按钮横向间距。
   2. 拍照成片实测为 2446×4096（宽高比约 0.597，非标准 4:3），EXIF Orientation 标签值为 0（像素方向本身正确，仅标签不规范）。对应 README「相机比例和最终输出裁剪需要真机验证」，建议在 `ImageCapture` 明确目标比例并规范 EXIF 方向值。
 - 仍未真机验证：导入参考照 → 骨架叠加/镜像/缩放/复位、姿势提示方向与遮挡场景、检查更新「下载 APK → 拉起安装器 → 覆盖安装」全链路、20 分钟预览发热与内存、永久拒绝后从系统设置恢复授权。
-- 完整记录见 `docs/TEST_REPORT_2026-12-27.md`。本机测试截图/照片/日志保留在本地，按仓库约定（不提交用户照片）未入库。
+- 完整记录见 `docs/TEST_REPORT_2026-12-27.md`。
+- 云端构建证据：GitHub Actions 对提交 `8a09790` 的 `scripts/cloud-build.sh` 运行结果 **success**（全部步骤通过并发布/覆盖 `v0.2.0` Release 附件）：https://github.com/GT-l/FrameGuide/actions/runs/52047719782
+本机测试截图/照片/日志保留在本地，按仓库约定（不提交用户照片）未入库。
