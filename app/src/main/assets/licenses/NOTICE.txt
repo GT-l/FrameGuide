@@ -1,0 +1,17 @@
+FrameGuide 0.3.0 — third-party components
+
+AndroidX (CameraX, Compose, Room, Activity, Core)
+https://developer.android.com/jetpack/androidx
+Kotlin, kotlinx.coroutines and kotlinx.serialization
+https://github.com/Kotlin
+MediaPipe Tasks Vision 0.10.32
+https://github.com/google-ai-edge/mediapipe
+OpenCV Android 4.13.0
+https://github.com/opencv/opencv/tree/4.13.0
+
+These projects use the Apache License 2.0. See Apache-2.0.txt.
+Third-party components included by upstream projects retain their own terms.
+
+Model: MediaPipe Pose Landmarker Lite float16 v1
+https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker
+https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task

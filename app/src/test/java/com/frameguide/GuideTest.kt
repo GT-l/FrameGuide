@@ -4,11 +4,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GuideTest {
-    private val pose=List(33){Joint(.25f,.5f)}
-    @Test fun empty() = assertEquals("请让人物进入画面",hint(pose,emptyList()))
-    @Test fun aligned() = assertTrue(hint(pose,pose).contains("对齐"))
-    @Test fun hidden() = assertTrue(hint(pose,pose.map{it.copy(confidence=.1f)}).contains("露出"))
-    @Test fun narrow() = assertEquals(.375f,project(pose.first(),.5f,false,1f,0f,0f).x)
-    @Test fun mirrored() = assertEquals(.75f,project(pose.first(),1f,true,1f,0f,0f).x)
-    @Test fun movement() = assertTrue(hint(pose,pose.map{it.copy(x=.6f)}).contains("向左"))
+    private val pose = preset(false).joints
+    private val sample = Template(1, 2, List(33) { Joint(.25f, .5f) })
+    @Test fun empty() = assertFalse(coach(pose, emptyList(), 1f, null).aligned)
+    @Test fun aligned() = assertTrue(coach(pose, pose, 1f, null).text.contains("对齐"))
+    @Test fun hidden() = assertTrue(coach(pose, pose.map { it.copy(confidence=.1f) },
+        1f, null).text.contains("露出"))
+    @Test fun narrow() = assertEquals(.375f, sample.projectTo(1,1,false).first[0].x)
+    @Test fun mirrored() = assertEquals(.75f, sample.copy(place = Placement(mirror=true))
+        .projectTo(1,2,false).first[0].x)
+    @Test fun movement() {
+        val live = pose.toMutableList()
+        live[15] = live[15].copy(x=.98f)
+        assertTrue(coach(pose, live, 1f, null).text.contains("向左"))
+    }
+    @Test fun p95IncludesExpiredFramesAndUsesBoundedWindow() {
+        val stats = FrameStats()
+        assertNull(stats.percentile())
+        repeat(120) { stats.analysis(900, false) }
+        repeat(120) { stats.analysis(it+1L, true) }
+        assertEquals(114L, stats.percentile())
+        repeat(7) { stats.analysis(600, false) }
+        assertEquals(600L, stats.percentile())
+        assertTrue(stats.report(2000).contains("60.00 FPS"))
+        assertTrue(stats.report(2000).contains("分析 0.00 FPS"))
+    }
 }

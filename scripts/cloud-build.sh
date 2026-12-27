@@ -15,7 +15,8 @@ echo '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a  app/src/
 # 发布包（固定自用签名，可覆盖安装升级）
 apk=app/build/outputs/apk/release/app-release.apk
 "$bt/apksigner" verify "$apk"
-"$bt/zipalign" -c 4 "$apk"
+"$bt/zipalign" -c -P 16 4 "$apk"
+python3 scripts/check-apk.py "$apk" app/src/main/assets/pose.task
 unzip -tq "$apk"
 sha256sum "$apk"
 

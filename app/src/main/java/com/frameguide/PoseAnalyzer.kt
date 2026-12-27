@@ -32,7 +32,9 @@ internal class PoseAnalyzer(
     }
 }
 
-internal fun PoseReader.detectFrame(image: ImageProxy, viewWidth: Int, viewHeight: Int): List<Joint> {
+internal fun PoseReader.detectFrame(image: ImageProxy, viewWidth: Int, viewHeight: Int,
+    front: Boolean, onImage: (Bitmap, List<Joint>) -> Unit
+): List<Joint> {
     // toBitmap() 返回完整缓冲区，不包含 cropRect 和 rotationDegrees 的变换。
     val crop = image.cropRect
     val rotation = Matrix().apply { setRotate(image.imageInfo.rotationDegrees.toFloat()) }
@@ -42,8 +44,10 @@ internal fun PoseReader.detectFrame(image: ImageProxy, viewWidth: Int, viewHeigh
             raw, crop.left, crop.top, crop.width(), crop.height(), rotation, false
         )
         try {
-            val transform = PreviewTransform(upright.width, upright.height, viewWidth, viewHeight)
-            return transform.projectPose(read(upright))
+            val transform = PreviewTransform(upright.width, upright.height, viewWidth, viewHeight, mirror = front)
+            val joints = transform.projectPose(read(upright))
+            onImage(upright, joints)
+            return joints
         } finally {
             if (upright !== raw) upright.recycle()
         }
