@@ -1,0 +1,169 @@
+package com.frameguide
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.runtime.*
+import kotlinx.coroutines.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.InputStream
+import java.util.UUID
+
+@Serializable
+internal data class LutEntry(
+    val id: String, val name: String, val category: String, val size: Int,
+    val colors: List<Int>, val favorite: Boolean = false
+) {
+    val builtIn get() = id in defaults
+    companion object {
+        val defaults = linkedMapOf("clear" to "清透", "film" to "胶片", "cinema" to "青橙", "mono" to "黑白")
+        // 统一的冷暖色、肤色与灰阶色卡。缩略图不需要访问用户照片。
+        fun make(id: String, name: String, category: String, lut: CubeLut): LutEntry {
+            val card = listOf(0x8bcee5,0xffd8ac,0xc78365,0x77432e,0x628558,0x1a4444,
+                0xfdedf1,0xcfcfcf,0x9e9e9e,0x666666,0x404040,0x121212)
+            return LutEntry(id,name,category,lut.size, card.map { lut.color(it or (255 shl 24),1f) })
+        }
+    }
+}
+
+internal class LutStore(context: Context) {
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences("lut-library",Context.MODE_PRIVATE)
+    private val folder = File(app.filesDir,"lut-library")
+    private fun file(id: String): File {
+        require(UUID.fromString(id).toString() == id)
+        return File(folder,"$id.cube")
+    }
+
+    fun list(): List<LutEntry> {
+        val stored = prefs.all.values.mapNotNull { raw ->
+            runCatching { Json.decodeFromString<LutEntry>(raw as String) }.getOrNull()
+        }
+        val builtins = LutEntry.defaults.map { (id,name) ->
+            stored.find { it.id == id } ?: LutEntry.make(id,name,"内置",CubeLut.preset(id))
+        }
+        return builtins + stored.filterNot { it.builtIn }.sortedBy { it.name }
+    }
+
+    fun save(entry: LutEntry) {
+        require(entry.name.isNotBlank() && entry.name.length <= 48 && entry.category.length in 1..20)
+        check(prefs.edit().putString(entry.id,Json.encodeToString(entry)).commit())
+    }
+
+    fun remove(entry: LutEntry) {
+        require(!entry.builtIn)
+        val source = file(entry.id)
+        check(!source.exists() || source.delete())
+        check(prefs.edit().remove(entry.id).commit())
+    }
+
+    fun load(entry: LutEntry): CubeLut = if (entry.builtIn) CubeLut.preset(entry.id)
+        else file(entry.id).inputStream().use(CubeLut::parse)
+
+    fun readUri(uri: Uri): Pair<LutEntry,CubeLut> {
+        val resolver = app.contentResolver
+        val name = runCatching {
+            resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull()
+        return checkNotNull(resolver.openInputStream(uri)).use { add(it,name ?: "导入色彩.cube") }
+    }
+
+    fun add(input: InputStream, name: String): Pair<LutEntry,CubeLut> {
+        check(folder.isDirectory || folder.mkdirs())
+        val id = UUID.randomUUID().toString()
+        val dest = file(id)
+        try {
+            dest.outputStream().buffered().use { out ->
+                val bytes = ByteArray(16384)
+                var count = 0
+                while (true) {
+                    val n = input.read(bytes)
+                    if (n < 0) break
+                    count += n
+                    require(count <= CubeLut.LIMIT) { "文件不能超过 20 MiB" }
+                    out.write(bytes,0,n)
+                }
+            }
+            val cube = dest.inputStream().use(CubeLut::parse)
+            val label = cube.title?.takeIf { it.isNotBlank() } ?: name.substringBeforeLast('.')
+            val entry = LutEntry.make(id,label.trim().take(48).ifBlank { "导入色彩" },"导入",cube)
+            save(entry)
+            return entry to cube
+        } catch (e: Exception) {
+            dest.delete()
+            throw e
+        }
+    }
+}
+
+/** 只在本次打开相机期间应用上次选择的 LUT。已导入的文件与收藏保留在本机。 */
+internal class ColorState(context: Context, private val scope: CoroutineScope, private val message: (String) -> Unit) {
+    private val store = LutStore(context)
+    var entries by mutableStateOf(emptyList<LutEntry>())
+        private set
+    var selected by mutableStateOf<String?>(null)
+        private set
+    private var cube by mutableStateOf<CubeLut?>(null)
+    var strength by mutableFloatStateOf(1f)
+    var comparing by mutableStateOf(false)
+    var busy by mutableStateOf(false)
+        private set
+    var opened by mutableStateOf(false)
+    var managing by mutableStateOf(false)
+    val grade get() = cube?.let { Grade(it,strength) }
+    val preview get() = cube?.let { Grade(it,if (comparing) 0f else strength) }
+    val name get() = entries.find { it.id == selected }?.name ?: "原色"
+
+    private fun launchTask(failure: String, task: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try { task() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                val detail = if (e is IllegalArgumentException || e is IllegalStateException) e.message else null
+                message(if (detail != null && detail.length <= 40) "$failure · $detail" else failure)
+            } finally { busy = false }
+        }
+    }
+
+    private suspend fun refresh() { entries = withContext(Dispatchers.IO) { store.list() } }
+    fun initialize() = launchTask("色彩库读取失败") { refresh() }
+
+    fun reset() { cube = null; selected = null; comparing = false }
+    fun select(entry: LutEntry) = launchTask("色彩文件不可用，已恢复原色") {
+        try {
+            cube = withContext(Dispatchers.IO) { store.load(entry) }
+            selected = entry.id
+            comparing = false
+        } catch (e: Exception) { reset(); throw e }
+    }
+
+    fun importFile(uri: Uri) = launchTask("导入失败，请选择有效的 3D .cube 文件") {
+        val (entry, lut) = withContext(Dispatchers.IO) { store.readUri(uri) }
+        refresh()
+        selected = entry.id
+        cube = lut
+        strength = 1f
+        comparing = false
+        managing = false
+        opened = true
+        message("已应用 ${entry.name}")
+    }
+
+    fun update(entry: LutEntry) = launchTask("更新色彩信息失败") {
+        withContext(Dispatchers.IO) { store.save(entry) }
+        refresh()
+    }
+
+    fun remove(entry: LutEntry) = launchTask("删除色彩失败") {
+        withContext(Dispatchers.IO) { store.remove(entry) }
+        if (entry.id == selected) reset()
+        refresh()
+    }
+}

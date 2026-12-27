@@ -1,6 +1,30 @@
 # 当前执行进度
 
-## 续接入口 · 画幅与拍摄提示（2026-12-27）
+## 续接入口 · LUT 色彩（2026-12-27）
+
+**当前节点**　在 main 的 `5ef976e` 画幅版本上继续开发。开发阶段沿用 versionCode 4，不覆盖 v0.3.1 发布资产。[技术方案](FRAMING_AND_COLOR.md) · [验收矩阵](TEST_MATRIX.md) · [构建环境](CLOUD.md)
+
+|任务|代码与自动检查范围|主要文件|
+|---|---|---|
+|B1 解析|本机导入 17、33、65 阶 3D .cube，域值、阶数、数据量与文件上限检查，SDR 三线性插值|CubeLut.kt、CubeLutTest.kt|
+|B2 预览|CameraX PREVIEW 独立 GL ES 3.0 通道，按住对比原色、调节强度和出错回退。保留原有姿势分析输入|LutPreview.kt、CameraSession.kt、MainActivity.kt|
+|B3 输出|按快门时固定表与强度，先裁切再分条处理，保留 EXIF。完整原图不加调色，0% 且无裁切时去重|Photos.kt、Framing.kt、PhotoOutputTest.kt|
+|B4 管理|四个内置风格、12 格色卡、本地副本、收藏、分类、改名、删除。启动默认原色|ColorUi.kt、LutStore.kt、LutLibraryTest.kt、FinderUiTest.kt|
+
+### 本轮验证
+
+- 云工作区使用 JDK 17 和 `bash scripts/cloud-build.sh --offline clean '-Dorg.gradle.jvmargs=-Xmx3g -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=384m'` 清理重建，107 项通过。补充预览强度独立刷新和无相机帧回归测试后，去掉 clean 再执行同一命令，最终 **16 个测试类、108 项通过，零失败、错误及跳过**。APK 构建、签名、对齐、压缩完整性、12 个 64 位原生库加载段、模型与权限检查通过。
+- 工作区开发包 SHA-256 为 `79f5b0a4c27769d923f38f0dccb702fb872d0062df67cc82ccaa3c54ef67c307`，沿用公开自测签名，仅供测试。独立 CI 构建的文件摘要可能不同。未连接 Android 设备。
+- 本机测试覆盖三种阶数、非法输入、超过 20 MiB 的文件、收藏与删除、删除时拍摄参数保留、强度与对比、完整 JPEG 色块和像素条带边界。模拟区域解码器限制见下方画幅记录。
+- `python3 scripts/check-lut-gl.py` 在 Mesa llvmpipe 中编译、链接生产 GLSL，用外部纹理及 17 阶红蓝交换表验证输入 (11,93,197)。0%、50%、100% 分别读到 (11,93,197)、(104,93,104)、(197,93,11)，三次均无 GL 错误。这项离屏测试没有覆盖 CameraX 与手机驱动。
+
+### 下一次从这里继续
+
+1. 先看 `git status -sb` 和 `git log -3 --oneline`，保留未提交的改动，再同步 main。当前组件边界与色彩约定见 [技术方案](FRAMING_AND_COLOR.md)。
+2. 设备可用时先跑 T40–T45，检查前后镜头、旋转、预览与成片颜色、65 阶性能、驱动回退、内存和长时温升。同时补 T34–T39，确认启用色彩时不破坏画幅、拍摄提示与相册输出。30 FPS 是目标，尚无实测结论。
+3. 下一个代码任务 C1 是版本化摄影配方，先设计画幅、模板、器材、LUT 引用与失效降级，给 Room 升级加保留旧模板的回归。C2 器材预设和 C3 视频、参考图色彩匹配仍在计划内。继续在这个文件顶部更新进度。
+
+## 画幅与拍摄提示（2026-12-27，历史记录）
 
 **当前节点**　技术方案提交 `5d9226d`，已合入远端 `ca024cc` 的背景锁定修复和 v0.3.1 真机报告。本轮新增代码在 main 上，开发包沿用 versionCode 4，不发布新标签。已有 [v0.3.1 下载包](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.1) 不包含本轮改动。
 
@@ -17,7 +41,7 @@
 - 在云工作区用 JDK 17 执行 `bash scripts/cloud-build.sh --offline '-Dorg.gradle.jvmargs=-Xmx3g -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=384m'`。合并后首轮 92 项中两项因模拟区域解码器要求非空 Options 失败，显式指定像素格式后重跑并补测。最终 **14 个测试类，95 项通过，0 失败、错误或跳过**。Release 构建、签名、ZIP 对齐、12 个 64 位原生库的 16 KB 加载段、模型、压缩和权限检查均通过。
 - 工作区开发包 SHA-256 为 `abe9d9b61c15248315a9807cde9d3f2cf9cfd2ae3446c43895c70452b921fe41`。仅供自测，使用公开测试签名。独立构建的哈希可能不同。Robolectric 4.14 的区域解码器仅产生等尺寸空白位图，自动测试分别核对输出尺寸、EXIF 和原 JPEG 取样位置。真机必须核对成片像素、遮罩边缘和镜像。
 
-### 中断后从这里继续
+### 当时的交接安排
 
 1. 在仓库根目录执行 `git status -sb`、`git log -3 --oneline`，确认没有遗漏本地改动，再同步 main。先看 [技术方案](FRAMING_AND_COLOR.md)、[总体计划](DEVELOPMENT_PLAN.md) 和 [构建环境](CLOUD.md)。
 2. 有设备时优先执行 [T34–T39](TEST_MATRIX.md) 以及 T17、T25、T30。记录前后镜头、横竖屏、标尺边缘、双份保存、拖动、提示撤回、低存储、TalkBack 和持续预览。当前云工作区未接真机，沿用下方未完成的授权样片和长期性能项。

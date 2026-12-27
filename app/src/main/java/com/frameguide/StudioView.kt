@@ -126,6 +126,7 @@ internal fun Modifier.editGesture(s: Studio): Modifier = pointerInput(s.mode, s.
     if (s.free && s.ready && s.error.isEmpty() && !s.loading) return
     val poseMode = s.mode == Mode.POSE
     val text = when {
+        s.saving -> "正在保存照片…"
         s.countdown != null -> "即将自动拍摄"
         s.canShootNow -> "✓ 可以拍了 · 点下方快门"
         s.phase != CapturePhase.ADJUST && s.ready && s.error.isEmpty() -> when {

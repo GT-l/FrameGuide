@@ -32,6 +32,7 @@ internal class Studio {
     }
     var front by mutableStateOf(false)
     var ready by mutableStateOf(false)
+    var saving by mutableStateOf(false)
     var error by mutableStateOf("")
     var loading by mutableStateOf(false)
     var current by mutableStateOf(emptyList<Joint>())
@@ -55,7 +56,7 @@ internal class Studio {
         private set
 
     val free get() = mode == Mode.FRAME && framing == Framing.FREE
-    val canShootNow get() = phase == CapturePhase.READY && seconds == 0 && ready && error.isEmpty()
+    val canShootNow get() = phase == CapturePhase.READY && seconds == 0 && ready && !saving && error.isEmpty()
 
     private fun clearReadiness() {
         readiness.clear()
@@ -130,6 +131,7 @@ internal class Studio {
         session?.close()
         session = null
         ready = false
+        saving = false
         locked = false
         scene = null
         current = emptyList()
@@ -160,7 +162,7 @@ internal class Studio {
         }
         tip = filter.update(raw, now)
         val target = mapped?.first
-        val aligned = ready && error.isEmpty() && menu == null && !loading && raw.aligned
+        val aligned = ready && !saving && error.isEmpty() && menu == null && !loading && raw.aligned
         val anchors = when (mode) {
             Mode.FRAME -> pose.take(1)
             Mode.SCENE -> scene?.corners.orEmpty()

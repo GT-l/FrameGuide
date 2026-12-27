@@ -30,6 +30,9 @@ internal class CameraSession(
     private val worker: Executor,
     private val reader: PoseReader,
     private val front: Boolean,
+    initialGrade: Grade?,
+    private val onPreviewFailure: () -> Unit,
+    private val onSaving: (Boolean) -> Unit,
     private val onAlignment: (Alignment?) -> Unit,
     private val onTiming: (Long, Boolean) -> Unit,
     private val onPose: (List<Joint>) -> Unit,
@@ -38,6 +41,10 @@ internal class CameraSession(
 ) {
     private val main = view.context.mainExecutor
     private val handler = Handler(Looper.getMainLooper())
+    private val lut = initialGrade?.let { grade ->
+        LutPreview(grade) { main.execute { if (!closed) onPreviewFailure() } }
+    }
+    fun updatePreview(grade: Grade) { lut?.grade = grade }
     private val gate = FrameGate()
     private val clearPose = Runnable {
         onPose(emptyList())
@@ -84,7 +91,8 @@ internal class CameraSession(
                     bind(future.get())
                 } catch (_: Exception) {
                     close()
-                    onStatus(false, "无法连接相机，请检查权限后重试")
+                    if (lut != null) onPreviewFailure()
+                    else onStatus(false, "无法连接相机，请检查权限后重试")
                 }
             }
         }, main)
@@ -146,6 +154,7 @@ internal class CameraSession(
         val group = UseCaseGroup.Builder()
             .setViewPort(checkNotNull(view.viewPort))
             .addUseCase(preview).addUseCase(analysis).addUseCase(capture)
+            .apply { lut?.let { addEffect(it.effect) } }
             .build()
         val camera = cameraProvider.bindToLifecycle(owner, selector, group)
         states = camera.cameraInfo.cameraState
@@ -180,11 +189,15 @@ internal class CameraSession(
         val out = ImageCapture.OutputFileOptions.Builder(file)
             .setMetadata(ImageCapture.Metadata().apply { isReversedHorizontal = front }).build()
         saving = true
+        onSaving(true)
         fun finish(text: String) {
             file.delete()
             main.execute {
                 saving = false
-                if (!closed) message(text)
+                if (!closed) {
+                    onSaving(false)
+                    message(text)
+                }
             }
         }
         try {
@@ -193,8 +206,9 @@ internal class CameraSession(
                     try {
                         val count = publishPhoto(context.contentResolver, file, shot)
                         finish(if (count == 2) "已保存原图和成片" else "已保存至相册 FrameGuide")
-                    } catch (_: Exception) {
-                        finish("保存失败，请检查存储空间")
+                    } catch (e: Exception) {
+                        finish(if (e.cause is OutOfMemoryError) "照片过大，请切换到仅原图再拍"
+                            else "保存失败，请检查存储空间")
                     }
                 }
                 override fun onError(exception: ImageCaptureException) {
@@ -216,5 +230,6 @@ internal class CameraSession(
         states?.removeObserver(observer)
         analysis.clearAnalyzer()
         provider?.unbind(preview, analysis, capture)
+        lut?.close()
     }
 }

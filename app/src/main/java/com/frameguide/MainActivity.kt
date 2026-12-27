@@ -56,6 +56,12 @@ class MainActivity : ComponentActivity() {
         val s = remember { Studio() }
         val view = remember { PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
         val scope = rememberCoroutineScope()
+        val color = remember { ColorState(applicationContext, scope, ::message) }
+        LaunchedEffect(color) { color.initialize() }
+        val pickLut = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+            if (uri != null) color.importFile(uri)
+        }
+        fun importLut() { pickLut.launch(arrayOf("*/*")) }
         var allowed by remember { mutableStateOf(permitted()) }
         var settings by rememberSaveable { mutableStateOf(false) }
         val ask = rememberLauncherForActivityResult(RequestPermission()) {
@@ -74,17 +80,22 @@ class MainActivity : ComponentActivity() {
                         if (allowed) settings = false
                         binding = Any()
                     }
-                    Lifecycle.Event.ON_PAUSE -> { binding = null; s.disconnect() }
+                    Lifecycle.Event.ON_PAUSE -> { binding = null; color.comparing = false; s.disconnect() }
                     else -> Unit
                 }
             }
             lifecycle.addObserver(observer)
             onDispose { lifecycle.removeObserver(observer) }
         }
-        DisposableEffect(allowed, binding, s.viewport, s.front, rotation) {
+        DisposableEffect(allowed, binding, s.viewport, s.front, rotation, color.selected != null) {
             s.error = ""
             if (allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
                 s.session = CameraSession(this@MainActivity, view, worker.executor, reader, s.front,
+                    initialGrade = color.preview, onPreviewFailure = {
+                        color.reset()
+                        message("此设备暂时无法预览调色，已恢复原色拍摄")
+                    },
+                    onSaving = { s.saving = it },
                     onAlignment = { s.scene = it }, onPose = s::update,
                     onTiming = { ms, shown -> s.stats?.analysis(ms, shown) },
                     onStatus = { ready, reason ->
@@ -110,7 +121,11 @@ class MainActivity : ComponentActivity() {
         var quickFrame by remember { mutableStateOf(false) }
         var openCustom by remember { mutableStateOf(false) }
         val geometry = settingsFrame.geometry(horizontal)
-        SideEffect { s.configure(Shot(geometry, settingsFrame.output)) }
+        val output = settingsFrame.output
+        BindGrade(color) { photo, preview ->
+            s.configure(Shot(geometry, output, photo))
+            preview?.let { s.session?.updatePreview(it) }
+        }
         fun setFrame(value: FrameSettings) {
             settingsFrame = value
             prefs.edit().putString("frameSettings", Json.encodeToString(value)).apply()
@@ -140,7 +155,7 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.IO) {
                 UpdateInstaller.cleanupDownloadedApks(applicationContext)
                 val cutoff = System.currentTimeMillis() - 3600000
-                cacheDir.listFiles()?.filter { it.name.startsWith("shot-") && it.extension == "jpg" &&
+                cacheDir.listFiles()?.filter { (it.name.startsWith("shot-") || it.name.startsWith("crop-")) && it.extension == "jpg" &&
                     it.lastModified() < cutoff }?.forEach { it.delete() }
             }
         }
@@ -156,8 +171,9 @@ class MainActivity : ComponentActivity() {
                 finally { s.loading = false }
             }
         }
-        fun open(menu: Menu) { quickFrame = false; s.cancel(); s.menu = menu }
+        fun open(menu: Menu) { color.opened = false; quickFrame = false; s.cancel(); s.menu = menu }
         fun close() { openCustom = false; s.menu = null }
+        BackHandler(color.opened) { color.opened = false }
         BackHandler(quickFrame) { quickFrame = false }
         BackHandler(s.seconds != 0) { s.cancel() }
 
@@ -174,7 +190,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                TextButton({ s.cancel(); quickFrame = !quickFrame }) { Text(if (quickFrame) "完成" else "画幅") }
+                TextButton({ s.cancel(); color.opened = false; quickFrame = !quickFrame }) { Text(if (quickFrame) "完成" else "画幅") }
                 TextButton({ open(Menu.TOOLS) }) { Text("更多") }
             }
             if (metrics.isNotEmpty()) Text(metrics, style = MaterialTheme.typography.labelSmall)
@@ -219,7 +235,9 @@ class MainActivity : ComponentActivity() {
                 else if (s.error.isNotEmpty()) Button({ binding = Any() }, bottom) { Text("重试") }
                 else if (s.seconds != 0) Button({ s.cancel() }, bottom) { Text("取消自动拍摄 · ${s.seconds} 秒") }
             }
-            if (quickFrame) {
+            if (color.opened) {
+                ColorBar(color,settingsFrame.output,::importLut)
+            } else if (quickFrame) {
                 RatioBar(settingsFrame, ::setFrame) { openCustom = true; open(Menu.TOOLS) }
             } else when (s.mode) {
                 Mode.FRAME -> Strip {
@@ -238,14 +256,22 @@ class MainActivity : ComponentActivity() {
                 verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ open(Menu.IMPORT) }, Modifier.weight(1f), enabled = !s.loading) { Text("导入") }
                 TextButton({ open(Menu.LIBRARY) }, Modifier.weight(1f), enabled = !s.loading) { Text("模板") }
-                Button({ s.cancel(); s.session?.takePicture(s.shot) }, enabled = s.ready,
+                Button({ s.cancel(); s.session?.takePicture(s.shot) }, enabled = s.ready && !s.saving && !color.busy && !color.comparing,
                     modifier = Modifier.sizeIn(minWidth = 68.dp, minHeight = 68.dp),
                     shape = CircleShape, contentPadding = PaddingValues(8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = if (s.canShootNow) lime else Color.White,
-                        contentColor = Color.Black)) { Text(if (s.canShootNow) "✓ 拍照" else "拍照") }
+                        contentColor = Color.Black)) { Text(when { s.saving -> "保存中"; s.canShootNow -> "✓ 拍照"; else -> "拍照" }) }
+                TextButton({
+                    s.cancel()
+                    quickFrame = false
+                    color.opened = !color.opened
+                }, Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) {
+                    Text(if (color.opened) "完成" else if (color.selected != null) "色彩●" else "色彩")
+                }
                 TextButton({ s.disconnect(); s.front = !s.front }, Modifier.weight(1.2f)) { Text(if (s.front) "切后置" else "切前置") }
             }
         }
+        if (color.managing) LutManager(color, ::importLut)
         when (s.menu) {
             Menu.IMPORT -> Panel("导入单人参考照", ::close) {
                 Text("照片只在本机分析。默认仅在当前页面显示原图，主动保存模板时可选择附带小图。请选择关节清晰的单人照片。")
@@ -267,7 +293,7 @@ class MainActivity : ComponentActivity() {
                     for (n in listOf(3,5)) Button({
                         s.seconds = n
                         close()
-                    }, enabled = s.ready && s.error.isBlank() && (s.mode == Mode.FRAME || !s.template?.joints.isNullOrEmpty())) {
+                    }, enabled = s.ready && !s.saving && s.error.isBlank() && (s.mode == Mode.FRAME || !s.template?.joints.isNullOrEmpty())) {
                         Text("$n 秒")
                     }
                 }

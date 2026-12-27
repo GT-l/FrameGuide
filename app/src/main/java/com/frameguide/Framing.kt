@@ -108,4 +108,4 @@ internal data class FrameGeometry(val aspect: Float? = null, val offset: Float =
     }
 }
 
-internal data class Shot(val geometry: FrameGeometry, val output: PhotoOutput)
+internal data class Shot(val geometry: FrameGeometry, val output: PhotoOutput, val grade: Grade? = null)

@@ -121,6 +121,49 @@ class FinderUiTest {
         button("5 秒").assertIsNotEnabled()
     }
 
+    @Test fun colorToolbarAppliesAndClearsWithoutCameraPermission() = launch {
+        button("色彩").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("黑白").fetchSemanticsNodes().isNotEmpty() }
+        button("黑白").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("按住对比").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("调色强度").assertExists()
+        button("管理").performScrollTo().performClick()
+        button("色彩库").assertExists()
+        button("关闭").performClick()
+        button("原色").performScrollTo().performClick()
+        button("按住对比").assertDoesNotExist()
+        button("完成").performClick()
+        button("拍照").assertIsNotEnabled()
+    }
+
+    @Test fun strengthAndCompareDrivePreviewWithoutCameraFrames() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var state: ColorState
+            var photo: Grade? = null
+            var preview: Grade? = null
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    val scope = androidx.compose.runtime.rememberCoroutineScope()
+                    state = androidx.compose.runtime.remember { ColorState(activity,scope) {} }
+                    BindGrade(state) { actual, live -> photo = actual; preview = live }
+                }
+            }
+            ui.runOnIdle { state.select(LutEntry.make("mono","黑白","内置",CubeLut.preset("mono"))) }
+            ui.waitUntil(5000) { preview != null }
+            ui.runOnIdle { state.strength = .42f }
+            ui.runOnIdle {
+                org.junit.Assert.assertEquals(.42f,preview!!.strength)
+                state.comparing = true
+            }
+            ui.runOnIdle {
+                org.junit.Assert.assertEquals(0f,preview!!.strength)
+                org.junit.Assert.assertEquals(.42f,photo!!.strength)
+                state.comparing = false
+            }
+            ui.runOnIdle { org.junit.Assert.assertEquals(.42f,preview!!.strength) }
+        }
+    }
+
     @Test fun localizedLabelAndAdaptiveIcon() {
         val app = RuntimeEnvironment.getApplication()
         org.junit.Assert.assertEquals("照着拍", app.applicationInfo.loadLabel(app.packageManager).toString())

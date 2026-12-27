@@ -68,4 +68,32 @@ class PhotoOutputTest {
         assertFalse(result.exists())
         assertTrue(f.exists())
     }
+
+    @Test fun fullFrameColorAndOriginalAreSeparate() = sample { f ->
+        normalizeExif(f)
+        val bytes = f.readBytes()
+        val grade = Grade(CubeLut.parse(sampleCube(swap=true).byteInputStream()),1f)
+        val shot = Shot(FrameGeometry(),PhotoOutput.BOTH,grade)
+        withPhotos(f,shot) { files ->
+            assertEquals(2,files.size)
+            val result = BitmapFactory.decodeFile(files.last().absolutePath)
+            assertEquals(320,result.width)
+            assertTrue(Color.blue(result.getPixel(35,35)) > 240)
+            assertTrue(Color.red(result.getPixel(290,35)) > 240)
+            result.recycle()
+        }
+        assertArrayEquals(bytes,f.readBytes())
+        for (unchanged in listOf(shot.copy(output=PhotoOutput.ORIGINAL), shot.copy(grade=grade.copy(strength=0f)))) {
+            withPhotos(f,unchanged) { assertEquals(listOf(f),it) }
+        }
+    }
+
+    @Test fun stripesIncludingLastPartialRowAreConsistent() {
+        val image = Bitmap.createBitmap(517,257,Bitmap.Config.ARGB_8888)
+        image.eraseColor(Color.RED)
+        val grade = Grade(CubeLut.parse(sampleCube(swap=true).byteInputStream()),1f)
+        applyGrade(image,grade)
+        for (row in 0 until image.height) assertEquals(Color.BLUE,image.getPixel(257,row))
+        image.recycle()
+    }
 }
