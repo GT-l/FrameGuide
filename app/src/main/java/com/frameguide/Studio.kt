@@ -6,13 +6,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.unit.IntSize
 
 internal enum class Mode(val label: String) { FRAME("构图"), POSE("跟拍"), SCENE("复刻"), LENS("镜头") }
-internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, IMPORT, GEAR, ABOUT }
+internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, RECIPES, IMPORT, GEAR, ABOUT }
 
 internal class Studio {
     var mode by mutableStateOf(Mode.FRAME)
     var framing by mutableStateOf(Framing.THIRD)
     var menu by mutableStateOf<Menu?>(null)
     var template by mutableStateOf<Template?>(null)
+    var templateId by mutableStateOf<Long?>(null)
     var photo by mutableStateOf<Bitmap?>(null)
     var layer by mutableStateOf(Layer.BONES)
     var viewport by mutableStateOf(IntSize.Zero)
@@ -85,7 +86,8 @@ internal class Studio {
         tip = Tip("请让人物进入画面")
     }
 
-    fun load(value: Template?, image: Bitmap?) {
+    fun load(value: Template?, image: Bitmap?, sourceId: Long? = null) {
+        templateId = sourceId
         photo = image
         template = value
         history = emptyList()

@@ -27,7 +27,7 @@ import java.util.Locale
         content = content)
 }
 
-@Composable private fun Sheet(
+@Composable internal fun Sheet(
     title: String,
     dismiss: () -> Unit,
     secondary: @Composable () -> Unit = {},
@@ -68,7 +68,7 @@ import java.util.Locale
     Strip { options.forEach { FilterChip(value == it, { select(it) }, { Text(it) }) } }
 }
 
-@Composable internal fun SavePanel(template: Template, photo: Bitmap?, close: () -> Unit, saved: () -> Unit) {
+@Composable internal fun SavePanel(template: Template, photo: Bitmap?, close: () -> Unit, saved: (Long) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf("") }
@@ -94,11 +94,11 @@ import java.util.Locale
             val source = photo.takeIf { thumb }
             scope.launch {
                 try {
-                    withContext(Dispatchers.IO) {
+                    val id = withContext(Dispatchers.IO) {
                         entry.thumbnail = source?.thumbnail()
                         StudioDatabase.open(context).insert(entry)
                     }
-                    saved()
+                    saved(id)
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { error = true }
                 finally { busy = false }
@@ -107,7 +107,7 @@ import java.util.Locale
     }
 }
 
-@Composable internal fun LibraryPanel(close: () -> Unit, apply: (Template, Bitmap?) -> Unit) {
+@Composable internal fun LibraryPanel(close: () -> Unit, recipes: () -> Unit, apply: (Template, Bitmap?, Long) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf(emptyList<StudioDatabase.Entry>()) }
@@ -116,7 +116,7 @@ import java.util.Locale
     var confirm by remember { mutableStateOf<Long?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
-    fun access(task: StudioDatabase.Library.() -> Pair<Template, Bitmap?>?) {
+    fun access(task: StudioDatabase.Library.() -> Triple<Template, Bitmap?, Long>?) {
         if (busy) return
         busy = true
         error = false
@@ -127,7 +127,7 @@ import java.util.Locale
                     val result = store.task()
                     result to if (result == null) store.list() else emptyList()
                 }
-                if (result != null) apply(result.first, result.second) else entries = list
+                if (result != null) apply(result.first, result.second, result.third) else entries = list
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = true }
             finally { busy = false }
@@ -142,11 +142,12 @@ import java.util.Locale
         LazyColumn(modifier) {
             item {
                 OutlinedTextField(query, { query = it }, label = { Text("搜索名称") }, singleLine = true)
+                TextButton(recipes, enabled = !busy) { Text("摄影配方") }
                 Categories(category, listOf("全部","收藏") + categories) { category = it }
                 if (error) Text("模板读取或写入失败，请检查版本和剩余空间。")
             }
             items(listOf("自然站姿" to "站姿", "放松坐姿" to "坐姿").filter { show(it.first,it.second,false) }) {
-                OutlinedButton({ apply(preset(it.second == "坐姿"), null) }, Modifier.fillMaxWidth()) {
+                OutlinedButton({ apply(preset(it.second == "坐姿"), null, if (it.second == "坐姿") SITTING else STANDING) }, Modifier.fillMaxWidth()) {
                     Text("示例 · ${it.first}")
                 }
             }
@@ -154,9 +155,9 @@ import java.util.Locale
                 HorizontalDivider()
                 TextButton({ access {
                     val record = checkNotNull(load(row.id))
-                    Template.decode(record.version, record.geometry) to record.thumbnail?.let {
+                    Triple(Template.decode(record.version, record.geometry), record.thumbnail?.let {
                         checkNotNull(BitmapFactory.decodeByteArray(it, 0, it.size))
-                    }
+                    }, record.id)
                 } }, enabled = !busy) { Text("${row.category} · ${row.title}  套用") }
                 Strip {
                     TextButton({ access { toggle(row.id); null } }) { Text(if (row.favorite) "取消收藏" else "收藏") }
@@ -206,6 +207,16 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
                     values[8].takeIf { it.isNotBlank() }?.toDouble(), values[9].takeIf { it.isNotBlank() }?.toDouble(), moving)
             }.isSuccess
             Text("编辑当前器材，修改名称可另存。焦距使用镜头标注的实际值。")
+            Text("传感器预设 · 选择后仍可编辑尺寸和名称")
+            Strip {
+                for (sensor in SensorFormat.entries) {
+                    FilterChip(values[1].toDoubleOrNull() == sensor.width && values[2].toDoubleOrNull() == sensor.height, {
+                        values[1] = sensor.width.toString()
+                        values[2] = sensor.height.toString()
+                        values[0] = "${sensor.label} · ${values[3].take(12)} mm"
+                    }, { Text(sensor.label) })
+                }
+            }
             labels.forEachIndexed { i, label ->
                 OutlinedTextField(values[i], { values[i] = it.take(32) }, label = { Text(label) }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = if (i in 1..8) KeyboardType.Decimal else KeyboardType.Text))
@@ -237,7 +248,7 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
             TextButton({
                 val rest = profiles - selected
                 save(rest, rest.first(), calibration)
-            }, enabled = profiles.size > 1) { Text("删除当前器材") }
+            }, enabled = selected in profiles && profiles.size > 1) { Text("删除当前器材") }
         }
     }
 }

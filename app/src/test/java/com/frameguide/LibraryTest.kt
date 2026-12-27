@@ -59,7 +59,7 @@ class LibraryTest {
     @Test fun absentMigrationFailsWithoutDestructiveReset() {
         open().use { db ->
             db.library().insert(entry())
-            db.openHelper.writableDatabase.version = 2
+            db.openHelper.writableDatabase.version = 3
         }
         open().use { db ->
             assertThrows(IllegalStateException::class.java) { db.library().list() }

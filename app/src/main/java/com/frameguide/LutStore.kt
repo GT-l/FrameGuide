@@ -136,6 +136,13 @@ internal class ColorState(context: Context, private val scope: CoroutineScope, p
     fun initialize() = launchTask("色彩库读取失败") { refresh() }
 
     fun reset() { cube = null; selected = null; comparing = false }
+    fun applyRecipe(value: ReadyRecipe) {
+        cube = value.lut
+        selected = value.recipe.lutId
+        strength = value.recipe.strength
+        comparing = false
+        opened = false
+    }
     fun select(entry: LutEntry) = launchTask("色彩文件不可用，已恢复原色") {
         try {
             cube = withContext(Dispatchers.IO) { store.load(entry) }

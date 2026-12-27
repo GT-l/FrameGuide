@@ -1,0 +1,220 @@
+package com.frameguide
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import kotlin.math.roundToInt
+
+private data class Repair(val row: StudioDatabase.RecipeRow, val recipe: Recipe, val missing: MissingResource)
+
+private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>): String {
+    val ratio = if (frame.ratio == PhotoRatio.CUSTOM) "${frame.width}×${frame.height}" else frame.ratio.label
+    val style = when (mode) {
+        Mode.FRAME -> framing.label
+        Mode.POSE -> if (templateId == null) "当前姿势" else templates[templateId] ?: "缺少模板"
+        else -> mode.label
+    }
+    val lut = if (lutId == null) "原色" else colors.find { it.id == lutId }?.let {
+        "${it.name} ${(strength*100).roundToInt()}%"
+    } ?: "缺少色表"
+    val direction = if (frame.ratio == PhotoRatio.SQUARE || frame.ratio == PhotoRatio.FILL) "" else " · ${frame.direction.label}"
+    return "$ratio$direction · $style · $lut\n${gear.name}"
+}
+
+@Composable internal fun RecipePanel(
+    studio: Studio, current: Recipe, colors: ColorState,
+    close: () -> Unit, apply: (String, ReadyRecipe) -> Unit
+) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var rows by remember { mutableStateOf(emptyList<StudioDatabase.RecipeRow>()) }
+    var templates by remember { mutableStateOf(mapOf(STANDING to "自然站姿", SITTING to "放松坐姿")) }
+    var loaded by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<StudioDatabase.RecipeRow?>(null) }
+    var deleting by remember { mutableStateOf<StudioDatabase.RecipeRow?>(null) }
+    var repair by remember { mutableStateOf<Repair?>(null) }
+
+    fun runTask(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        note = ""
+        scope.launch {
+            try { block() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { note = "操作失败，请检查存储空间或资源版本后重试" }
+            finally { busy = false }
+        }
+    }
+
+    suspend fun refresh() {
+        val (items, poses) = withContext(Dispatchers.IO) {
+            val dao = StudioDatabase.open(context)
+            dao.recipes() to dao.list().associate { it.id to it.title }
+        }
+        rows = items
+        templates = mapOf(STANDING to "自然站姿", SITTING to "放松坐姿") + poses
+        loaded = true
+    }
+    LaunchedEffect(Unit) { runTask { refresh() } }
+
+    fun activate(name: String, value: Recipe, row: StudioDatabase.RecipeRow? = null, fix: Boolean = false) {
+        val available = colors.entries
+        runTask {
+            try {
+                val ready = withContext(Dispatchers.IO) {
+                    val db = StudioDatabase.database(context)
+                    val resolved = resolveRecipe(value, db.library()) { id ->
+                        available.find { it.id == id }?.let { LutStore(context).load(it) }
+                    }
+                    if (fix) storeRecipe(db,name,value,updateId = checkNotNull(row).id)
+                    resolved
+                }
+                apply(name,ready)
+            } catch (e: MissingResource) {
+                if (row == null) note = "示例资源不可用，请重新打开色彩库"
+                else repair = Repair(row,value,e)
+            }
+        }
+    }
+
+    val enabled = loaded && !busy && !colors.busy && !studio.loading && !studio.saving
+    if (saving) {
+        val original = editing
+        var title by remember(original) { mutableStateOf(original?.title.orEmpty()) }
+        val needsTemplate = current.mode == Mode.POSE && current.templateId !in templates
+        val canSave = !needsTemplate || studio.template?.let { it.joints.isNotEmpty() || it.outline.isNotEmpty() } == true
+        Panel(if (original == null) "新建摄影配方" else "更新摄影配方", { saving = false }) {
+            if (original != null) Text("保存后会替换「${original.title}」的名称和拍摄设置。")
+            OutlinedTextField(title,{ title = it.take(40) }, Modifier.fillMaxWidth(),
+                singleLine = true, label = { Text("配方名称") })
+            Text(current.summary(colors.entries,templates))
+            Text(when {
+                !canSave -> "当前只有参考照片，请先选择有姿势或轮廓的模板。"
+                needsTemplate -> "同时将当前姿势和轮廓保存到模板库，不保存照片。"
+                else -> "仅在本机记录参数和资源引用，不附带参考照片。"
+            })
+            Button({
+                val source = studio.template.takeIf { needsTemplate }
+                val draft = if (needsTemplate) current.copy(templateId = null) else current
+                val name = title.trim()
+                saving = false
+                runTask {
+                    val result = withContext(Dispatchers.IO) {
+                        storeRecipe(StudioDatabase.database(context),name,draft,source,original?.id)
+                    }
+                    if (needsTemplate) studio.templateId = result.templateId
+                    refresh()
+                    note = "已保存「$name」"
+                }
+            }, enabled = enabled && title.isNotBlank() && canSave) {
+                Text(if (original != null) "确认替换" else if (needsTemplate) "保存姿势和配方" else "保存配方")
+            }
+        }
+        return
+    }
+
+    Sheet("摄影配方", { if (!busy) close() }) { modifier ->
+        Column(modifier) {
+            if (note.isNotEmpty()) Text(note, color = lime)
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Button({ editing = null; saving = true }, Modifier.fillMaxWidth(), enabled = enabled) {
+                        Text("保存当前设置为配方")
+                    }
+                    Text("套用会更换取景、姿势、器材和色彩。沿用当前保存方式，不自动拍照。",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                items(rows, key = { it.id }) { row ->
+                    val recipe = remember(row.payload,row.version) { runCatching { Recipe.decode(row) }.getOrNull() }
+                    HorizontalDivider()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(row.title, Modifier.weight(1f), color = lime)
+                        Button({ recipe?.let { activate(row.title,it,row) } },
+                            Modifier.semantics { contentDescription = "套用配方「${row.title}」" },
+                            enabled = enabled && recipe != null) {
+                            Text("套用")
+                        }
+                    }
+                    Text(recipe?.summary(colors.entries,templates) ?: "版本不兼容或内容损坏",
+                        style = MaterialTheme.typography.bodyMedium)
+                    Strip {
+                        TextButton({ runTask {
+                            withContext(Dispatchers.IO) { StudioDatabase.open(context).favoriteRecipe(row.id) }
+                            refresh()
+                        } }, enabled = enabled) { Text(if (row.favorite) "取消收藏" else "收藏") }
+                        TextButton({ editing = row; saving = true }, enabled = enabled && recipe != null) { Text("用当前设置更新") }
+                        TextButton({ deleting = row }, enabled = enabled) { Text("删除") }
+                    }
+                }
+                item { Text("试试这些配方", style = MaterialTheme.typography.titleMedium) }
+                items(sampleRecipes) { (name,recipe) ->
+                    OutlinedButton({ activate(name,recipe) }, Modifier.fillMaxWidth(), enabled = enabled) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Text(name)
+                            Text(recipe.summary(colors.entries,templates), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    deleting?.let { row ->
+        AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除「${row.title}」？") },
+            text = { Text("保留模板、色表、器材和相册照片。") },
+            dismissButton = { TextButton({ deleting = null }) { Text("取消") } },
+            confirmButton = { Button({
+                deleting = null
+                runTask {
+                    withContext(Dispatchers.IO) { StudioDatabase.open(context).deleteRecipe(row.id) }
+                    refresh()
+                }
+            }) { Text("确认删除") } })
+    }
+
+    repair?.let { problem ->
+        var replacement by remember(problem) { mutableStateOf(problem.recipe) }
+        val missing = problem.missing
+        val valid = (!missing.pose || replacement.templateId != problem.recipe.templateId) &&
+            (!missing.color || replacement.lutId != problem.recipe.lutId)
+        AlertDialog(onDismissRequest = { repair = null }, title = { Text("配方资源不可用") },
+            text = { Column {
+                if (missing.pose) {
+                    Text("请选择替代姿势")
+                    Strip {
+                        FilterChip(replacement.templateId == null, { replacement = replacement.replaceTemplate(null) }, { Text("改用构图") })
+                        for ((id,name) in templates) if (id != problem.recipe.templateId) {
+                            FilterChip(replacement.templateId == id, { replacement = replacement.replaceTemplate(id) }, { Text(name) })
+                        }
+                    }
+                }
+                if (missing.color) {
+                    Text("请选择替代色彩")
+                    Strip {
+                        FilterChip(replacement.lutId == null, { replacement = replacement.copy(lutId = null) }, { Text("原色") })
+                        for (entry in colors.entries) if (entry.id != problem.recipe.lutId) {
+                            FilterChip(replacement.lutId == entry.id, { replacement = replacement.copy(lutId = entry.id) }, { Text(entry.name) })
+                        }
+                    }
+                }
+            } },
+            dismissButton = { TextButton({ repair = null }) { Text("取消") } },
+            confirmButton = { Button({
+                repair = null
+                activate(problem.row.title,replacement,problem.row,fix = true)
+            }, enabled = valid && enabled) { Text("保存替换并套用") } })
+    }
+}

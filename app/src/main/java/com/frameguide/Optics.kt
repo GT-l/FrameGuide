@@ -53,3 +53,10 @@ internal data class LensFrame(val width: Double, val height: Double) {
     val covered get() = width <= 1.00001 && height <= 1.00001
 }
 internal data class Depth(val hyperfocal: Double, val near: Double?, val far: Double?)
+
+
+internal enum class SensorFormat(val label: String, val width: Double, val height: Double) {
+    MICRO("M4/3",17.3,13.0), APS_C("APS-C",23.5,15.6), FULL("全画幅",36.0,24.0),
+    DIGITAL("4433",44.0,33.0), SIX_FOUR_FIVE("645",56.0,41.5),
+    SQUARE("6×6",56.0,56.0), SIX_SEVEN("6×7",70.0,56.0), XPAN("XPan",65.0,24.0)
+}

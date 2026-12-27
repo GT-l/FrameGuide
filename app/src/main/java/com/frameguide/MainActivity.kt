@@ -130,7 +130,8 @@ class MainActivity : ComponentActivity() {
             settingsFrame = value
             prefs.edit().putString("frameSettings", Json.encodeToString(value)).apply()
         }
-        val gear = profiles.last()
+        var recipeGear by remember { mutableStateOf<Gear?>(null) }
+        val gear = recipeGear ?: profiles.last()
         val camera = if (s.front) "前置" else "后置"
         val calibrationKey = "$camera-${(s.aspect*1000).roundToInt()}"
         var angle by remember(calibrationKey) { mutableStateOf(prefs.getString(calibrationKey, null)?.toDoubleOrNull()) }
@@ -278,10 +279,17 @@ class MainActivity : ComponentActivity() {
                 Button({ close(); pick.launch("image/*") }) { Text("选择照片") }
             }
             Menu.SAVE -> s.template?.let {
-                SavePanel(it, s.photo, ::close) { close(); message("模板已保存") }
+                SavePanel(it, s.photo, ::close) { id -> s.templateId = id; close(); message("模板已保存") }
             }
-            Menu.LIBRARY -> LibraryPanel(::close, s::load)
+            Menu.LIBRARY -> LibraryPanel(::close, { open(Menu.RECIPES) }, s::load)
+            Menu.RECIPES -> RecipePanel(s, Recipe.capture(s,settingsFrame,gear,color),color,::close) { name, ready ->
+                ready.applyTo(s,color)
+                setFrame(ready.recipe.frameFor(settingsFrame))
+                recipeGear = ready.recipe.gear
+                message("已套用「$name」")
+            }
             Menu.GEAR -> GearPanel(profiles, gear, angle, "$camera · 比例 ${s.aspect.toDouble().pretty()}", ::close) { list, chosen, degrees ->
+                recipeGear = null
                 profiles = list.filterNot { it == chosen } + chosen
                 angle = degrees
                 prefs.edit().putString("gears", Json.encodeToString(profiles)).putString(calibrationKey, angle?.toString()).apply()
@@ -300,6 +308,8 @@ class MainActivity : ComponentActivity() {
                 Choice("语音倒数（需离线中文语音）", s.voice) { s.voice = it }
             }
             Menu.TOOLS -> Panel("照着拍 · 拍摄选项", ::close) {
+                OutlinedButton({ open(Menu.RECIPES) }, Modifier.fillMaxWidth(),
+                    enabled = !s.loading && !s.saving) { Text("摄影配方") }
                 FrameOptions(settingsFrame, s.viewport, horizontal, openCustom, ::setFrame)
                 if (!s.free && (s.mode == Mode.FRAME || s.mode == Mode.POSE)) {
                     TextButton({ open(Menu.SELFIE) }) { Text("设置自动自拍") }

@@ -164,6 +164,78 @@ class FinderUiTest {
         }
     }
 
+    private fun waitForEnabled(text: String) {
+        ui.waitUntil(10000) {
+            ui.onAllNodes(hasText(text) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun applyNamedRecipe(title: String) {
+        val target = hasContentDescription("套用配方「$title」") and isEnabled()
+        ui.waitUntil(10000) { ui.onAllNodes(target).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(target).performClick()
+    }
+
+    @Test fun sampleThenSaveAndReuseRecipe() = launch {
+        button("更多").performClick()
+        button("摄影配方").performClick()
+        waitForEnabled("保存当前设置为配方")
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("清透人像"))
+        waitForEnabled("清透人像")
+        button("清透人像").performClick()
+        waitForEnabled("镜像")
+        button("色彩●").assertExists()
+        button("更多").performClick()
+        button("摄影配方").performClick()
+        waitForEnabled("保存当前设置为配方")
+        button("保存当前设置为配方").performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("旅行人像")
+        button("保存配方").performClick()
+        waitForEnabled("套用")
+        button("旅行人像").assertExists()
+        button("关闭").performClick()
+        button("构图").performClick()
+        button("模板").performClick()
+        waitForEnabled("摄影配方")
+        button("摄影配方").performClick()
+        applyNamedRecipe("旅行人像")
+        waitForEnabled("镜像")
+        button("拍照").assertIsNotEnabled()
+    }
+
+    @Test fun deletingReferencedTemplateOffersRepairBeforeApply() {
+        val store = StudioDatabase.database(RuntimeEnvironment.getApplication())
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val draft = sampleRecipes.first().second.copy(templateId=null,lutId="absent")
+            val row = storeRecipe(store,"待修复",draft,preset(false))
+            store.library().remove(row.templateId!!)
+        }
+        launch {
+            button("更多").performClick()
+            button("摄影配方").performClick()
+            applyNamedRecipe("待修复")
+            waitForEnabled("改用构图")
+            button("保存替换并套用").assertIsNotEnabled()
+            button("改用构图").performClick()
+            button("原色").performClick()
+            button("保存替换并套用").performClick()
+            waitForEnabled("更多")
+            button("色彩").assertExists()
+            button("三分").assertIsSelected()
+        }
+    }
+
+    @Test fun sensorChoicesPopulateEditableFields() = launch {
+        button("镜头").performClick()
+        button("器材与标定 · 后置").performClick()
+        button("XPan").performScrollTo().performClick().assertIsSelected()
+        ui.onAllNodes(hasSetTextAction())[1].assertTextContains("65.0")
+        ui.onAllNodes(hasSetTextAction())[2].assertTextContains("24.0")
+        ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("62")
+        button("XPan").assertIsNotSelected()
+        button("关闭").performClick()
+    }
+
     @Test fun localizedLabelAndAdaptiveIcon() {
         val app = RuntimeEnvironment.getApplication()
         org.junit.Assert.assertEquals("照着拍", app.applicationInfo.loadLabel(app.packageManager).toString())

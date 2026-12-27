@@ -15,7 +15,7 @@ internal data class Placement(
 }
 
 internal enum class Layer(val label: String) { PHOTO("原图"), OUTLINE("轮廓"), BONES("骨架") }
-internal val categories = listOf("站姿", "坐姿", "半身", "全身")
+internal val categories = listOf("站姿", "坐姿", "半身", "全身", "配方")
 
 @Serializable
 internal data class Template(
