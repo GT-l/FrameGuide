@@ -9,10 +9,10 @@ header = "mode,camera,width,height,interval_ms,window_fps,analysis_fps,p95_ms,ps
 
 
 class DiagnosticsTest(unittest.TestCase):
-    def summarize(self, rows):
+    def summarize(self, rows, columns=header):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "metrics.csv"
-            path.write_text(header + rows, encoding="utf-8")
+            path.write_text(columns + rows, encoding="utf-8")
             return report(path)
 
     def test_weighted_and_missing(self):
@@ -25,6 +25,18 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertEqual(4, data["seconds_below_10_analysis_fps"])
         self.assertEqual(300, data["peak_pss_mb"])
         self.assertEqual(3, data["peak_thermal_status"])
+
+    def test_analysis_breakdown(self):
+        columns = header.strip() + ",processed_frames,throttled_frames,rejected_frames,worker_total_ms,model_total_ms\n"
+        row = "FRAME,back,480,640,2000,40,12,100,240,0,"
+        data = self.summarize(row + "24,2,0,1680,1200\n" + row + "26,0,2,1820,1300\n", columns)
+        self.assertEqual(2, data["throttled_frames"])
+        self.assertEqual(2, data["rejected_frames"])
+        self.assertEqual(70, data["mean_worker_ms"])
+        self.assertEqual(50, data["mean_model_ms"])
+        self.assertIsNone(self.summarize(row+"0,0,0,0,0\n", columns)["mean_model_ms"])
+        with self.assertRaises(ValueError):
+            self.summarize(row + "24,0,0,1000,1200\n", columns)
 
     def test_full_buffer(self):
         data = self.summarize("FRAME,back,480,640,2000,40,12,100,200,0\n" * 600)

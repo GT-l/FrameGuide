@@ -13,8 +13,15 @@ def report(path):
     delivered = drawn = 0.0
     peak_thermal = peak_memory = missing = slow = 0
     worst = None
+    fields = ("processed_frames", "throttled_frames", "rejected_frames", "worker_total_ms", "model_total_ms")
+    processed = throttled = rejected = worker_ms = model_ms = 0
     with path.open(encoding="utf-8-sig", newline="") as stream:
-        for i, row in enumerate(csv.DictReader(stream), 2):
+        reader = csv.DictReader(stream)
+        columns = set(reader.fieldnames or ())
+        has_costs = set(fields).issubset(columns)
+        if columns.intersection(fields) and not has_costs:
+            raise ValueError("incomplete analysis diagnostics")
+        for i, row in enumerate(reader, 2):
             ms = int(row["interval_ms"])
             fps = float(row["analysis_fps"])
             window = float(row["window_fps"])
@@ -23,6 +30,15 @@ def report(path):
             if not (0 < ms and 0 <= fps < math.inf and 0 <= window < math.inf and
                     pss >= 0 and 0 <= thermal <= 6):
                 raise ValueError(f"invalid measurements in row {i}")
+            if has_costs:
+                n, skipped, dropped, work, infer = (int(row[k]) for k in fields)
+                if min(n, skipped, dropped, work, infer) < 0 or dropped > n or infer > work:
+                    raise ValueError(f"invalid analysis diagnostics in row {i}")
+                processed += n
+                throttled += skipped
+                rejected += dropped
+                worker_ms += work
+                model_ms += infer
             if row["p95_ms"] == "":
                 missing += ms
             else:
@@ -39,13 +55,18 @@ def report(path):
             peak_memory = max(pss, peak_memory)
     if duration == 0:
         raise ValueError("no measurements")
-    return dict(sampled_seconds=duration/1000,
+    result = dict(sampled_seconds=duration/1000,
                 analysis_fps=delivered/duration,
                 window_fps=round(drawn/duration, 2),
                 seconds_below_10_analysis_fps=slow/1000,
                 worst_rolling_analysis_p95_ms=worst,
                 seconds_without_p95=missing/1000,
                 peak_pss_mb=peak_memory, peak_thermal_status=peak_thermal)
+    if has_costs:
+        result.update(processed_frames=processed, throttled_frames=throttled, rejected_frames=rejected,
+                      mean_worker_ms=round(worker_ms / processed, 2) if processed else None,
+                      mean_model_ms=round(model_ms / processed, 2) if processed else None)
+    return result
 
 
 if __name__ == "__main__":

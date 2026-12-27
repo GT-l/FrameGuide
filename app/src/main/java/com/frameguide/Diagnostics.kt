@@ -7,14 +7,28 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlin.math.ceil
 
+/** workerMs 包含模型、格式转换及场景分析。skipped 仅统计应用节流，不包含 CameraX 覆盖的旧帧。 */
+internal data class AnalysisCost(val workerMs: Long, val modelMs: Long, val skipped: Int)
+
+internal data class AnalysisTotals(
+    var processed: Int = 0, var skipped: Int = 0, var rejected: Int = 0,
+    var workerMs: Long = 0, var modelMs: Long = 0
+)
+
 /** 只保留耗时，不保留画面或关键点。按最近 120 次分析计算 P95。 */
 internal class FrameStats {
     private val durations = ArrayDeque<Long>()
     private var drawn = 0
     private var delivered = 0
+    var totals = AnalysisTotals()
+        private set
     fun draw() { drawn++ }
-    fun analysis(elapsed: Long, accepted: Boolean) {
-        if (accepted) delivered++
+    fun analysis(elapsed: Long, accepted: Boolean, cost: AnalysisCost) {
+        if (accepted) delivered++ else totals.rejected++
+        totals.processed++
+        totals.skipped += cost.skipped
+        totals.workerMs += cost.workerMs
+        totals.modelMs += cost.modelMs
         if (durations.size == 120) durations.removeFirst()
         durations.addLast(elapsed)
     }
@@ -28,6 +42,7 @@ internal class FrameStats {
         val report = "界面 ${ui.pretty()} · 分析 ${analysis.pretty()} FPS · P95 ${percentile() ?: "—"} ms"
         drawn = 0
         delivered = 0
+        totals = AnalysisTotals()
         return report
     }
 }
@@ -53,7 +68,7 @@ internal class FrameStats {
             val pss = withContext(Dispatchers.IO) { Debug.getPss() / 1024 }
             val now = SystemClock.elapsedRealtime()
             studio.samples.record(studio.mode, studio.front, studio.box.width, studio.box.height,
-                now-then, stats.rates(now-then), stats.percentile(), pss.toInt(), power.currentThermalStatus)
+                now-then, stats.rates(now-then), stats.percentile(), pss.toInt(), power.currentThermalStatus,stats.totals)
             report = stats.report(now-then) + " · $pss MB · 热状态 ${power.currentThermalStatus}"
             then = now
         }
@@ -68,14 +83,16 @@ internal class PerformanceLog {
         private set
 
     fun record(mode: Mode, front: Boolean, width: Int, height: Int, interval: Long,
-               fps: Pair<Double,Double>, p95: Long?, pss: Int, thermal: Int) {
+               fps: Pair<Double,Double>, p95: Long?, pss: Int, thermal: Int, costs: AnalysisTotals) {
         if (rows.size == 600) rows.removeFirst()
         rows.addLast(listOf(mode.name, if (front) "front" else "back", width, height, interval,
-            fps.first.pretty(), fps.second.pretty(), p95 ?: "", pss, thermal).joinToString(","))
+            fps.first.pretty(), fps.second.pretty(), p95 ?: "", pss, thermal,
+            costs.processed, costs.skipped, costs.rejected, costs.workerMs, costs.modelMs).joinToString(","))
         count = rows.size
     }
 
-    fun csv() = "mode,camera,width,height,interval_ms,window_fps,analysis_fps,p95_ms,pss_mb,thermal\n" +
+    fun csv() = "mode,camera,width,height,interval_ms,window_fps,analysis_fps,p95_ms,pss_mb,thermal," +
+        "processed_frames,throttled_frames,rejected_frames,worker_total_ms,model_total_ms\n" +
         rows.joinToString("\n", postfix = "\n")
 
     fun clear() { rows.clear(); count = 0 }

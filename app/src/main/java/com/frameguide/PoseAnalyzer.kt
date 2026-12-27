@@ -38,7 +38,7 @@ internal class PoseAnalyzer(
 
 internal fun PoseReader.detectFrame(image: ImageProxy, viewWidth: Int, viewHeight: Int,
     front: Boolean, longEdge: Int, readPose: (Bitmap) -> List<Joint> = { read(it) },
-    onImage: (Bitmap, List<Joint>) -> Unit
+    onImage: ((Bitmap, List<Joint>) -> Unit)? = null
 ): List<Joint> {
     // toBitmap() 返回完整缓冲区，不包含 cropRect 和 rotationDegrees 的变换。
     val crop = image.cropRect
@@ -52,18 +52,19 @@ internal fun PoseReader.detectFrame(image: ImageProxy, viewWidth: Int, viewHeigh
         )
         try {
             val transform = PreviewTransform(upright.width, upright.height, viewWidth, viewHeight, mirror = front)
-            // MediaPipe 推理结束会随 MPImage 回收输入 Bitmap；传入独立副本，保留 upright 供背景锁定等回调使用。
-            val input = upright.copy(Bitmap.Config.ARGB_8888, false)
+            // MediaPipe 可能回收输入。复刻和配色后续还要读取原图，只有这些路径需要独立副本。
+            val input = if (onImage == null && upright.config == Bitmap.Config.ARGB_8888) upright
+                else upright.copy(Bitmap.Config.ARGB_8888, false)
             val detected = try {
                 readPose(input)
             } finally {
                 if (!input.isRecycled) input.recycle()
             }
             val joints = transform.projectPose(detected)
-            onImage(upright, joints)
+            onImage?.invoke(upright, joints)
             return joints
         } finally {
-            if (upright !== raw) upright.recycle()
+            if (upright !== raw && !upright.isRecycled) upright.recycle()
         }
     } finally {
         if (!raw.isRecycled) raw.recycle()

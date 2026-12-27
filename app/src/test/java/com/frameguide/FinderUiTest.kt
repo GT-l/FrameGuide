@@ -26,7 +26,12 @@ class FinderUiTest {
 
     private fun launch(block: () -> Unit) {
         shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.CAMERA)
-        ActivityScenario.launch(MainActivity::class.java).use { block() }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            ui.waitForIdle()
+            block()
+            // 最后一步常触发托盘动画。等待组合完成再销毁当前 Activity。
+            ui.waitForIdle()
+        }
     }
     private fun label(text: String) = hasText(text) or hasContentDescription(text)
     private fun button(text: String) = ui.onNode(label(text))
@@ -108,6 +113,7 @@ class FinderUiTest {
         val s = Studio().apply { ready = true; framing = Framing.CENTER }
         val pose = preset(false).joints
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            ui.waitForIdle()
             scenario.onActivity { activity ->
                 activity.setContent { Box { Guidance(s, "调整位置") } }
             }
@@ -132,6 +138,7 @@ class FinderUiTest {
         val grade = Grade(CubeLut.preset("film"),.75f)
         var exited = false
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            ui.waitForIdle()
             scenario.onActivity { activity ->
                 val view = androidx.camera.view.PreviewView(activity)
                 activity.setContent {
@@ -330,6 +337,37 @@ class FinderUiTest {
         button("相机设置").assertExists()
     }
 
+    @Test fun phoneCalibrationSurvivesCinemaRecipeAndCameraSwitch() = launch {
+        fun openCalibration(camera: String) {
+            button("镜头").performClick()
+            button("器材与标定 · $camera").performClick()
+            button("标定").performClick()
+        }
+        fun angle() = ui.onAllNodes(hasSetTextAction())[2]
+        openCalibration("后置")
+        angle().performTextReplacement("65")
+        button("保存并预览").performScrollTo().performClick()
+        button("摄影配方").performClick()
+        waitForEnabled("保存当前设置为配方")
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("电影宽幅"))
+        button("电影宽幅").performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("保存当前设置为配方").fetchSemanticsNodes().isEmpty() }
+        openCalibration("后置")
+        angle().assertTextContains("65.00")
+        button("关闭").performClick()
+        button("切前置").performClick()
+        openCalibration("前置")
+        angle().assertTextContains("")
+        angle().performTextReplacement("58")
+        button("保存并预览").performScrollTo().performClick()
+        button("切后置").performClick()
+        button("画幅").performClick()
+        button("1:1").performClick()
+        button("完成").performClick()
+        openCalibration("后置")
+        angle().assertTextContains("65.00")
+    }
+
     @Test fun gearFieldsSurviveChangingSections() = launch {
         button("镜头").performClick()
         button("器材与标定 · 后置").performClick()
@@ -347,6 +385,7 @@ class FinderUiTest {
         val measurements = mutableListOf<androidx.compose.ui.unit.IntSize>()
         val height = androidx.compose.runtime.mutableStateOf(54.dp)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            ui.waitForIdle()
             scenario.onActivity { activity ->
                 activity.setContent {
                     FinderArea(Modifier.size(300.dp,320.dp),54.dp,{

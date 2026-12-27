@@ -37,7 +37,7 @@ internal class CameraSession(
     private val onPreviewFailure: () -> Unit,
     private val onSaving: (Boolean) -> Unit,
     private val onAlignment: (Alignment?) -> Unit,
-    private val onTiming: (Long, Boolean) -> Unit,
+    private val onTiming: (Long, Boolean, AnalysisCost) -> Unit,
     private val onPose: (List<Joint>) -> Unit,
     private val onStatus: (ready: Boolean, error: String) -> Unit,
     private val message: (String) -> Unit
@@ -129,6 +129,12 @@ internal class CameraSession(
         // 分析线程只写本帧的匹配结果。与关节一起经过时间戳和会话检查。
         var match: Pair<SceneTracker, Alignment>? = null
         val sampling = Sampling()
+        var skipped = 0
+        var modelMs = 0L
+        val infer: (android.graphics.Bitmap) -> List<Joint> = { image ->
+            val start = SystemClock.elapsedRealtime()
+            reader.read(image).also { modelMs = SystemClock.elapsedRealtime() - start }
+        }
         val power = view.context.getSystemService(PowerManager::class.java)
         var thermal = power.currentThermalStatus
         var lastCheck = 0L
@@ -137,7 +143,10 @@ internal class CameraSession(
                 val scene = tracker
                 // 锁定后保持特征坐标系不变。
                 val edge = if (scene != null) 480 else sampling.limit(thermal)
-                reader.detectFrame(proxy, width, height, front, edge) { image, joints ->
+                // 采样请求若在本帧推理途中到达，留给下一帧处理。
+                if (scene == null && pending.get() == null) {
+                    reader.detectFrame(proxy,width,height,front,edge,readPose = infer)
+                } else reader.detectFrame(proxy,width,height,front,edge,readPose = infer) { image, joints ->
                     pending.getAndSet(null)?.let { request ->
                         try { request.result.complete(ColorProfile.sample(image,request.frame,front)) }
                         catch (e: Exception) { request.result.completeExceptionally(e) }
@@ -146,17 +155,19 @@ internal class CameraSession(
                 }
             },
             onFrame = { frame ->
-                sampling.record(SystemClock.elapsedRealtime() - frame.startedMs)
+                val cost = AnalysisCost(SystemClock.elapsedRealtime() - frame.startedMs, modelMs, skipped)
+                skipped = 0
+                sampling.record(cost.workerMs)
                 val result = match
                 match = null
-                main.execute { deliver(frame, result) }
+                main.execute { deliver(frame, result, cost) }
             },
             accept = { now ->
                 if (now-lastCheck >= 2000) {
                     thermal = power.currentThermalStatus
                     lastCheck = now
                 }
-                sampling.allow(now, thermal)
+                sampling.allow(now, thermal).also { if (!it) skipped++ }
             },
             onFailure = {
                 main.execute {
@@ -179,11 +190,11 @@ internal class CameraSession(
         states?.observe(owner, observer)
     }
 
-    private fun deliver(frame: FrameResult, match: Pair<SceneTracker, Alignment>?) {
+    private fun deliver(frame: FrameResult, match: Pair<SceneTracker, Alignment>?, cost: AnalysisCost) {
         val now = SystemClock.elapsedRealtime()
         if (closed || !ready) return
         val accepted = gate.accept(frame, now)
-        onTiming(now-frame.startedMs, accepted)
+        onTiming(now-frame.startedMs, accepted, cost)
         if (!accepted) return
         if (match != null && match.first === tracker) onAlignment(match.second)
         handler.removeCallbacks(clearPose)

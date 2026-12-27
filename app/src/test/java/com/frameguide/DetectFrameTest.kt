@@ -71,6 +71,21 @@ class DetectFrameTest {
         assertTrue(raw.isRecycled)
     }
 
+    @Test fun poseOnlyPassesTheUprightBitmapWithoutCopying() {
+        val reader = PoseReader(RuntimeEnvironment.getApplication())
+        val raw = Bitmap.createBitmap(320,240,Bitmap.Config.ARGB_8888)
+        val source = raw.copy(Bitmap.Config.ARGB_8888,false)
+        val result = reader.detectFrame(proxy(source,Rect(0,0,320,240)),320,240,false,640,
+            readPose = { input ->
+                assertSame(source,input)
+                input.recycle()
+                listOf(Joint(.5f,.25f))
+            })
+        assertTrue(source.isRecycled)
+        assertEquals(listOf(Joint(.5f,.25f)),result)
+        if (!raw.isRecycled) raw.recycle()
+    }
+
     @Test fun readFailureStillRecyclesBitmapsAndPropagates() {
         val reader = PoseReader(RuntimeEnvironment.getApplication())
         val raw = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)

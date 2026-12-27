@@ -21,9 +21,9 @@ internal data class Gear(
     val horizontal get() = fov((if (portrait) height else width)/crop, focal)
     val vertical get() = fov((if (portrait) width else height)/crop, focal)
 
-    fun frame(phoneHorizontal: Double, aspect: Double): LensFrame {
-        require(phoneHorizontal in 1.0..175.0 && aspect > 0)
-        val half = tan(Math.toRadians(phoneHorizontal)/2)
+    fun frame(phoneHorizontal: Double, aspect: Double, widthScale: Double = 1.0): LensFrame {
+        require(phoneHorizontal in 1.0..175.0 && aspect > 0 && widthScale.isFinite() && widthScale > 0)
+        val half = tan(Math.toRadians(phoneHorizontal)/2) * widthScale
         return LensFrame(tan(Math.toRadians(horizontal)/2)/half,
             tan(Math.toRadians(vertical)/2)*aspect/half)
     }

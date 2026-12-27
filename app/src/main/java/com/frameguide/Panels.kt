@@ -252,10 +252,21 @@ import java.util.Locale
 internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
 
 @Composable internal fun GearPanel(
-    profiles: List<Gear>, active: Gear, calibration: Double?, camera: String,
-    close: () -> Unit, save: (List<Gear>, Gear, Double?) -> Unit
+    profiles: List<Gear>, active: Gear, calibration: PhoneCalibration?, camera: String, horizontal: Boolean,
+    close: () -> Unit, save: (List<Gear>, Gear, PhoneCalibration?) -> Unit
 ) {
     var selected by remember { mutableStateOf(active) }
+    // 手机标定独立于所选模拟器材。只改器材时保留标定精度和原始方向。
+    var angle by remember { mutableStateOf(calibration?.degrees?.pretty().orEmpty()) }
+    var measuredWide by remember { mutableStateOf(calibration?.landscape ?: horizontal) }
+    var edited by remember { mutableStateOf(false) }
+    var span by remember { mutableStateOf("") }
+    var distance by remember { mutableStateOf("") }
+    fun setAngle(value: String) {
+        angle = value
+        measuredWide = horizontal
+        edited = true
+    }
     Panel("镜头与标定", close) {
         if (profiles.size > 1 || selected !in profiles) Strip { profiles.forEach { item ->
             Segment(item.name,selected == item) { selected = item }
@@ -268,9 +279,6 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
                 selected.ev).map { it?.toString().orEmpty() }.toMutableStateList() }
             var portrait by remember { mutableStateOf(selected.portrait) }
             var moving by remember { mutableStateOf(selected.moving) }
-            var angle by remember { mutableStateOf(calibration?.pretty().orEmpty()) }
-            var span by remember { mutableStateOf("") }
-            var distance by remember { mutableStateOf("") }
             lateinit var gear: Gear
             val valid = runCatching {
                 gear = Gear(values[0].trim(), values[1].toDouble(), values[2].toDouble(), values[3].toDouble(),
@@ -312,8 +320,10 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
                     Note("修改名称可另存器材。焦距请填镜头标注的实际值。")
                 }
                 1 -> {
-                    SectionLabel(camera)
-                    Note("让已知宽度的平面填满预览横向，镜头正对中心。下方两项使用同一单位。")
+                    val direction = if (measuredWide) "横持" else "竖持"
+                    SectionLabel("$camera · $direction 4:3 基准")
+                    Note("请用默认 4:3 画幅正对平面，让已知宽度填满预览横向。宽度与距离用同一单位。")
+                    Note("换画幅或转屏后自动换算有效视场，保留这里的原始读数。")
                     val keys = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(span,{ span = it },Modifier.weight(1f),label = { Text("平面宽度") },
@@ -323,8 +333,8 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
                     }
                     val w = span.toDoubleOrNull() ?: 0.0
                     val d = distance.toDoubleOrNull() ?: 0.0
-                    TextButton({ angle = fov(w,d).pretty() },enabled = w > 0 && d > 0) { Text("计算手机视场") }
-                    OutlinedTextField(angle,{ angle = it },Modifier.fillMaxWidth(),label = { Text("手机水平视场 °（留空取消）") },
+                    TextButton({ setAngle(fov(w,d).pretty()) },enabled = w.isFinite() && d.isFinite() && w > 0 && d > 0) { Text("计算手机视场") }
+                    OutlinedTextField(angle,::setAngle,Modifier.fillMaxWidth(),label = { Text("手机水平视场 °（留空取消）") },
                         keyboardOptions = keys,singleLine = true,shape = panelShape)
                 }
                 else -> {
@@ -346,7 +356,10 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
             if (!valid) Text("请检查器材数值、拍摄距离和光圈范围",color = MaterialTheme.colorScheme.error)
             else if (!angleValid) Text("请在标定中输入 1° 至 175° 的视场",color = MaterialTheme.colorScheme.error)
             else Note("目标视场 ${gear.horizontal.pretty()}° × ${gear.vertical.pretty()}°")
-            Button({ save(profiles.filterNot { it.name == gear.name } + gear,gear,angle.toDoubleOrNull()) },
+            Button({
+                val measured = if (edited) angle.toDoubleOrNull()?.let { PhoneCalibration(it,measuredWide) } else calibration
+                save(profiles.filterNot { it.name == gear.name } + gear,gear,measured)
+            },
                 Modifier.fillMaxWidth().heightIn(min = 50.dp),enabled = valid && angleValid) { Text("保存并预览") }
             if (page == 0 && selected in profiles && profiles.size > 1)
                 TextButton({ confirm = true }) { Text("删除当前器材",color = MaterialTheme.colorScheme.error) }

@@ -21,10 +21,10 @@ class GuideTest {
     @Test fun p95IncludesExpiredFramesAndUsesBoundedWindow() {
         val stats = FrameStats()
         assertNull(stats.percentile())
-        repeat(120) { stats.analysis(900, false) }
-        repeat(120) { stats.analysis(it+1L, true) }
+        repeat(120) { stats.analysis(900, false, AnalysisCost(800,700,0)) }
+        repeat(120) { stats.analysis(it+1L, true, AnalysisCost(it+1L,it.toLong(),0)) }
         assertEquals(114L, stats.percentile())
-        repeat(7) { stats.analysis(600, false) }
+        repeat(7) { stats.analysis(600, false, AnalysisCost(600,400,0)) }
         assertEquals(600L, stats.percentile())
         assertTrue(stats.report(2000).contains("60.00 FPS"))
         assertTrue(stats.report(2000).contains("分析 0.00 FPS"))

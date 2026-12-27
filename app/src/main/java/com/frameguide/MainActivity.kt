@@ -33,7 +33,6 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.concurrent.Executors
-import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val reader by lazy { PoseReader(applicationContext) }
@@ -43,6 +42,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        getSharedPreferences("optics",MODE_PRIVATE).migratePhoneCalibration()
         setContent {
             MaterialTheme(colorScheme = cameraColors) {
                 CompositionLocalProvider(LocalContentColor provides Color.White) { Finder() }
@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onSaving = { s.saving = it },
                     onAlignment = { s.scene = it }, onPose = s::update,
-                    onTiming = { ms, shown -> s.stats?.analysis(ms, shown) },
+                    onTiming = { ms, shown, cost -> s.stats?.analysis(ms, shown, cost) },
                     onStatus = { ready, reason ->
                         s.ready = ready
                         s.error = reason
@@ -144,9 +144,11 @@ class MainActivity : ComponentActivity() {
         var recipeGear by remember { mutableStateOf<Gear?>(null) }
         val gear = recipeGear ?: profiles.last()
         val camera = if (s.front) "前置" else "后置"
-        val calibrationKey = "$camera-${(s.aspect*1000).roundToInt()}"
-        var angle by remember(calibrationKey) { mutableStateOf(prefs.getString(calibrationKey, null)?.toDoubleOrNull()) }
-        val frame = angle?.let { gear.frame(it, s.aspect.toDouble()) }
+        var calibration by remember(prefs,s.front) { mutableStateOf(prefs.phoneCalibration(s.front)) }
+        val lens = calibration
+        val scale = if (lens != null && s.viewport.width > 0 && s.viewport.height > 0)
+            lens.widthScale(s.viewport,s.crop,horizontal) else 1.0
+        val frame = lens?.let { gear.frame(it.degrees, s.aspect.toDouble(), scale) }
         val export = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
             if (uri != null) {
                 val data = s.samples.csv()
@@ -235,9 +237,9 @@ class MainActivity : ComponentActivity() {
                 s.error.isNotEmpty() -> s.error
                 !s.ready -> "正在连接相机…"
                 s.mode == Mode.LENS -> when {
-                    frame == null -> "请先标定当前手机镜头"
+                    lens == null || frame == null -> "请先标定当前手机镜头"
                     !frame.covered -> "目标超出取景范围，请换广角或后退"
-                    else -> "${gear.name} · 已标定 ${angle?.pretty()}°"
+                    else -> "${gear.name} · 当前水平视场 ${lens.effectiveDegrees(scale).pretty()}°"
                 }
                 s.mode == Mode.SCENE -> if (s.locked) s.scene?.label ?: "正在锁定无人背景…" else "固定机位，让人物离开画面"
                 else -> s.tip.text
@@ -317,11 +319,12 @@ class MainActivity : ComponentActivity() {
                 recipeGear = ready.recipe.gear
                 message("已套用「$name」")
             }
-            Menu.GEAR -> GearPanel(profiles, gear, angle, "$camera · 比例 ${s.aspect.toDouble().pretty()}", ::close) { list, chosen, degrees ->
+            Menu.GEAR -> GearPanel(profiles, gear, calibration, camera, horizontal, ::close) { list, chosen, measured ->
                 recipeGear = null
                 profiles = list.filterNot { it == chosen } + chosen
-                angle = degrees
-                prefs.edit().putString("gears", Json.encodeToString(profiles)).putString(calibrationKey, angle?.toString()).apply()
+                calibration = measured
+                prefs.edit().putString("gears", Json.encodeToString(profiles))
+                    .setPhoneCalibration(s.front, measured).apply()
                 close()
             }
             Menu.SELFIE -> Panel("自动自拍", ::close) {
