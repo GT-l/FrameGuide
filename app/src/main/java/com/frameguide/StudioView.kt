@@ -23,22 +23,35 @@ import kotlin.math.*
 
 internal val lime = gold
 
-internal fun Modifier.editGesture(s: Studio): Modifier = pointerInput(s.mode, s.photo) {
-    if (s.mode != Mode.POSE) return@pointerInput
-    awaitEachGesture {
-        awaitFirstDown(requireUnconsumed = false)
-        var started = false
-        do {
-            val event = awaitPointerEvent()
-            val pan = event.calculatePan()
-            val scale = event.calculateZoom()
-            if (pan.getDistance() > .2f || scale != 1f) {
-                if (!started) s.checkpoint()
-                started = true
-                s.edit { it.move(pan.x/size.width, pan.y/size.height, scale) }
-                event.changes.forEach { it.consume() }
-            }
-        } while (event.changes.any { it.pressed })
+/** 跟拍只在「微调」或没有相机时缩放参考图。双指松开后不能误拖模板。 */
+internal fun Modifier.finderGesture(zoom: CameraZoom, studio: Studio? = null): Modifier {
+    val pose = studio?.mode == Mode.POSE
+    val camera = zoom.available && studio?.menu != Menu.EDIT && studio?.ready != false
+    if (!camera && !pose) return this
+    return pointerInput(zoom,pose,camera,studio?.photo) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var started = false
+            var pinching = false
+            do {
+                val event = awaitPointerEvent()
+                val scale = event.calculateZoom()
+                if (camera && event.changes.size >= 2) pinching = true
+                if (pinching) {
+                    if (scale != 1f) zoom.set(zoom.ratio * scale)
+                    event.changes.forEach { it.consume() }
+                } else if (pose && studio != null) {
+                    val pan = event.calculatePan()
+                    val moved = (event.changes.first().position-down.position).getDistance()
+                    if (started || moved > viewConfiguration.touchSlop || scale != 1f) {
+                        if (!started) studio.checkpoint()
+                        started = true
+                        studio.edit { it.move(pan.x/size.width, pan.y/size.height,scale) }
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            } while (event.changes.any { it.pressed })
+        }
     }
 }
 

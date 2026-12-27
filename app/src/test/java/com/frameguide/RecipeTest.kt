@@ -119,11 +119,23 @@ class RecipeTest {
         assertEquals(Mode.FRAME,manual.recipe.mode)
     }
 
+    @Test fun missingZoomDefaultsToOneAndInvalidMultipliersAreRejected() {
+        val record = row(sample.copy(zoomRatio = 3f))
+        assertEquals(3f,Recipe.decode(record).zoomRatio)
+        val json = JSONObject(record.payload)
+        json.remove("zoomRatio")
+        record.payload = json.toString()
+        assertEquals(1f,Recipe.decode(record).zoomRatio)
+        record.payload = json.put("zoomRatio",0).toString()
+        assertTrue(runCatching { Recipe.decode(record) }.isFailure)
+        assertTrue(runCatching { sample.copy(zoomRatio = Float.NaN) }.isFailure)
+    }
+
     @Test fun applyingNeverArmsShutterOrResurrectsReferencePhotos() = runBlocking {
         val studio = Studio().apply { front = true; seconds = 5; lock(true) }
         val color = ColorState(context,this) {}
         inDb { db ->
-            val data = sample.copy(place=Placement(.1f,0f,1.3f,true,.7f))
+            val data = sample.copy(zoomRatio=2.75f,place=Placement(.1f,0f,1.3f,true,.7f))
             resolveRecipe(data,db.library(),CubeLut::preset).applyTo(studio,color)
             assertEquals(Mode.POSE,studio.mode)
             assertEquals(data.place,studio.template!!.place)

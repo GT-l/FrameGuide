@@ -4,6 +4,7 @@ import android.Manifest
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -134,6 +135,47 @@ class FinderUiTest {
         button("5 秒").assertIsNotEnabled()
     }
 
+    @Test fun zoomControlsSwitchDragAndRespectTemplateEditing() {
+        val studio = Studio().apply {
+            load(preset(false),null)
+            ready = true
+            zoom.attach(ZoomRange(.6f,8f),1f,24f) { _,done -> done(true) }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            ui.waitForIdle()
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    Column {
+                        Box(Modifier.size(300.dp).testTag("finder").finderGesture(studio.zoom,studio))
+                        ZoomBar(studio.zoom)
+                    }
+                }
+            }
+            button("切换到 2 倍").performClick()
+            button("约 48 mm").assertIsDisplayed()
+            button("切换到 2 倍").performTouchInput { longClick() }
+            button("变焦倍率").performTouchInput { swipeRight() }
+            ui.runOnIdle { check(studio.zoom.ratio > 2f) }
+            button("变焦倍率").performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
+            button("收起").performClick()
+            fun pinchOut() = ui.onNodeWithTag("finder").performTouchInput {
+                pinch(centerLeft + (center-centerLeft)*.7f,centerRight - (centerRight-center)*.7f,
+                    centerLeft,centerRight)
+            }
+            val original = studio.template
+            pinchOut()
+            val cameraRatio = ui.runOnIdle {
+                check(studio.zoom.ratio > 1f && studio.template == original)
+                studio.menu = Menu.EDIT
+                studio.zoom.ratio
+            }
+            pinchOut()
+            ui.runOnIdle {
+                check(studio.zoom.ratio == cameraRatio && studio.template!!.place.zoom > 1f)
+            }
+        }
+    }
+
     @Test fun offlineVideoScreenLetsUserCompareAndExitButNeverStarts() {
         val grade = Grade(CubeLut.preset("film"),.75f)
         var exited = false
@@ -142,7 +184,7 @@ class FinderUiTest {
             scenario.onActivity { activity ->
                 val view = androidx.camera.view.PreviewView(activity)
                 activity.setContent {
-                    VideoFinder(activity,view,null,0,false,grade,"胶片") { exited = true }
+                    VideoFinder(activity,view,null,0,false,grade,"胶片",CameraZoom()) { exited = true }
                 }
             }
             button("开始录像").assertIsNotEnabled()
@@ -242,9 +284,12 @@ class FinderUiTest {
         waitForEnabled("保存当前设置为配方")
         button("保存当前设置为配方").performClick()
         ui.onNode(hasSetTextAction()).performTextInput("旅行人像")
-        button("保存配方").performClick()
-        waitForEnabled("套用")
-        button("旅行人像").assertExists()
+        waitForEnabled("保存配方")
+        button("保存配方").assertIsEnabled().performClick()
+        waitForEnabled("套用配方「旅行人像」")
+        button("套用").assertIsEnabled()
+        button("旅行人像").assertIsDisplayed()
+        ui.onNode(hasText("1×",substring = true) and !hasClickAction()).assertIsDisplayed()
         button("关闭").performClick()
         button("构图").performClick()
         waitForEnabled("摄影配方")

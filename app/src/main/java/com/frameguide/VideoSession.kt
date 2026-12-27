@@ -69,8 +69,10 @@ internal class VideoSession(
     private val owner: LifecycleOwner,
     private val view: PreviewView,
     private val front: Boolean,
-    grade: Grade?
+    grade: Grade?,
+    private val zoom: CameraZoom
 ) {
+    private var detachZoom: (() -> Unit)? = null
     private val app = view.context.applicationContext
     private val main = app.mainExecutor
     private val handler = Handler(Looper.getMainLooper())
@@ -138,7 +140,9 @@ internal class VideoSession(
                         .setViewPort(checkNotNull(view.viewPort))
                         .addUseCase(preview).addUseCase(capture)
                         .apply { effect?.let { addEffect(it.effect) } }.build()
-                    cameraState = source.bindToLifecycle(owner,selector,group).cameraInfo.cameraState
+                    val bound = source.bindToLifecycle(owner,selector,group)
+                    detachZoom = zoom.bind(bound,main)
+                    cameraState = bound.cameraInfo.cameraState
                     view.previewStreamState.observe(owner,stream)
                     cameraState?.observe(owner,camera)
                 } catch (_: Exception) {
@@ -196,6 +200,8 @@ internal class VideoSession(
         handler.removeCallbacks(timeout)
         handler.removeCallbacks(startTimeout)
         view.previewStreamState.removeObserver(stream)
+        detachZoom?.invoke()
+        detachZoom = null
         cameraState?.removeObserver(camera)
         provider?.unbind(preview,capture)
         effect?.close()

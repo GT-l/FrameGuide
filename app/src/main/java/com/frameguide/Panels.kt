@@ -322,7 +322,7 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
                 1 -> {
                     val direction = if (measuredWide) "横持" else "竖持"
                     SectionLabel("$camera · $direction 4:3 基准")
-                    Note("请用默认 4:3 画幅正对平面，让已知宽度填满预览横向。宽度与距离用同一单位。")
+                    Note("请用 1× 和默认 4:3 画幅正对平面，让已知宽度填满预览横向。宽度与距离用同一单位。")
                     Note("换画幅或转屏后自动换算有效视场，保留这里的原始读数。")
                     val keys = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

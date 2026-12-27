@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable private fun Finder() {
-        val s = remember { Studio() }
+        val s = remember { Studio(::message) }
         val view = remember { PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
         val scope = rememberCoroutineScope()
         val color = remember { ColorState(applicationContext, scope, ::message) }
@@ -101,7 +101,7 @@ class MainActivity : ComponentActivity() {
         DisposableEffect(allowed, binding, s.viewport, s.front, rotation, color.selected != null, video) {
             s.error = ""
             if (!video && allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
-                s.session = CameraSession(this@MainActivity, view, worker.executor, reader, s.front,
+                s.session = CameraSession(this@MainActivity, view, worker.executor, reader, s.front, s.zoom,
                     initialGrade = color.preview, onPreviewFailure = {
                         color.reset()
                         message("此设备暂时无法预览调色，已恢复原色拍摄")
@@ -147,7 +147,7 @@ class MainActivity : ComponentActivity() {
         var calibration by remember(prefs,s.front) { mutableStateOf(prefs.phoneCalibration(s.front)) }
         val lens = calibration
         val scale = if (lens != null && s.viewport.width > 0 && s.viewport.height > 0)
-            lens.widthScale(s.viewport,s.crop,horizontal) else 1.0
+            lens.widthScale(s.viewport,s.crop,horizontal,s.zoom.ratio) else 1.0
         val frame = lens?.let { gear.frame(it.degrees, s.aspect.toDouble(), scale) }
         val export = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
             if (uri != null) {
@@ -204,7 +204,7 @@ class MainActivity : ComponentActivity() {
         BackHandler(s.seconds != 0) { s.cancel() }
 
         if (videoView != null) {
-            VideoFinder(this@MainActivity,videoView,binding,rotation,s.front,color.grade,color.name) { video = false }
+            VideoFinder(this@MainActivity,videoView,binding,rotation,s.front,color.grade,color.name,s.zoom) { video = false }
             return
         }
 
@@ -224,7 +224,7 @@ class MainActivity : ComponentActivity() {
                 if (allowed || quickFrame || s.mode != Mode.FRAME) {
                     FrameShade(geometry,settingsFrame.mask)
                     Box(Modifier.insideFrame(geometry).clipToBounds()
-                        .then(if (quickFrame) Modifier else Modifier.editGesture(s))) {
+                        .then(if (quickFrame || !unlocked) Modifier else Modifier.finderGesture(s.zoom,s))) {
                         Overlay(s,frame)
                     }
                     if (quickFrame) PositionHandle(geometry) { setFrame(settingsFrame.copy(offset = it)) }
@@ -275,7 +275,13 @@ class MainActivity : ComponentActivity() {
                         open(Menu.FRAME); openCustom = custom
                     },::finishTools)
                     ToolTray.ADJUST -> PoseAdjustments(s,::finishTools)
-                    is Mode -> ContextBar(s,current,camera,::open)
+                    is Mode -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (s.ready && s.zoom.available) {
+                            if (unlocked && s.seconds == 0) ZoomBar(s.zoom)
+                            else Spacer(Modifier.height(48.dp))
+                        }
+                        ContextBar(s,current,camera,::open)
+                    }
                 }
             }
         },modes = {
@@ -291,7 +297,7 @@ class MainActivity : ComponentActivity() {
             }
         },dock = {
             DockShortcut("导入参考照",Mark.PHOTO,unlocked,action = ::importPose)
-            CaptureButton(s.ready && unlocked && !color.comparing,"拍照",s.canShootNow,s.saving) {
+            CaptureButton(s.ready && !s.zoom.pending && unlocked && !color.comparing,"拍照",s.canShootNow,s.saving) {
                 s.cancel(); s.session?.takePicture(s.shot)
             }
             DockShortcut(if (s.front) "切后置" else "切前置",Mark.FLIP,unlocked,s.front) {

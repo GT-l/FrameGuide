@@ -10,7 +10,20 @@ internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST }
 internal enum class Mode(val label: String) : Tray { FRAME("构图"), POSE("跟拍"), SCENE("复刻"), LENS("镜头") }
 internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, RECIPES, GEAR, ABOUT, FRAME, EDIT, DIAGNOSTICS }
 
-internal class Studio {
+internal class Studio(private val message: (String) -> Unit = {}) {
+    private fun zoomChanged() {
+        cancel()
+        if (locked) {
+            lock(false)
+            message("倍率已改变，请重新锁定背景")
+        }
+        current = emptyList()
+        resetHint()
+    }
+    private val rearZoom = CameraZoom(::zoomChanged,message)
+    private val selfieZoom = CameraZoom(::zoomChanged,message)
+    val zoom get() = if (front) selfieZoom else rearZoom
+
     var mode by mutableStateOf(Mode.FRAME)
     var framing by mutableStateOf(Framing.THIRD)
     var menu by mutableStateOf<Menu?>(null)
@@ -159,7 +172,7 @@ internal class Studio {
             Mode.FRAME -> composeTip(pose, framing, level)
             Mode.POSE -> {
                 val target = mapped?.first.orEmpty()
-                if (target.isEmpty()) Tip("拖动参考图 · 双指缩放") else coach(target, pose, aspect, level)
+                if (target.isEmpty()) Tip("拖动参考图 · 点微调缩放") else coach(target, pose, aspect, level)
             }
             Mode.SCENE -> Tip("", aligned = locked && scene?.matched == true)
             Mode.LENS -> Tip("")

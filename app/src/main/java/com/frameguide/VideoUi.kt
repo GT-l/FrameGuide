@@ -32,14 +32,14 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
 
 @Composable internal fun VideoFinder(
     owner: LifecycleOwner, view: PreviewView, binding: Any?, rotation: Int, front: Boolean,
-    grade: Grade?, name: String, exit: () -> Unit
+    grade: Grade?, name: String, zoom: CameraZoom, exit: () -> Unit
 ) {
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var original by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     val active = grade?.takeIf { !original && it.strength > 0f }
-    val session = remember(binding,rotation,wide,active,retry) {
-        if (binding == null) null else VideoSession(owner,view,front,active)
+    val session = remember(binding,rotation,wide,active,retry,zoom) {
+        if (binding == null) null else VideoSession(owner,view,front,active,zoom)
     }
     DisposableEffect(session) {
         val listener = LifecycleEventObserver { _,event ->
@@ -66,11 +66,15 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
         session?.ready != true -> "正在连接相机…"
         else -> "点红色按钮开始 · 转屏会结束录制"
     }
-    val canRecord = if (busy) phase != ClipPhase.FINISHING else session?.ready == true
+    val canRecord = if (busy) phase != ClipPhase.FINISHING else session?.ready == true && !zoom.pending
     Box(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
         Box(Modifier.fillMaxSize().padding(horizontal = if (wide) 86.dp else 0.dp,
                 vertical = if (wide) 0.dp else 60.dp),contentAlignment = Alignment.Center) {
             AndroidView({ view },Modifier.aspectRatio(if (wide) 16f/9 else 9f/16))
+            if (session?.ready == true && zoom.available && (phase == ClipPhase.IDLE || phase == ClipPhase.RECORDING)) {
+                Box(Modifier.fillMaxSize().finderGesture(zoom))
+                ZoomBar(zoom,Modifier.align(Alignment.BottomCenter).padding(bottom = if (wide) 8.dp else 48.dp))
+            }
             Column(Modifier.align(Alignment.TopCenter).padding(top = if (wide) 58.dp else 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(hint,Modifier.background(if (busy) Color(0xffc32931) else Color(0xdd232326),CircleShape)

@@ -31,7 +31,7 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
         "${it.name} ${(strength*100).roundToInt()}%"
     } ?: "缺少色表"
     val direction = if (frame.ratio == PhotoRatio.SQUARE || frame.ratio == PhotoRatio.FILL) "" else " · ${frame.direction.label}"
-    return "$ratio$direction · $style · $lut\n${gear.name}"
+    return "$ratio$direction · ${zoomRatio.zoomLabel()}× · $style · $lut\n${gear.name}"
 }
 
 @Composable internal fun RecipePanel(

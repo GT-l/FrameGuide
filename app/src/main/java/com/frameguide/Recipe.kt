@@ -21,9 +21,11 @@ internal data class Recipe(
     val strength: Float = 1f,
     val templateId: Long? = null,
     val place: Placement = Placement(),
-    val layer: Layer = Layer.BONES
+    val layer: Layer = Layer.BONES,
+    val zoomRatio: Float = 1f
 ) {
     init {
+        require(zoomRatio.isFinite() && zoomRatio > 0)
         require(strength in 0f..1f && (lutId == null || lutId.length in 1..64))
         require(frame.output == PhotoOutput.CROP)
         require(templateId == null || (mode == Mode.POSE && (templateId > 0 || templateId == STANDING || templateId == SITTING)))
@@ -57,7 +59,7 @@ internal data class Recipe(
             val layer = if (pose && studio.layer == Layer.OUTLINE) Layer.OUTLINE else Layer.BONES
             return Recipe(frame.copy(output = PhotoOutput.CROP), studio.mode, studio.framing, gear,
                 colors.selected, if (colors.selected == null) 1f else colors.strength,
-                studio.templateId.takeIf { pose }, studio.template?.place?.takeIf { pose } ?: Placement(), layer)
+                studio.templateId.takeIf { pose }, studio.template?.place?.takeIf { pose } ?: Placement(), layer, studio.zoom.ratio)
         }
     }
 }
@@ -69,6 +71,7 @@ internal data class ReadyRecipe(val recipe: Recipe, val template: Template?, val
         if (recipe.mode != Mode.POSE) studio.select(recipe.mode)
         else if (recipe.layer == Layer.OUTLINE && !template?.outline.isNullOrEmpty()) studio.layer = Layer.OUTLINE
         else if (!template?.joints.isNullOrEmpty()) studio.layer = Layer.BONES
+        studio.zoom.restore(recipe.zoomRatio)
         colors.applyRecipe(this)
     }
 }

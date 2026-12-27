@@ -16,13 +16,13 @@ internal data class PhoneCalibration(val degrees: Double, val landscape: Boolean
     init { require(degrees in 1.0..175.0) }
 
     // 以基准短边为 1。铺满时先算 CameraX 视口裁切，再算应用内的成片框裁切。
-    fun widthScale(viewport: IntSize, crop: CropBox, horizontal: Boolean): Double {
-        require(viewport.width > 0 && viewport.height > 0 && crop.width in 1..viewport.width)
+    fun widthScale(viewport: IntSize, crop: CropBox, horizontal: Boolean, zoom: Float = 1f): Double {
+        require(zoom.isFinite() && zoom > 0 && viewport.width > 0 && viewport.height > 0 && crop.width in 1..viewport.width)
         val width = if (horizontal) 4.0/3 else 1.0
         val height = if (horizontal) 1.0 else 4.0/3
         val reference = if (landscape) 4.0/3 else 1.0
         val visible = min(width, height * viewport.width / viewport.height)
-        return (visible / reference) * crop.width / viewport.width
+        return (visible / reference) * crop.width / viewport.width / zoom
     }
 
     fun effectiveDegrees(scale: Double) =

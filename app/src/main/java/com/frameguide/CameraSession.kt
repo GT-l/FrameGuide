@@ -33,6 +33,7 @@ internal class CameraSession(
     private val worker: Executor,
     private val reader: PoseReader,
     private val front: Boolean,
+    private val zoom: CameraZoom,
     initialGrade: Grade?,
     private val onPreviewFailure: () -> Unit,
     private val onSaving: (Boolean) -> Unit,
@@ -59,6 +60,8 @@ internal class CameraSession(
         } finally { pending.compareAndSet(request,null) }
     }
 
+    private var detachZoom: (() -> Unit)? = null
+    private var zoomSettledMs = -1L
     private val gate = FrameGate()
     private val clearPose = Runnable {
         onPose(emptyList())
@@ -186,6 +189,7 @@ internal class CameraSession(
             .apply { lut?.let { addEffect(it.effect) } }
             .build()
         val camera = cameraProvider.bindToLifecycle(owner, selector, group)
+        detachZoom = zoom.bind(camera,main) { zoomSettledMs = SystemClock.elapsedRealtime() }
         states = camera.cameraInfo.cameraState
         states?.observe(owner, observer)
     }
@@ -193,7 +197,7 @@ internal class CameraSession(
     private fun deliver(frame: FrameResult, match: Pair<SceneTracker, Alignment>?, cost: AnalysisCost) {
         val now = SystemClock.elapsedRealtime()
         if (closed || !ready) return
-        val accepted = gate.accept(frame, now)
+        val accepted = !zoom.pending && frame.startedMs > zoomSettledMs && gate.accept(frame, now)
         onTiming(now-frame.startedMs, accepted, cost)
         if (!accepted) return
         if (match != null && match.first === tracker) onAlignment(match.second)
@@ -257,6 +261,8 @@ internal class CameraSession(
         tracker = null
         old?.let { worker.execute(it::close) }
         handler.removeCallbacks(clearPose)
+        detachZoom?.invoke()
+        detachZoom = null
         states?.removeObserver(observer)
         analysis.clearAnalyzer()
         provider?.unbind(preview, analysis, capture)
