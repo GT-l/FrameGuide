@@ -30,6 +30,13 @@ class PoseAnalyzerTest {
         assertEquals(1, closed)
     }
 
+    @Test fun throttledFrameIsClosedWithoutDecoding() {
+        val analyzer = PoseAnalyzer({ error("unexpected inference") }, { error("unexpected frame") },
+            { error("unexpected failure") }, { 10L }, { false })
+        analyzer.analyze(image())
+        assertEquals(1, closed)
+    }
+
     @Test fun closesFailedAndSkippedFramesWithoutRetryLoop() {
         var attempts = 0
         var failures = 0

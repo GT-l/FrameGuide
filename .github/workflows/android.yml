@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: v0.3.0
+  RELEASE_TAG: v0.3.1
 
 jobs:
   build:
@@ -109,23 +109,36 @@ jobs:
           PY
           mkdir -p release-asset
           cp app/build/outputs/apk/release/app-release.apk release-asset/frameguide-release.apk
+          cp docs/brand/icon.png release-asset/icon.png
+          (cd release-asset && sha256sum frameguide-release.apk icon.png > SHA256SUMS)
           ls -lh release-asset/
 
-      - name: Create GitHub Release with APK
+      - name: Check for existing release tag
+        id: tag
         if: success() && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          existing=$(git ls-remote --refs origin "refs/tags/$RELEASE_TAG")
+          if [[ -z "$existing" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Tag $RELEASE_TAG already exists. Keeping original release assets." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Create GitHub Release with APK
+        if: success() && github.ref == 'refs/heads/main' && steps.tag.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: FrameGuide ${{ env.RELEASE_TAG }}
-          body: |
-            Android 10 及以上。下载 frameguide-release.apk 自测。
-
-            本版增加前后镜头与方向切换、本机模板库、轮廓、分项指导、稳定自拍、背景复刻和器材标定。
-            照片保存在 Pictures/FrameGuide，模板默认不附带原图。
-            构建通过不代表真机验收完成。相机对齐、长时性能和覆盖安装结果见仓库 docs/STATUS.md。
-            安装包使用公开的固定自用签名，仅供内部测试。
-          files: release-asset/frameguide-release.apk
-          overwrite_files: true
+          name: 照着拍 · FrameGuide ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          body_path: docs/releases/${{ env.RELEASE_TAG }}.md
+          files: |
+            release-asset/frameguide-release.apk
+            release-asset/icon.png
+            release-asset/SHA256SUMS
+          overwrite_files: false
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

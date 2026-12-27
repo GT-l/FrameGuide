@@ -2,6 +2,8 @@ package com.frameguide
 
 import android.Manifest.permission.CAMERA
 import android.content.Intent
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -101,14 +103,40 @@ class MainActivity : ComponentActivity() {
                 Json.decodeFromString<List<Gear>>(prefs.getString("gears", null)!!).ifEmpty { listOf(Gear()) }
             }.getOrDefault(listOf(Gear())))
         }
+        val horizontal = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        var ratio by remember {
+            mutableStateOf(PhotoRatio.entries.find { it.name == prefs.getString("ratio", null) }
+                ?: PhotoRatio.STANDARD)
+        }
         val gear = profiles.last()
         val camera = if (s.front) "前置" else "后置"
         val calibrationKey = "$camera-${(s.aspect*1000).roundToInt()}"
         var angle by remember(calibrationKey) { mutableStateOf(prefs.getString(calibrationKey, null)?.toDoubleOrNull()) }
         val frame = angle?.let { gear.frame(it, s.aspect.toDouble()) }
+        val export = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
+            if (uri != null) {
+                val data = s.samples.csv()
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            checkNotNull(contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(data) }
+                        }
+                        message("已导出性能记录")
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { message("导出失败，请检查存储位置") }
+                }
+            }
+        }
         val about = remember { UpdateState(applicationContext) }
-        val pickApk = rememberLauncherForActivityResult(OpenDocument()) { uri -> if (uri != null) about.installLocalApk(uri) }
-        LaunchedEffect(Unit) { UpdateInstaller.cleanupDownloadedApks(applicationContext) }
+        val pickApk = rememberLauncherForActivityResult(OpenDocument()) { uri -> if (uri != null) about.installLocalApk(scope, uri) }
+        LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) {
+                UpdateInstaller.cleanupDownloadedApks(applicationContext)
+                val cutoff = System.currentTimeMillis() - 3600000
+                cacheDir.listFiles()?.filter { it.name.startsWith("shot-") && it.extension == "jpg" &&
+                    it.lastModified() < cutoff }?.forEach { it.delete() }
+            }
+        }
         val pick = rememberLauncherForActivityResult(GetContent()) { uri ->
             if (uri != null) scope.launch {
                 s.loading = true
@@ -141,28 +169,31 @@ class MainActivity : ComponentActivity() {
                 TextButton({ open(Menu.TOOLS) }) { Text("更多") }
             }
             if (metrics.isNotEmpty()) Text(metrics, style = MaterialTheme.typography.labelSmall)
-            Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().onSizeChanged { s.box = it }.editGesture(s)) {
-                if (allowed) AndroidView({ view }, Modifier.fillMaxSize())
-                val label = when {
-                    s.loading -> "正在提取姿势和轮廓…"
-                    !allowed -> "可先导入参考照"
-                    s.error.isNotEmpty() -> s.error
-                    !s.ready -> "正在连接相机…"
-                    s.mode == Mode.LENS -> when {
-                        frame == null -> "请先标定当前手机镜头"
-                        !frame.covered -> "目标超出取景范围，请换广角或后退"
-                        else -> "${gear.name} · 已标定 ${angle?.pretty()}°"
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                val size = ratio.aspect(horizontal)?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()
+                Box(size.clipToBounds().background(Color.Black).onSizeChanged { s.box = it }.editGesture(s)) {
+                    if (allowed) AndroidView({ view }, Modifier.fillMaxSize())
+                    val label = when {
+                        s.loading -> "正在提取姿势和轮廓…"
+                        !allowed -> "可先导入参考照"
+                        s.error.isNotEmpty() -> s.error
+                        !s.ready -> "正在连接相机…"
+                        s.mode == Mode.LENS -> when {
+                            frame == null -> "请先标定当前手机镜头"
+                            !frame.covered -> "目标超出取景范围，请换广角或后退"
+                            else -> "${gear.name} · 已标定 ${angle?.pretty()}°"
+                        }
+                        s.mode == Mode.SCENE -> if (s.locked) s.scene?.label ?: "正在锁定无人背景…" else "固定机位，让人物离开画面"
+                        else -> s.tip.text
                     }
-                    s.mode == Mode.SCENE -> if (s.locked) s.scene?.label ?: "正在锁定无人背景…" else "固定机位，让人物离开画面"
-                    else -> s.tip.text
+                    Overlay(s, frame, label)
                 }
-                Overlay(s, frame, label)
                 val bottom = Modifier.align(Alignment.BottomCenter).padding(6.dp)
                 if (!allowed) Button({
                     if (settings) {
                         val uri = Uri.fromParts("package", packageName, null)
                         runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)) }
-                            .onFailure { message("请在系统设置中允许 FrameGuide 使用相机") }
+                            .onFailure { message("请在系统设置中允许「照着拍」使用相机") }
                     } else ask.launch(CAMERA)
                 }, bottom) { Text(if (settings) "前往设置授权" else "开启相机") }
                 else if (s.error.isNotEmpty()) Button({ binding = Any() }, bottom) { Text("重试") }
@@ -206,7 +237,16 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putString("gears", Json.encodeToString(profiles)).putString(calibrationKey, angle?.toString()).apply()
                 close()
             }
-            Menu.TOOLS -> Panel("FrameGuide · 拍摄选项", ::close) {
+            Menu.TOOLS -> Panel("照着拍 · 拍摄选项", ::close) {
+                Text("照片比例")
+                Strip {
+                    PhotoRatio.entries.forEach { option ->
+                        FilterChip(ratio == option, {
+                            ratio = option
+                            prefs.edit().putString("ratio", option.name).apply()
+                        }, { Text(option.label) })
+                    }
+                }
                 if (s.mode == Mode.FRAME || s.mode == Mode.POSE) {
                     Text("自动自拍 · 构图或姿势就绪并稳定后拍一张。请保持面部、双肩与髋部可见。")
                     Strip {
@@ -220,9 +260,36 @@ class MainActivity : ComponentActivity() {
                     Choice("语音倒数（需离线中文语音）", s.voice) { s.voice = it }
                 }
                 Choice("显示性能采样", s.diagnostics) { s.diagnostics = it }
+                if (s.diagnostics || s.samples.count > 0) {
+                    Text("仅记录最近 600 组性能数据，不包含照片或关节坐标。")
+                    Strip {
+                        TextButton({ export.launch("FrameGuide-performance.csv") }, enabled = s.samples.count > 0) {
+                            Text("导出 CSV（${s.samples.count}）")
+                        }
+                        TextButton({ s.samples.clear() }) { Text("清空记录") }
+                    }
+                }
                 Choice("水平参考线", s.showLevel) { s.showLevel = it }
                 Choice("显示姿势分项", s.showScore) { s.showScore = it }
                 if (s.mode == Mode.POSE) {
+                    Text("微调模板")
+                    Strip {
+                        listOf("左移" to (-.02f to 0f), "右移" to (.02f to 0f),
+                            "上移" to (0f to -.02f), "下移" to (0f to .02f)).forEach { (label, delta) ->
+                            TextButton({
+                                s.checkpoint()
+                                s.edit { it.move(delta.first, delta.second, 1f) }
+                                close()
+                            }) { Text(label) }
+                        }
+                    }
+                    Strip {
+                        for (amount in listOf(.95f, 1.05f)) TextButton({
+                            s.checkpoint()
+                            s.edit { it.move(0f, 0f, amount) }
+                            close()
+                        }) { Text(if (amount > 1) "放大" else "缩小") }
+                    }
                     TextButton({ open(Menu.SAVE) }, enabled = !s.template?.joints.isNullOrEmpty()) { Text("保存模板") }
                     TextButton({ s.load(null, null) }) { Text("移除当前参考") }
                 }

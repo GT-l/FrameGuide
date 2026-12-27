@@ -31,6 +31,7 @@ internal class Studio {
     var seconds by mutableIntStateOf(0)
     var voice by mutableStateOf(false)
     var diagnostics by mutableStateOf(false)
+    val samples = PerformanceLog()
     var stats: FrameStats? = null
     var session: CameraSession? = null
     private var filter = TipFilter()

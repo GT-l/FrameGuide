@@ -32,7 +32,8 @@ data class GithubAsset(
     val name: String,
     val id: Long = 0L,
     @SerialName("browser_download_url") val browserDownloadUrl: String,
-    val size: Long = 0L
+    val size: Long = 0L,
+    val digest: String? = null
 )
 
 /**
@@ -47,7 +48,8 @@ data class UpdateInfo(
     val fallbackUrl: String,
     val assetName: String,
     val sizeBytes: Long,
-    val pageUrl: String
+    val pageUrl: String,
+    val digest: String? = null
 ) {
     /** 浏览器 / 外部打开用：优先真实下载直链，缺失时退回兜底地址。 */
     val browserUrl: String get() = downloadUrl.ifBlank { fallbackUrl }
@@ -129,7 +131,8 @@ object GithubUpdateChecker {
                 fallbackUrl = apiDownloadUrl,
                 assetName = asset.name,
                 sizeBytes = asset.size,
-                pageUrl = PAGE_URL
+                pageUrl = PAGE_URL,
+                digest = asset.digest
             ),
             null
         )
@@ -174,9 +177,9 @@ object GithubUpdateChecker {
         val startedAt = System.currentTimeMillis()
         val part = partOf(target)
 
-        // 上次已经下完、只是没来得及装：大小对得上就直接复用。
+        // 上次已经下完、只是没来得及装：验证大小和 GitHub 提供的摘要后复用。
         if (target.exists() && target.length() > 1024L && looksLikeApk(target) &&
-            (update.sizeBytes <= 0L || target.length() == update.sizeBytes)
+            (update.sizeBytes <= 0L || target.length() == update.sizeBytes) && matchesDigest(target, update.digest)
         ) {
             onProgress(
                 DownloadProgress(100, target.length(), maxOf(update.sizeBytes, target.length()), 0L, 0L)
@@ -202,6 +205,12 @@ object GithubUpdateChecker {
         val failures = mutableListOf<String>()
         candidates.forEachIndexed { index, url ->
             val result = downloadOne(url, target, resumeFrom, update.sizeBytes, onProgress)
+            if (result.ok && !matchesDigest(target, update.digest)) {
+                target.delete()
+                failures += "通道${index + 1} 的安装包 SHA-256 校验失败"
+                resumeFrom = 0L
+                return@forEachIndexed
+            }
             if (result.ok) {
                 return result.copy(
                     channelHost = hostOf(url),
@@ -434,6 +443,24 @@ object GithubUpdateChecker {
     }
 
     /** APK 本质是 ZIP，头两个字节必须是 PK；顺带挡掉代理返回的 HTML 错误页。 */
+    // 较早的 Release 没有 digest，保留原有的大小、格式和系统安装检查。
+    internal fun matchesDigest(file: File, expected: String?): Boolean {
+        if (expected == null) return true
+        return runCatching {
+            val sha = java.security.MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { stream ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val n = stream.read(buffer)
+                    if (n < 0) break
+                    sha.update(buffer, 0, n)
+                }
+            }
+            val hex = sha.digest().joinToString("") { "%02x".format(it) }
+            expected.equals("sha256:$hex", ignoreCase = true)
+        }.getOrDefault(false)
+    }
+
     private fun looksLikeApk(file: File): Boolean = runCatching {
         FileInputStream(file).use { input -> input.read() == 'P'.code && input.read() == 'K'.code }
     }.getOrDefault(false)

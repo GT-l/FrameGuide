@@ -3,9 +3,11 @@ package com.frameguide
 import kotlin.math.*
 
 internal enum class Framing(val label: String) { THIRD("三分"), CENTER("中心"), SPACE("留白") }
+internal enum class Advice { CAMERA, POSE, ALIGNED, INSUFFICIENT }
 internal data class Tip(
     val text: String, val score: Int? = null, val details: String = "",
-    val aligned: Boolean = false, val arrow: Pair<Joint, Joint>? = null
+    val aligned: Boolean = false, val arrow: Pair<Joint, Joint>? = null,
+    val advice: Advice = if (aligned) Advice.ALIGNED else Advice.INSUFFICIENT
 )
 
 private fun List<Joint>.visible(i: Int) = getOrNull(i)?.takeIf {
@@ -53,7 +55,8 @@ internal fun coach(target: List<Joint>, live: List<Joint>, aspect: Float, level:
         val angleError = if (x != null && y != null) abs(x-y)/PI.toFloat() else 0f
         errors.add(Triple(i, max(pointError, angleError), expected))
     }
-    if (errors.size < 3) return Tip("请露出更多关节")
+    val expectedCount = listOf(0,13,14,15,16,25,26,27,28).count { target.visible(it) != null }
+    if (errors.size < 3 || errors.size * 3 < expectedCount * 2) return Tip("请露出更多关节")
     val worst = errors.maxBy { it.second }
     val scores = linkedMapOf("位置" to (1-position), "大小" to (1-abs(1-size)),
         "动作" to (1-errors.map { it.second }.average().toFloat()))
@@ -61,7 +64,7 @@ internal fun coach(target: List<Joint>, live: List<Joint>, aspect: Float, level:
     val values = scores.mapValues { (100*it.value.coerceIn(0f,1f)).roundToInt() }
     val score = values.values.average().roundToInt()
     val detail = values.entries.joinToString("  ") { "${it.key} ${it.value}" }
-    fun tip(text: String, arrow: Pair<Joint, Joint>? = null) = Tip(text, score, detail, arrow = arrow)
+    fun tip(text: String, arrow: Pair<Joint, Joint>? = null) = Tip(text, score, detail, arrow = arrow, advice = Advice.CAMERA)
     return when {
         position > .17f -> tip("摄影师 · 镜头${t.center.direction(p.center, aspect)}移", p.center to t.center)
         size !in .87f..1.13f -> tip(if (size < 1f) "摄影师 · 靠近一点" else "摄影师 · 后退一点")
@@ -76,7 +79,7 @@ internal fun coach(target: List<Joint>, live: List<Joint>, aspect: Float, level:
                 else -> "脚踝"
             }
             val side = if (i == 0) "" else if (i%2 == 1) "左" else "右"
-            tip("模特 · $side$part${live[i].direction(worst.third, aspect)}", live[i] to worst.third)
+            tip("模特 · $side$part${live[i].direction(worst.third, aspect)}", live[i] to worst.third).copy(advice = Advice.POSE)
         }
         else -> Tip("可见关节已对齐", score, detail, true)
     }

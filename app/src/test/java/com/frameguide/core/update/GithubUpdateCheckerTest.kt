@@ -23,6 +23,21 @@ class GithubUpdateCheckerTest {
         }
     """.trimIndent()
 
+    @Test fun validatesReleaseAssetWhenDigestIsPresent() {
+        val digest = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        val body = sampleBody.replace("12345678}", """12345678, "digest":"$digest"}""")
+        val info = GithubUpdateChecker.parseLatest(body, "0.2.0").update!!
+        assertEquals(digest, info.digest)
+        val file = java.io.File.createTempFile("update", ".apk")
+        try {
+            file.writeText("abc")
+            assertTrue(GithubUpdateChecker.matchesDigest(file, info.digest))
+            file.writeText("abd")
+            assertFalse(GithubUpdateChecker.matchesDigest(file, info.digest))
+            assertTrue(GithubUpdateChecker.matchesDigest(file, null))
+        } finally { file.delete() }
+    }
+
     @Test
     fun parseLatestFindsNewerReleaseAndAsset() {
         val out = GithubUpdateChecker.parseLatest(sampleBody, "0.2.0")

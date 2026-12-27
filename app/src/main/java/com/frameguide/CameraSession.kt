@@ -1,12 +1,13 @@
 package com.frameguide
 
 import android.app.KeyguardManager
-import android.content.ContentValues
+import java.io.File
 import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.MediaStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
@@ -105,16 +106,31 @@ internal class CameraSession(
         val height = view.height
         // 分析线程只写本帧的匹配结果。与关节一起经过时间戳和会话检查。
         var match: Pair<SceneTracker, Alignment>? = null
+        val sampling = Sampling()
+        val power = view.context.getSystemService(PowerManager::class.java)
+        var thermal = power.currentThermalStatus
+        var lastCheck = 0L
         analysis.setAnalyzer(worker, PoseAnalyzer(
             detect = { proxy ->
-                reader.detectFrame(proxy, width, height, front) { image, joints ->
-                    match = tracker?.let { it to it.analyze(image, joints) }
+                val scene = tracker
+                // 锁定后保持特征坐标系不变。
+                val edge = if (scene != null) 480 else sampling.limit(thermal)
+                reader.detectFrame(proxy, width, height, front, edge) { image, joints ->
+                    match = scene?.let { it to it.analyze(image, joints) }
                 }
             },
             onFrame = { frame ->
+                sampling.record(SystemClock.elapsedRealtime() - frame.startedMs)
                 val result = match
                 match = null
                 main.execute { deliver(frame, result) }
+            },
+            accept = { now ->
+                if (now-lastCheck >= 2000) {
+                    thermal = power.currentThermalStatus
+                    lastCheck = now
+                }
+                sampling.allow(now, thermal)
             },
             onFailure = {
                 main.execute {
@@ -154,29 +170,39 @@ internal class CameraSession(
         if (closed || !ready || saving) return
         if (!view.context.getSystemService(PowerManager::class.java).isInteractive ||
             view.context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "FrameGuide_${System.currentTimeMillis()}.jpg")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/FrameGuide")
+        val context = view.context.applicationContext
+        val file = try {
+            File.createTempFile("shot-", ".jpg", context.cacheDir)
+        } catch (_: Exception) {
+            message("无法创建照片，请检查存储空间")
+            return
         }
-        val out = ImageCapture.OutputFileOptions.Builder(
-            view.context.contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
-        ).setMetadata(ImageCapture.Metadata().apply { isReversedHorizontal = front }).build()
+        val out = ImageCapture.OutputFileOptions.Builder(file)
+            .setMetadata(ImageCapture.Metadata().apply { isReversedHorizontal = front }).build()
         saving = true
+        fun finish(text: String) {
+            file.delete()
+            main.execute {
+                saving = false
+                if (!closed) message(text)
+            }
+        }
         try {
-            capture.takePicture(out, main, object : ImageCapture.OnImageSavedCallback {
+            capture.takePicture(out, Dispatchers.IO.asExecutor(), object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                    saving = false
-                    if (!closed) message("已保存至相册 FrameGuide")
+                    try {
+                        publishPhoto(context.contentResolver, file)
+                        finish("已保存至相册 FrameGuide")
+                    } catch (_: Exception) {
+                        finish("保存失败，请检查存储空间")
+                    }
                 }
                 override fun onError(exception: ImageCaptureException) {
-                    saving = false
-                    if (!closed) message("保存失败，请检查存储空间")
+                    finish("拍摄失败，请重试")
                 }
             })
         } catch (_: Exception) {
-            saving = false
-            message("相机尚未就绪")
+            finish("相机尚未就绪")
         }
     }
 

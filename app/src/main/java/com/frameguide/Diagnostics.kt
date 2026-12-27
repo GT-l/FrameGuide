@@ -19,9 +19,13 @@ internal class FrameStats {
         durations.addLast(elapsed)
     }
     fun percentile(): Long? = durations.sorted().getOrNull(ceil(.95*durations.size).toInt()-1)
+    fun rates(intervalMs: Long): Pair<Double,Double> {
+        val scale = 1000.0 / intervalMs.coerceAtLeast(1)
+        return drawn * scale to delivered * scale
+    }
     fun report(intervalMs: Long): String {
-        fun fps(count: Int) = (count * 1000.0 / intervalMs.coerceAtLeast(1)).pretty()
-        val report = "界面 ${fps(drawn)} · 分析 ${fps(delivered)} FPS · P95 ${percentile() ?: "—"} ms"
+        val (ui, analysis) = rates(intervalMs)
+        val report = "界面 ${ui.pretty()} · 分析 ${analysis.pretty()} FPS · P95 ${percentile() ?: "—"} ms"
         drawn = 0
         delivered = 0
         return report
@@ -48,9 +52,31 @@ internal class FrameStats {
             delay(2000)
             val pss = withContext(Dispatchers.IO) { Debug.getPss() / 1024 }
             val now = SystemClock.elapsedRealtime()
+            studio.samples.record(studio.mode, studio.front, studio.box.width, studio.box.height,
+                now-then, stats.rates(now-then), stats.percentile(), pss.toInt(), power.currentThermalStatus)
             report = stats.report(now-then) + " · $pss MB · 热状态 ${power.currentThermalStatus}"
             then = now
         }
     }
     return report
+}
+
+/** 仅含数值和枚举的滚动记录，保留最近 20 分钟，不含画面、关节、文件名或设备标识。 */
+internal class PerformanceLog {
+    private val rows = ArrayDeque<String>()
+    var count by mutableIntStateOf(0)
+        private set
+
+    fun record(mode: Mode, front: Boolean, width: Int, height: Int, interval: Long,
+               fps: Pair<Double,Double>, p95: Long?, pss: Int, thermal: Int) {
+        if (rows.size == 600) rows.removeFirst()
+        rows.addLast(listOf(mode.name, if (front) "front" else "back", width, height, interval,
+            fps.first.pretty(), fps.second.pretty(), p95 ?: "", pss, thermal).joinToString(","))
+        count = rows.size
+    }
+
+    fun csv() = "mode,camera,width,height,interval_ms,window_fps,analysis_fps,p95_ms,pss_mb,thermal\n" +
+        rows.joinToString("\n", postfix = "\n")
+
+    fun clear() { rows.clear(); count = 0 }
 }

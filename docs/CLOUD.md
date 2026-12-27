@@ -1,6 +1,6 @@
 # 云端构建与交接
 
-正式流水线在 GitHub Actions 的 `.github/workflows/android.yml`。推送到 main 或在 main 上手动运行会尝试发布 v0.3.0 并覆盖同名附件。其他分支手动运行只生成工件。发布前会检查 APK 输出元数据与 RELEASE_TAG 是否一致。仅验证开发进度时，在独立云工作区运行同一构建脚本。发布前需确认授权，并同步版本号、versionCode、工作流标签与发布说明。更新检查依赖固定附件名 `frameguide-release.apk`。
+正式流水线在 GitHub Actions 的 `.github/workflows/android.yml`。推送到 main 或在 main 上手动运行会检查 v0.3.1 标签。只有标签尚不存在时才创建 Release，已有版本保留原附件。若创建标签后上传中断，核对标签提交与工件来源后仅补传缺少的附件。其他分支手动运行只生成工件。发布前会检查 APK 输出元数据与 RELEASE_TAG 是否一致。仅验证开发进度时，在独立云工作区运行同一构建脚本。发布前需确认授权，并同步版本号、versionCode、工作流标签与发布说明。发布说明从 docs/releases/ 下与标签同名的 Markdown 文件读取。图标和 SHA256SUMS 随 APK 一同发布。更新检查依赖固定附件名 `frameguide-release.apk`。
 
 ## 环境准备
 

@@ -3,6 +3,8 @@ package com.frameguide
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -102,14 +104,14 @@ class UpdateState(private val context: Context) {
                     "也可点下方「浏览器下载」或「安装本地 APK」。代理用户请放行 githubusercontent.com。"
                 return@launch
             }
-            val opened = UpdateInstaller.install(context, apk)
+            val opened = withContext(Dispatchers.IO) { UpdateInstaller.install(context, apk) }
             downloading = false
             messageIsError = !opened
             val size = GithubUpdateChecker.formatSize(result.bytes)
             message = if (opened) {
                 "已下载完成（$size），正在打开系统安装器。点系统页面的「安装」即可（同签名可直接覆盖）"
             } else {
-                "已下载完成（$size），但系统未允许打开安装器。请为 FrameGuide 打开「安装未知应用」权限后重试"
+                "无法安装下载的文件（$size）。请核对安装包是否为「照着拍」，并检查系统的安装权限"
             }
         }
     }
@@ -128,10 +130,17 @@ class UpdateState(private val context: Context) {
     }
 
     /** 兜底：电脑下载 APK 后传到手机，从文件选择器直接安装。 */
-    fun installLocalApk(uri: Uri) {
-        val ok = UpdateInstaller.installFromUri(context, uri)
-        messageIsError = !ok
-        message = if (ok) "已打开系统安装器，点「安装」即可" else "这个文件不是可安装的 APK"
+    fun installLocalApk(scope: CoroutineScope, uri: Uri) {
+        if (checking || downloading) return
+        checking = true
+        message = "正在读取安装包…"
+        scope.launch {
+            try {
+                val ok = withContext(Dispatchers.IO) { UpdateInstaller.installFromUri(context, uri) }
+                messageIsError = !ok
+                message = if (ok) "已打开系统安装器，点「安装」即可" else "无法读取此应用的安装包"
+            } finally { checking = false }
+        }
     }
 }
 
@@ -146,9 +155,9 @@ fun AboutDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("FrameGuide v${BuildConfig.VERSION_NAME}") },
+        title = { Text("照着拍 v${BuildConfig.VERSION_NAME}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "参考照片、骨架模板与推理都在本机完成，不上传。只有点「检查更新」时才会访问 GitHub Releases 读取新版本并下载安装包。",
                     style = MaterialTheme.typography.bodySmall,

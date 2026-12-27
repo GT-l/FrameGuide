@@ -1,6 +1,6 @@
-FrameGuide 0.3.0 — third-party components
+FrameGuide 0.3.1 — third-party components
 
-AndroidX (CameraX, Compose, Room, Activity, Core)
+AndroidX (CameraX, Compose, Room, Activity, Core, ExifInterface)
 https://developer.android.com/jetpack/androidx
 Kotlin, kotlinx.coroutines and kotlinx.serialization
 https://github.com/Kotlin

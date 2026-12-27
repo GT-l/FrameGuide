@@ -127,7 +127,10 @@ internal fun Modifier.editGesture(s: Studio): Modifier = pointerInput(s.mode, s.
             Text("${s.tip.score} 分 · ${s.tip.details}", badge, color = lime, style = MaterialTheme.typography.labelMedium)
         }
     }
-    s.countdown?.let { Text("$it", Modifier.align(Alignment.Center).then(badge), color = lime,
+    s.countdown?.let { Text("$it", Modifier.align(Alignment.Center).then(badge).semantics {
+        liveRegion = LiveRegionMode.Assertive
+        contentDescription = "倒计时 $it 秒"
+    }, color = lime,
         style = MaterialTheme.typography.displayLarge) }
 }
 

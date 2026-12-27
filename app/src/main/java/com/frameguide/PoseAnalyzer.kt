@@ -11,7 +11,8 @@ internal class PoseAnalyzer(
     private val detect: (ImageProxy) -> List<Joint>,
     private val onFrame: (FrameResult) -> Unit,
     private val onFailure: () -> Unit,
-    private val nowMs: () -> Long = SystemClock::elapsedRealtime
+    private val nowMs: () -> Long = SystemClock::elapsedRealtime,
+    private val accept: (Long) -> Boolean = { true }
 ) : ImageAnalysis.Analyzer {
     private var failed = false
 
@@ -19,6 +20,7 @@ internal class PoseAnalyzer(
         try {
             if (failed) return
             val started = nowMs()
+            if (!accept(started)) return
             val timestamp = image.imageInfo.timestamp
             val joints = detect(image)
             onFrame(FrameResult(timestamp, started, joints))
@@ -33,15 +35,17 @@ internal class PoseAnalyzer(
 }
 
 internal fun PoseReader.detectFrame(image: ImageProxy, viewWidth: Int, viewHeight: Int,
-    front: Boolean, onImage: (Bitmap, List<Joint>) -> Unit
+    front: Boolean, longEdge: Int, onImage: (Bitmap, List<Joint>) -> Unit
 ): List<Joint> {
     // toBitmap() 返回完整缓冲区，不包含 cropRect 和 rotationDegrees 的变换。
     val crop = image.cropRect
     val rotation = Matrix().apply { setRotate(image.imageInfo.rotationDegrees.toFloat()) }
+    val scale = minOf(1f, longEdge.toFloat()/maxOf(crop.width(),crop.height()))
+    rotation.postScale(scale, scale)
     val raw = image.toBitmap()
     try {
         val upright = Bitmap.createBitmap(
-            raw, crop.left, crop.top, crop.width(), crop.height(), rotation, false
+            raw, crop.left, crop.top, crop.width(), crop.height(), rotation, scale < 1f
         )
         try {
             val transform = PreviewTransform(upright.width, upright.height, viewWidth, viewHeight, mirror = front)

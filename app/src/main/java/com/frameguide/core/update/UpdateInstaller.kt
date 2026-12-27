@@ -18,6 +18,8 @@ import java.io.FileOutputStream
 object UpdateInstaller {
 
     fun install(context: Context, apk: File): Boolean = runCatching {
+        val archive = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+        if (archive?.packageName != context.packageName) return@runCatching false
         val uri: Uri = FileProvider.getUriForFile(
             context, "${context.packageName}.fileprovider", apk
         )
@@ -86,6 +88,6 @@ object UpdateInstaller {
             target.delete()
             return@runCatching false
         }
-        install(context, target)
+        install(context, target).also { if (!it) target.delete() }
     }.getOrDefault(false)
 }

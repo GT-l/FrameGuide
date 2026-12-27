@@ -55,4 +55,46 @@ class FinderUiTest {
         button("关闭").assertIsDisplayed().performClick()
         button("拍照").assertIsDisplayed().assertIsNotEnabled()
     }
+
+    @Test @Config(qualifiers = "w320dp-h568dp")
+    fun largeTextStillAllowsShutterAndRatioSelection() {
+        RuntimeEnvironment.setFontScale(1.6f)
+        try {
+            launch {
+                button("拍照").assertIsDisplayed()
+                button("更多").performClick()
+                button("16:9").performScrollTo().performClick().assertIsSelected()
+                button("关闭").assertIsDisplayed().performClick()
+            }
+        } finally { RuntimeEnvironment.setFontScale(1f) }
+    }
+
+    @Test fun localizedLabelAndAdaptiveIcon() {
+        val app = RuntimeEnvironment.getApplication()
+        org.junit.Assert.assertEquals("照着拍", app.applicationInfo.loadLabel(app.packageManager).toString())
+        val icon = app.applicationInfo.loadIcon(app.packageManager)
+        org.junit.Assert.assertTrue(icon is android.graphics.drawable.AdaptiveIconDrawable)
+        org.junit.Assert.assertNotNull((icon as android.graphics.drawable.AdaptiveIconDrawable).monochrome)
+    }
+
+    @Test fun exifRepairsUnknownButPreservesMirrorAndRotation() {
+        val file = java.io.File.createTempFile("exif-test", ".jpg", RuntimeEnvironment.getApplication().cacheDir)
+        val image = android.graphics.Bitmap.createBitmap(32,24,android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            file.outputStream().use { image.compress(android.graphics.Bitmap.CompressFormat.JPEG,90,it) }
+            val tag = androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION
+            for (orientation in listOf(0,2,6,8)) {
+                androidx.exifinterface.media.ExifInterface(file).apply {
+                    setAttribute(tag,orientation.toString())
+                    saveAttributes()
+                }
+                normalizeExif(file)
+                org.junit.Assert.assertEquals(maxOf(1,orientation),
+                    androidx.exifinterface.media.ExifInterface(file).getAttributeInt(tag,0))
+            }
+        } finally {
+            image.recycle()
+            file.delete()
+        }
+    }
 }
