@@ -1,5 +1,12 @@
 # 当前执行进度
 
+## 续接入口 · 画幅开发
+
+- 先读本节，再查看 [技术方案](FRAMING_AND_COLOR.md) 和 [开发顺序](DEVELOPMENT_PLAN.md)。执行 `git status -sb`、`git log -3 --oneline`，保留工作区中未提交的改动。
+- 基线为 main 的 35f42f0，已发布 [v0.3.1](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.1)。开发阶段不改发版标签。2026-12-27 在云工作区执行下方 v0.3.1 构建命令（去掉 clean），增量验证通过，复用了测试缓存。模型、签名、对齐、压缩及权限检查通过。
+- 当前完成方案与计划。下一步 A1，从 Photos.kt 的 PhotoRatio 和 MainActivity.kt 的 ratio 偏好开始，先验证旧值迁移和方向，再接取景、拍摄与验收。B、C 尚未开始。
+- 每次中断前只更新本节，写清任务号、改动文件、构建命令和结果、未测项以及下一步。下方保留各版历史。
+
 ## 2026-12-27 · 照着拍 v0.3.1
 
 Android 10+，包名 `com.frameguide`，versionCode 4。[下载与校验文件](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.1) · [本次变更](releases/v0.3.1.md) · [工作流记录](https://github.com/GT-l/FrameGuide/actions/workflows/android.yml)

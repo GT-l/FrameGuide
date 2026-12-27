@@ -2,7 +2,7 @@
 
 <img src="docs/brand/icon.png" width="112" alt="照着拍图标">
 
-[当前进度](docs/STATUS.md) · [使用与验证](docs/TEST_MATRIX.md) · [开发计划](docs/DEVELOPMENT_PLAN.md) · [构建](docs/CLOUD.md) · [版本说明](docs/RELEASE_NOTES.md)
+[进度与续接](docs/STATUS.md) · [画幅和 LUT 方案](docs/FRAMING_AND_COLOR.md) · [使用与验证](docs/TEST_MATRIX.md) · [开发计划](docs/DEVELOPMENT_PLAN.md) · [构建](docs/CLOUD.md) · [版本说明](docs/RELEASE_NOTES.md)
 
 照着拍用本机相机和单人参考照辅助拍摄。参考人物的骨架或轮廓显示在取景画面里。照片保存至相册 `Pictures/FrameGuide`，辅助线不写入照片。
 
