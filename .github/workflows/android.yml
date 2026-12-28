@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: v0.3.1
+  RELEASE_TAG: v0.3.2
 
 jobs:
   build:

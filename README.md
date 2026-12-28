@@ -6,9 +6,9 @@
 
 照着拍用本机相机和单人参考照辅助拍摄。参考人物的骨架或轮廓显示在取景画面里。照片保存至相册 `Pictures/FrameGuide`，辅助线不写入照片。
 
-**[下载 v0.3.1 测试版 APK](https://github.com/GT-l/FrameGuide/releases/download/v0.3.1/frameguide-release.apk)** · [版本说明、图标与 SHA256SUMS](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.1)
+**[下载 v0.3.2 测试版 APK](https://github.com/GT-l/FrameGuide/releases/download/v0.3.2/frameguide-release.apk)** · [版本说明、图标与 SHA256SUMS](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.2)
 
-支持 Android 10 及以上，版本代码 4。仅供自测，使用公开签名。真机验收进度见 [STATUS.md](docs/STATUS.md)。
+支持 Android 10 及以上，版本代码 5。仅供自测，使用公开签名。真机验收进度见 [STATUS.md](docs/STATUS.md)。
 
 ## 开发版新功能
 
@@ -16,7 +16,7 @@
 
 竖屏时，顶部从左到右是自拍、画幅、色彩、摄影配方和更多设置。快门上方切换复刻、跟拍、构图、镜头和视频。横屏时工具在左，模式与快门在右。
 
-以下相机变焦、参考配色、静音录像、摄影配方、器材预设、LUT 调色、画幅和拍摄时机功能在 main 的开发构建中提供。上方 v0.3.1 下载链接仍指向原发布包。
+相机变焦、参考配色、静音录像、摄影配方、器材预设、LUT 调色、画幅和新版取景界面已随 v0.3.2 提供；main 后续提交可能包含尚未发版的改动。
 
 - **左下角图片按钮做什么？** 从系统照片选择器选一张参考照并导入跟拍。参考配色使用同一选图方式。系统不提供照片选择器时优先使用图库，均不可用时才回退到系统文件选择器。取消不改变当前参考照。
 - **怎么拉近或拉远？** 点击取景器下方的倍率，或在画面内双指缩放。长按倍率或点右侧读数打开拨盘，左右拖动精调。拍照和录像都可用，录制中也能调。变焦后需重新锁定背景或开启自拍。

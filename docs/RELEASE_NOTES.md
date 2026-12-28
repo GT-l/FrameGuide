@@ -1,5 +1,11 @@
 # FrameGuide 发布说明
 
+## v0.3.2 · 相机变焦、参考配色与静音录像
+
+[下载与变更](releases/v0.3.2.md) · [GitHub Release](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.2)
+
+新增 CameraX 变焦（快捷档、拨盘、双指与配方记忆）、本地参考配色与离线 3D LUT 库、实时调色静音录像、更多画幅与全分辨率裁切、一键摄影配方和新版取景界面。修复 T51 手机标定随画幅丢失、变焦取景抖动和锁背景暂停分析。版本代码由 4 增至 5，沿用固定自用签名与三项系统权限。
+
 ## v0.3.1 · 照着拍
 
 [下载与变更](releases/v0.3.1.md) · [GitHub Release](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.1)
