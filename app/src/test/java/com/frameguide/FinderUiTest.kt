@@ -1,6 +1,7 @@
 package com.frameguide
 
 import android.Manifest
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
@@ -18,6 +19,7 @@ import androidx.test.core.app.ActivityScenario
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -38,6 +40,14 @@ class FinderUiTest {
             ui.waitForIdle()
         }
     }
+    // 单独测试控件时只创建一个组合，避免先启动相机页再替换它的内容。
+    private fun isolated(block: (ComponentActivity) -> Unit) {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            block(controller.get())
+            ui.waitForIdle()
+        }
+    }
+
     private fun label(text: String) = hasText(text) or hasContentDescription(text)
     private fun button(text: String) = ui.onNode(label(text))
     @Test fun noPermissionStillAllowsTemplates() = launch {
@@ -117,9 +127,8 @@ class FinderUiTest {
     @Test fun visibleReadyCueRetractsOnLoss() {
         val s = Studio().apply { ready = true; framing = Framing.CENTER }
         val pose = preset(false).joints
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            ui.waitForIdle()
-            scenario.onActivity { activity ->
+        isolated { activity ->
+            ui.runOnUiThread {
                 activity.setContent { Box { Guidance(s, "调整位置") } }
             }
             ui.runOnIdle { s.updateAt(pose,0) }
@@ -154,9 +163,8 @@ class FinderUiTest {
     @Test fun intermediateZoomDoesNotResizePreviewOrMoveButtons() {
         val zoom = CameraZoom()
         zoom.attach(ZoomRange(.6f,8f),1f,24f) { _,done -> done(true) }
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            ui.waitForIdle()
-            scenario.onActivity { activity ->
+        isolated { activity ->
+            ui.runOnUiThread {
                 activity.setContent {
                     val density = Density(LocalDensity.current.density,1.25f)
                     CompositionLocalProvider(LocalDensity provides density) {
@@ -186,9 +194,8 @@ class FinderUiTest {
             ready = true
             zoom.attach(ZoomRange(.6f,8f),1f,24f) { _,done -> done(true) }
         }
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            ui.waitForIdle()
-            scenario.onActivity { activity ->
+        isolated { activity ->
+            ui.runOnUiThread {
                 activity.setContent {
                     Column {
                         Box(Modifier.size(300.dp).testTag("finder").finderGesture(studio.zoom,studio))
@@ -225,9 +232,8 @@ class FinderUiTest {
     @Test fun offlineVideoScreenLetsUserCompareAndExitButNeverStarts() {
         val grade = Grade(CubeLut.preset("film"),.75f)
         var exited = false
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            ui.waitForIdle()
-            scenario.onActivity { activity ->
+        isolated { activity ->
+            ui.runOnUiThread {
                 val view = androidx.camera.view.PreviewView(activity)
                 activity.setContent {
                     VideoFinder(activity,view,null,0,false,grade,"胶片",CameraZoom()) { exited = true }
@@ -279,11 +285,11 @@ class FinderUiTest {
     }
 
     @Test fun strengthAndCompareDrivePreviewWithoutCameraFrames() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        isolated { activity ->
             lateinit var state: ColorState
             var photo: Grade? = null
             var preview: Grade? = null
-            scenario.onActivity { activity ->
+            ui.runOnUiThread {
                 activity.setContent {
                     val scope = androidx.compose.runtime.rememberCoroutineScope()
                     state = androidx.compose.runtime.remember { ColorState(activity,scope) {} }
@@ -475,9 +481,8 @@ class FinderUiTest {
     @Test fun toolsKeepCameraSizeAndLeaveTheWholeFrameVisible() {
         val measurements = mutableListOf<androidx.compose.ui.unit.IntSize>()
         val height = androidx.compose.runtime.mutableStateOf(54.dp)
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            ui.waitForIdle()
-            scenario.onActivity { activity ->
+        isolated { activity ->
+            ui.runOnUiThread {
                 activity.setContent {
                     FinderArea(Modifier.size(300.dp,320.dp),54.dp,{
                         Box(Modifier.fillMaxSize().testTag("view").onSizeChanged { measurements.add(it) })
