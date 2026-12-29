@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Debug
+import android.os.SystemClock
 import android.provider.MediaStore.Images.Media
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
@@ -107,7 +109,13 @@ internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, li
  */
 internal fun applyGrade(image: Bitmap, grade: Grade): Bitmap {
     if (grade.strength == 0f) return image
-    PhotoGrade.render(image, grade)?.let { return it }
+    val start = SystemClock.elapsedRealtime()
+    val before = (Debug.getPss() / 1024).toInt()
+    val gpu = PhotoGrade.render(image, grade)
+    if (gpu != null) {
+        GradeProbe.record(image.width, image.height, true, SystemClock.elapsedRealtime() - start, before)
+        return gpu
+    }
     val target = if (image.isMutable && image.config == Bitmap.Config.ARGB_8888) image
         else image.copy(Bitmap.Config.ARGB_8888, true)
     val w = target.width
@@ -119,5 +127,31 @@ internal fun applyGrade(image: Bitmap, grade: Grade): Bitmap {
         for (i in 0 until w*h) pixels[i] = grade.lut.color(pixels[i], grade.strength)
         target.setPixels(pixels, 0, w, 0, y, w, h)
     }
+    GradeProbe.record(target.width, target.height, false, SystemClock.elapsedRealtime() - start, before)
     return target
+}
+
+/**
+ * 调色耗时与内存探针：只保留数值，用于诊断显示与排查高分辨率调色的占用。
+ * 内存取进程 PSS，调色前后的差值反映这一次的额外占用（近似峰值，不是逐帧采样）。
+ */
+internal object GradeProbe {
+    private val rows = ArrayDeque<String>()
+    @Volatile var latest: String = ""
+        private set
+    @Volatile var count: Int = 0
+        private set
+
+    @Synchronized fun record(width: Int, height: Int, gpu: Boolean, millis: Long, pssBeforeMb: Int) {
+        val after = (Debug.getPss() / 1024).toInt()
+        if (rows.size == 50) rows.removeFirst()
+        rows.addLast("$width,$height,${if (gpu) "gpu" else "cpu"},$millis,$pssBeforeMb,$after")
+        count = rows.size
+        latest = "${if (gpu) "GPU" else "CPU"} ${millis}ms · 内存 $pssBeforeMb→$after MB"
+    }
+
+    @Synchronized fun csv() = "width,height,delegate,millis,pss_before_mb,pss_after_mb\n" +
+        rows.joinToString("\n", postfix = "\n")
+
+    @Synchronized fun clear() { rows.clear(); count = 0; latest = "" }
 }

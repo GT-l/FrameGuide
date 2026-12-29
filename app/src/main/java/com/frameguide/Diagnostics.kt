@@ -69,7 +69,9 @@ internal class FrameStats {
             val now = SystemClock.elapsedRealtime()
             studio.samples.record(studio.mode, studio.front, studio.box.width, studio.box.height,
                 now-then, stats.rates(now-then), stats.percentile(), pss.toInt(), power.currentThermalStatus,stats.totals)
-            report = stats.report(now-then) + " · $pss MB · 热状态 ${power.currentThermalStatus}"
+            val grade = GradeProbe.latest
+            report = stats.report(now-then) + " · $pss MB · 热状态 ${power.currentThermalStatus}" +
+                (if (grade.isEmpty()) "" else " · 调色 $grade")
             then = now
         }
     }

@@ -43,6 +43,7 @@ class MotionPhotoTest {
             assertTrue(text.contains("GCamera:MotionPhoto=\"1\""))
             assertTrue(text.contains("GCamera:MotionPhotoVersion=\"1\""))
             assertTrue(text.contains("GCamera:MicroVideo=\"1\""))
+            assertTrue(text.contains("GCamera:MotionPhotoPresentationTimestampUs=\"0\""))
             assertTrue(text.contains("xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\""))
             assertTrue(text.contains("Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\" Item:Length=\"0\""))
             assertTrue(text.contains("Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"${clip.size}\""))
@@ -65,6 +66,17 @@ class MotionPhotoTest {
             video.writeBytes(ByteArray(2))
             assertFalse(MotionPhoto.build(still, video, dest))
             assertEquals(0L, dest.length())
+        } finally { still.delete(); video.delete(); dest.delete() }
+    }
+
+    @Test fun writesPresentationTimestampOfStillFrame() {
+        val (still, video, dest) = files()
+        try {
+            assertTrue(MotionPhoto.build(still, video, dest, 1_666_350L))
+            val text = String(dest.readBytes(), Charsets.ISO_8859_1)
+            assertTrue(text.contains("GCamera:MotionPhotoPresentationTimestampUs=\"1666350\""))
+            assertTrue(text.contains("GCamera:MicroVideoPresentationTimestampUs=\"1666350\""))
+            assertTrue(text.contains("Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\""))
         } finally { still.delete(); video.delete(); dest.delete() }
     }
 

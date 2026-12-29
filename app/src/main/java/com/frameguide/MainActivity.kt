@@ -86,7 +86,12 @@ class MainActivity : ComponentActivity() {
         var video by remember { mutableStateOf(false) }
         var clipSpec by remember { mutableStateOf(ClipSpec()) }
         var audioGranted by remember { mutableStateOf(permitted(RECORD_AUDIO)) }
-        val askAudio = rememberLauncherForActivityResult(RequestPermission()) { audioGranted = it }
+        val askAudio = rememberLauncherForActivityResult(RequestPermission()) { granted ->
+            audioGranted = granted
+            // 授权后直接打开声音，省掉再点一次；拒绝时保持静音并说明原因。
+            if (granted) clipSpec = clipSpec.copy(audio = true)
+            else message("未授予麦克风权限，录像保持静音")
+        }
         val rig = remember { CameraRig(message = ::message) }
         var livePhoto by remember { mutableStateOf(false) }
         val rotation = observeRotation(photoView, binding != null, s)

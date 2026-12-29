@@ -3,6 +3,7 @@ package com.frameguide
 import android.app.KeyguardManager
 import android.content.Context
 import java.io.File
+import android.media.MediaMetadataRetriever
 import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
@@ -38,8 +39,16 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import java.util.concurrent.Executor
 
-private const val LIVE_LEAD_MS = 220L
+/** 编码器迟迟不启动时不再等，直接拍照：这一张退化成普通照片。 */
+private const val LIVE_START_TIMEOUT_MS = 1500L
+/** 编码器启动后到按下快门的间隔，保证视频里有快门之前的画面。 */
+private const val LIVE_LEAD_MS = 250L
+/** 照片落盘后继续录制的时长。 */
 private const val LIVE_TAIL_MS = 1100L
+/** 停止录制后 Finalize 迟迟不到：按录制失败处理，但仍然保存照片。 */
+private const val LIVE_FINALIZE_TIMEOUT_MS = 5000L
+/** 主图时间戳不贴到片尾，留出一帧余量，避免读取方定位到视频之外。 */
+private const val LIVE_PTS_MARGIN_US = 100_000L
 
 /** 一次前台绑定对应一个实例。销毁后，异步到达的绑定、识别和拍照回调全部失效。 */
 internal class CameraSession(
@@ -98,6 +107,8 @@ internal class CameraSession(
     private var ready = false
     private var saving = false
     @Volatile private var tracker: SceneTracker? = null
+    /** 正在进行的实况拍摄。会话关闭时用它收尾，保证照片不会因为录像中断而丢失。 */
+    @Volatile private var activeLive: LiveShot? = null
 
     fun lockBackground(lock: Boolean, geometry: FrameGeometry) {
         val old = tracker
@@ -156,7 +167,10 @@ internal class CameraSession(
         var modelMs = 0L
         val infer: (android.graphics.Bitmap) -> List<Joint> = { image ->
             val start = SystemClock.elapsedRealtime()
-            reader.readFrame(image, start).also { modelMs = SystemClock.elapsedRealtime() - start }
+            reader.readFrame(image, start).also {
+                modelMs = SystemClock.elapsedRealtime() - start
+                if (reader.consumeGpuFallback()) main.execute { if (!closed) message("GPU 推理不可用，已改用 CPU") }
+            }
         }
         val power = view.context.getSystemService(PowerManager::class.java)
         var thermal = power.currentThermalStatus
@@ -283,78 +297,218 @@ internal class CameraSession(
                     else "保存失败，请检查存储空间")
             } finally { motion?.delete() }
         }
-        val liveShot = if (live) startLive(context, file, ::publish) else null
-        val shoot = Runnable {
-            if (closed) {
-                liveShot?.abort()
-                finish("拍摄失败，请重试")
-                return@Runnable
-            }
-            try {
+        // 照片回调在 IO 线程，统一回到主线程再推进状态机。
+        val shoot: ((() -> Unit), (() -> Unit)) -> Unit = { onSaved, onError ->
+            if (closed) onError()
+            else try {
                 capture.takePicture(out, Dispatchers.IO.asExecutor(), object : ImageCapture.OnImageSavedCallback {
-                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                        if (liveShot == null) publish(null) else liveShot.photoSaved()
-                    }
-                    override fun onError(exception: ImageCaptureException) {
-                        liveShot?.abort()
-                        finish("拍摄失败，请重试")
-                    }
+                    override fun onImageSaved(result: ImageCapture.OutputFileResults) { main.execute(onSaved) }
+                    override fun onError(exception: ImageCaptureException) { main.execute(onError) }
                 })
-            } catch (_: Exception) {
-                liveShot?.abort()
-                finish("相机尚未就绪")
-            }
+            } catch (_: Exception) { onError() }
         }
-        // 实况照片先让录像出几帧再按快门，视频里才有快门之前的一小段。
-        if (liveShot == null) shoot.run() else handler.postDelayed(shoot, LIVE_LEAD_MS)
+        val liveShot = if (live) startLive(
+            context, file, shoot,
+            publish = { motion -> activeLive = null; publish(motion) },
+            fail = { activeLive = null; finish("拍摄失败，请重试") }
+        ) else null
+        // 拿不到录像器或启动失败时退回普通照片，不因为实况不可用而丢这一张。
+        if (liveShot == null) shoot({ publish(null) }, { finish("拍摄失败，请重试") })
     }
 
-    /** 实况照片：快门前开始录像，照片落盘后继续录一小段，再与原图合成。 */
-    private fun startLive(context: Context, still: File, publish: (File?) -> Unit): LiveShot? {
+    /**
+     * 实况照片：先开始录像，等编码器真正出帧后按下快门，照片落盘后继续录一小段，再与原图合成。
+     * 录像结束、照片回调两条线互相独立，任何一条先到都不会让照片丢失。
+     */
+    private fun startLive(
+        context: Context, still: File, shoot: ((() -> Unit), (() -> Unit)) -> Unit,
+        publish: (File?) -> Unit, fail: () -> Unit
+    ): LiveShot? {
         val rec = recorder ?: return null
         val clip = try { File.createTempFile("live-", ".mp4", context.cacheDir) }
         catch (_: Exception) { return null }
-        var shot: LiveShot? = null
+        val shot = LiveShot(still, clip, shoot, publish, fail)
         return try {
             val recording = rec.prepareRecording(context, FileOutputOptions.Builder(clip).build())
-                .start(main) { event -> if (event is VideoRecordEvent.Finalize) shot?.finalize(event.error) }
-            shot = LiveShot(still, clip, recording, publish)
+                .start(main) { event ->
+                    when (event) {
+                        is VideoRecordEvent.Start -> shot.onStart()
+                        is VideoRecordEvent.Finalize -> shot.onFinalize(event.error)
+                        else -> Unit
+                    }
+                }
+            shot.attach(recording)
+            shot.begin()
+            activeLive = shot
             shot
         } catch (_: Exception) {
-            clip.delete()
+            shot.discard()
             null
         }
     }
 
+    /**
+     * 实况拍摄状态机。所有入口都在主线程（录像事件用主线程执行器，照片回调先切回主线程）。
+     * 只有「照片结果已知」且「录像已结束」才收尾，照片因此不会因为录像提前结束而丢失。
+     */
     private inner class LiveShot(
-        private val still: File, private val clip: File, private val recording: Recording,
-        private val onDone: (File?) -> Unit
+        private val still: File,
+        private val clip: File,
+        private val shoot: ((() -> Unit), (() -> Unit)) -> Unit,
+        private val onDone: (File?) -> Unit,
+        private val onFail: () -> Unit
     ) {
-        private val done = AtomicBoolean(false)
-        fun photoSaved() {
-            handler.postDelayed({ runCatching { recording.stop() } }, LIVE_TAIL_MS)
+        private var recording: Recording? = null
+        private var started = false
+        private var shotFired = false
+        /** 0 未完成，1 已保存，2 失败。 */
+        private var photo = 0
+        /** 录像结束的错误码，null 表示还没结束。 */
+        private var finalError: Int? = null
+        private var stopRequested = false
+        private var finished = false
+        private var clipGone = false
+        private var startedAtMs = 0L
+        private var shutterAtMs = 0L
+
+        private val startTimeout = Runnable { fire() }
+        private val lead = Runnable { fire() }
+        private val tail = Runnable { requestStop() }
+        private val finalizeTimeout = Runnable { onFinalize(VideoRecordEvent.Finalize.ERROR_UNKNOWN) }
+
+        fun attach(recording: Recording) { this.recording = recording }
+
+        fun begin() { handler.postDelayed(startTimeout, LIVE_START_TIMEOUT_MS) }
+
+        /** 编码器真正开始出帧：记下起点，再留一小段快门前的画面。 */
+        fun onStart() {
+            if (finished || started) return
+            started = true
+            startedAtMs = SystemClock.elapsedRealtime()
+            handler.removeCallbacks(startTimeout)
+            handler.postDelayed(lead, LIVE_LEAD_MS)
         }
-        fun finalize(error: Int) {
-            if (!done.compareAndSet(false, true)) return
+
+        private fun fire() {
+            if (finished || shotFired) return
+            shotFired = true
+            handler.removeCallbacks(startTimeout)
+            handler.removeCallbacks(lead)
+            shutterAtMs = SystemClock.elapsedRealtime()
+            shoot({ onPhotoSaved() }, { onPhotoError() })
+        }
+
+        private fun onPhotoSaved() {
+            if (finished) return
+            photo = 1
+            handler.postDelayed(tail, LIVE_TAIL_MS)
+            settle()
+        }
+
+        private fun onPhotoError() {
+            if (finished) return
+            photo = 2
+            finishAll()
+            runCatching { recording?.stop() }
+            discardClip()
+            onFail()
+        }
+
+        private fun requestStop() {
+            if (finished) return
+            handler.removeCallbacks(tail)
+            if (finalError != null) { settle(); return }
+            if (stopRequested) return
+            stopRequested = true
+            // Finalize 迟迟不到也按结束处理：宁可只保存照片，也不能把这一张丢掉。
+            handler.postDelayed(finalizeTimeout, LIVE_FINALIZE_TIMEOUT_MS)
+            runCatching { recording?.stop() }
+        }
+
+        fun onFinalize(error: Int) {
+            if (finished) return
+            finalError = error
+            handler.removeCallbacks(finalizeTimeout)
+            // 录像在按下快门之前就结束（启动失败或被系统打断）：立刻拍照，退化为普通照片。
+            if (!shotFired) fire() else settle()
+        }
+
+        /** 会话关闭：还没按快门就作废；已经拍过就尽快停录并等收尾。 */
+        fun onSessionClosed() {
+            if (finished) return
+            if (!shotFired) {
+                finishAll()
+                runCatching { recording?.stop() }
+                discardClip()
+                onFail()
+            } else {
+                handler.removeCallbacks(tail)
+                requestStop()
+            }
+        }
+
+        fun discard() {
+            finishAll()
+            runCatching { recording?.stop() }
+            discardClip()
+        }
+
+        private fun settle() {
+            if (finished) return
+            val error = finalError ?: return
+            if (photo == 0) return
+            finishAll()
+            if (photo == 2) {
+                discardClip()
+                onFail()
+                return
+            }
             worker.execute {
                 val motion = if (error == VideoRecordEvent.Finalize.ERROR_NONE && clip.length() > 0) {
                     val dest = runCatching { File.createTempFile("motion-", ".jpg", still.parentFile) }.getOrNull()
-                    if (dest != null && MotionPhoto.build(still, clip, dest)) dest else { dest?.delete(); null }
+                    if (dest != null && MotionPhoto.build(still, clip, dest, presentationUs())) dest
+                    else { dest?.delete(); null }
                 } else null
-                clip.delete()
+                discardClip()
                 onDone(motion)
             }
         }
-        fun abort() {
-            if (!done.compareAndSet(false, true)) return
-            runCatching { recording.stop() }
-            clip.delete()
+
+        private fun finishAll() {
+            finished = true
+            handler.removeCallbacks(startTimeout)
+            handler.removeCallbacks(lead)
+            handler.removeCallbacks(tail)
+            handler.removeCallbacks(finalizeTimeout)
+        }
+
+        private fun discardClip() {
+            if (clipGone) return
+            clipGone = true
+            runCatching { clip.delete() }
+        }
+
+        /** 主图在视频里的时间位置：快门时刻减去编码器起点，钳在片长内。 */
+        private fun presentationUs(): Long {
+            if (!started || shutterAtMs < startedAtMs) return 0L
+            val raw = (shutterAtMs - startedAtMs) * 1000L
+            val durationUs = runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(clip.absolutePath)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.times(1000L)
+                } finally { retriever.release() }
+            }.getOrNull() ?: 0L
+            if (durationUs <= 0L) return raw
+            return raw.coerceIn(0L, (durationUs - LIVE_PTS_MARGIN_US).coerceAtLeast(0L))
         }
     }
 
     fun close() {
         if (closed) return
         closed = true
+        activeLive?.onSessionClosed()
+        activeLive = null
         pending.getAndSet(null)?.result?.completeExceptionally(IllegalStateException("取景已中断"))
         val old = tracker
         tracker = null

@@ -2,6 +2,7 @@ package com.frameguide
 
 import android.app.KeyguardManager
 import android.content.ContentValues
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +22,7 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlin.math.roundToInt
 
 internal enum class ClipPhase { IDLE, STARTING, RECORDING, FINISHING }
 
@@ -160,18 +162,22 @@ internal class VideoSession(
     }
 
     /**
-     * 编码器档位达不到请求帧率时按档位降帧率。4K 60fps 在多数设备上只能录出 4K 30fps，
-     * 不处理的话界面会一直显示一个录不出来的规格。
+     * 按镜头实际能力落规格：请求的画质不支持就退到下一档，档位达不到请求帧率就降帧率。
+     * 界面与录制都按返回的规格走，避免出现「显示 4K 60fps、实际录不出来」。
      */
     private fun supported(source: ProcessCameraProvider, selector: CameraSelector, s: ClipSpec): ClipSpec {
         val info = runCatching { source.getCameraInfo(selector) }.getOrNull() ?: return s
         val caps = runCatching { Recorder.getVideoCapabilities(info) }.getOrNull() ?: return s
-        if (!runCatching { caps.isQualitySupported(s.quality.quality, DynamicRange.SDR) }.getOrDefault(false)) return s
-        val rate = runCatching {
-            caps.getProfiles(s.quality.quality, DynamicRange.SDR)?.defaultVideoProfile?.frameRate
-        }.getOrNull() ?: return s
-        if (rate <= 0 || rate >= s.fps) return s
-        return s.copy(fps = if (rate >= 30) 30 else rate)
+        val order = listOf(ClipQuality.UHD, ClipQuality.FHD, ClipQuality.HD)
+        for (quality in order.drop(order.indexOf(s.quality).coerceAtLeast(0))) {
+            if (!runCatching { caps.isQualitySupported(quality.quality, DynamicRange.SDR) }.getOrDefault(false)) continue
+            val rate = runCatching {
+                caps.getProfiles(quality.quality, DynamicRange.SDR)?.defaultVideoProfile?.frameRate
+            }.getOrNull() ?: 0
+            val fps = if (rate in 1 until s.fps) (if (rate >= 30) 30 else rate) else s.fps
+            return s.copy(quality = quality, fps = fps)
+        }
+        return s
     }
 
     private fun attach(source: ProcessCameraProvider, s: ClipSpec) {
@@ -217,7 +223,7 @@ internal class VideoSession(
                 }
                 val fallback = ClipSpec()
                 if (spec != fallback && runCatching { attach(source,fallback) }.isSuccess) {
-                    message("当前镜头不支持该规格，已改用 1080p 30fps")
+                    message("当前镜头不支持该规格，已改用 1080p 30fps" + if (spec.audio) "，声音已关闭" else "")
                 } else {
                     fail(if (effect == null) "此镜头暂不支持录像，请换镜头重试"
                         else "此镜头无法绑定调色，请切换原色重试")
@@ -232,6 +238,38 @@ internal class VideoSession(
         capture?.targetRotation = rotation
     }
 
+    /** 录完回读实际输出：界面规格与文件不一致时纠正并提示。 */
+    private fun verify(uri: Uri) {
+        Dispatchers.IO.asExecutor().execute io@{
+            val actual = runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(app, uri)
+                    val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toDoubleOrNull()
+                    val audio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                    Triple(minOf(width, height), fps, audio == "yes")
+                } finally { retriever.release() }
+            }.getOrNull() ?: return@io
+            main.execute ui@{
+                if (closed) return@ui
+                val (short, fps, hasAudio) = actual
+                val quality = when {
+                    short >= 2000 -> ClipQuality.UHD
+                    short >= 1000 -> ClipQuality.FHD
+                    else -> ClipQuality.HD
+                }
+                val rate = fps?.roundToInt()?.takeIf { it > 0 } ?: effective.fps
+                val silent = effective.audio && audioGranted && !hasAudio
+                if (quality == effective.quality && rate == effective.fps && !silent) return@ui
+                effective = effective.copy(quality = quality, fps = rate,
+                    audio = if (silent) false else effective.audio)
+                message("实际输出为 ${quality.label} ${rate}fps" + if (silent) "，未录到声音" else "")
+            }
+        }
+    }
+
     fun start() {
         val rec = recorder
         if (!ready || rec == null || !app.getSystemService(PowerManager::class.java).isInteractive ||
@@ -241,7 +279,8 @@ internal class VideoSession(
                 .setContentValues(videoValues(System.currentTimeMillis())).build()
             handler.postDelayed(startTimeout,10_000)
             val pending = rec.prepareRecording(app,output)
-            if (spec.audio && audioGranted) pending.withAudioEnabled()
+            // 按实际生效的规格录音，回退后声音状态与录制保持一致。
+            if (effective.audio && audioGranted) pending.withAudioEnabled()
             active = pending.start(main) { event ->
                 when (event) {
                     is VideoRecordEvent.Start -> {
@@ -258,6 +297,7 @@ internal class VideoSession(
                         if (uri != Uri.EMPTY && event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) {
                             Dispatchers.IO.asExecutor().execute { runCatching { app.contentResolver.delete(uri,null,null) } }
                         }
+                        if (uri != Uri.EMPTY && event.error == VideoRecordEvent.Finalize.ERROR_NONE) verify(uri)
                         Toast.makeText(app,videoResult(event.error,uri != Uri.EMPTY),Toast.LENGTH_SHORT).show()
                     }
                 }

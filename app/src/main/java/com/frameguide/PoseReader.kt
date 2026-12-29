@@ -45,11 +45,21 @@ class PoseReader(private val context: Context) {
 
     private val model = lazy { create(false) }
 
-    /** 相机帧专用：VIDEO 模式配合 GPU 委托，GPU 不可用时回退到 CPU。 */
-    private val stream = lazy {
-        runCatching { create(false, video = true, gpu = true) }.getOrElse { create(false, video = true) }
-    }
+    /** 相机帧专用：VIDEO 模式配合 GPU 委托；初始化失败或运行中异常都回退到 CPU。 */
+    private var stream: PoseLandmarker? = null
+    private var streamGpu = false
+    @Volatile private var gpuFallback = false
     private var lastStamp = 0L
+
+    /** GPU 运行中失败并已回退到 CPU 时置位；调用方读一次后清除，用于提示用户。 */
+    fun consumeGpuFallback(): Boolean = gpuFallback.also { gpuFallback = false }
+
+    private fun ensureStream(): PoseLandmarker {
+        stream?.let { return it }
+        val gpu = runCatching { create(false, video = true, gpu = true) }.getOrNull()
+        streamGpu = gpu != null
+        return (gpu ?: create(false, video = true)).also { stream = it }
+    }
 
     private fun PoseLandmarkerResult.poses() = landmarks().map { person ->
         person.map { Joint(it.x(), it.y(), it.visibility().orElse(0f)) }
@@ -62,8 +72,20 @@ class PoseReader(private val context: Context) {
     @Synchronized fun readFrame(bitmap: Bitmap, timestampMs: Long): List<Joint> {
         val stamp = maxOf(timestampMs, lastStamp + 1)
         lastStamp = stamp
-        return BitmapImageBuilder(bitmap).build().use {
-            stream.value.detectForVideo(it, stamp).poses().firstOrNull().orEmpty()
+        fun detect(landmarker: PoseLandmarker) = BitmapImageBuilder(bitmap).build().use {
+            landmarker.detectForVideo(it, stamp).poses().firstOrNull().orEmpty()
+        }
+        return try {
+            detect(ensureStream())
+        } catch (e: Exception) {
+            // 运行中 GPU 异常：关掉当前实例，重建为 CPU 委托再试一次，避免姿势分析整体停摆。
+            if (!streamGpu) throw e
+            val failed = stream
+            stream = null
+            streamGpu = false
+            gpuFallback = true
+            runCatching { failed?.close() }
+            detect(create(false, video = true).also { stream = it })
         }
     }
 
@@ -110,6 +132,7 @@ class PoseReader(private val context: Context) {
 
     @Synchronized fun close() {
         if (model.isInitialized()) model.value.close()
-        if (stream.isInitialized()) stream.value.close()
+        runCatching { stream?.close() }
+        stream = null
     }
 }

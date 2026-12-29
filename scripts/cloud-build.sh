@@ -20,17 +20,19 @@ python3 scripts/check-apk.py "$apk" app/src/main/assets/pose.task
 unzip -tq "$apk"
 sha256sum "$apk"
 
-# 权限门禁：只允许三项——相机、检查更新联网、拉起系统安装器。
-# INTERNET 仅用于「关于 → 检查更新」访问 GitHub Releases，其余功能保持离线；不得引入其他权限。
+# 权限门禁：只允许四项——相机、麦克风、检查更新联网、拉起系统安装器。
+# INTERNET 仅用于「关于 → 检查更新」访问 GitHub Releases，其余功能保持离线；
+# RECORD_AUDIO 仅在视频页用户主动打开「声音」时申请，录音只在本地处理、不上传；
+# 不得引入其他权限（含依赖库带入的网络状态等）。
 perms=$("$bt/aapt" dump permissions "$apk")
 for need in android.permission.CAMERA android.permission.INTERNET android.permission.REQUEST_INSTALL_PACKAGES; do
     grep -q "name='$need'" <<<"$perms" || { echo "缺少预期权限 $need"; exit 1; }
 done
 extra=$(grep -oE "name='android\.permission\.[A-Z_]+'" <<<"$perms" \
     | sed -E "s/name='//; s/'//" \
-    | grep -vE '^android\.permission\.(CAMERA|INTERNET|REQUEST_INSTALL_PACKAGES)$' || true)
+    | grep -vE '^android\.permission\.(CAMERA|RECORD_AUDIO|INTERNET|REQUEST_INSTALL_PACKAGES)$' || true)
 if [[ -n "$extra" ]]; then
     echo "出现未预期权限：$extra" >&2
     exit 1
 fi
-echo "permissions OK: CAMERA, INTERNET, REQUEST_INSTALL_PACKAGES"
+echo "permissions OK: CAMERA, RECORD_AUDIO, INTERNET, REQUEST_INSTALL_PACKAGES"

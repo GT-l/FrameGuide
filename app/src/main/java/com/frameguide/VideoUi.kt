@@ -156,6 +156,6 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
                 if (audioGranted) onSpec(spec.copy(audio = !spec.audio)) else onAudio()
             }
         }
-        Note("画质、帧率或防抖不受支持时，自动改用 1080p 30fps。")
+        Note("画质或帧率不受支持时自动退到下一档；录完后按实际输出校正显示。")
     }
 }
