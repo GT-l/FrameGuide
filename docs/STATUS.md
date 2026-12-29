@@ -1,5 +1,11 @@
 # 当前执行进度
 
+## 发版记录 · v0.3.3（2026-12-29）
+
+- **版本与标签**：`versionName` 0.3.3、`versionCode` 6，标签 `v0.3.3`，工作流 `RELEASE_TAG` 与发布说明 `docs/releases/v0.3.3.md` 同步更新。基线为 `19cbfb11`（整合 `38020b8` 的拍照规格设置及实况预录、录像核验、实时滤镜小窗、黄金分割与动作模板库）。
+- **构建与发布**：由 GitHub Actions `android.yml` 在 `main` 上执行 `scripts/cloud-build.sh`，通过后自动创建 `v0.3.3` Release 并上传 `frameguide-release.apk`、`icon.png` 与 `SHA256SUMS`。权限白名单由三项扩为四项（新增 `RECORD_AUDIO`）。
+- **真机范围**：按 [T71–T77](TEST_MATRIX.md) 验收实况播放与抢拍、4K/60fps、20 分钟有声录像、各物理镜头与 RAW/HDR、大图调色内存、滤镜小窗与构图，并回归 T69–T70 变焦与相册；以实际包 SHA-256 与机型实测为准。
+
 ## 续接入口 · 2026-12-29 拍摄联调
 
 基于 `38020b8` 开发。最新代码与旧版 v0.3.2 发布附件有差异，版本代码仍为 5，未更新标签。操作、来源及文件检查见 [CAPTURE.md](CAPTURE.md)。
