@@ -53,9 +53,9 @@ internal fun cropPhoto(source: File, dest: File, geometry: FrameGeometry, orient
 }
 
 internal fun <T> withPhotos(photo: File, shot: Shot, use: (List<File>) -> T): T {
-    val orientation = normalizeExif(photo)
     val grade = shot.grade?.takeIf { it.strength > 0f }
     if (shot.output == PhotoOutput.ORIGINAL || (shot.geometry.aspect == null && grade == null)) return use(listOf(photo))
+    val orientation = normalizeExif(photo)
     val dest = File.createTempFile("crop-", ".jpg", photo.parentFile)
     try {
         val cropped = try {
@@ -72,7 +72,7 @@ internal fun <T> withPhotos(photo: File, shot: Shot, use: (List<File>) -> T): T 
 }
 
 internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, live: File? = null): Int =
-    withPhotos(photo, if (live != null) shot.copy(output = PhotoOutput.BOTH) else shot) { files ->
+    withPhotos(photo, if (live != null && shot.output == PhotoOutput.CROP) shot.copy(output = PhotoOutput.BOTH) else shot) { files ->
         val pending = mutableListOf<Uri>()
         val stamp = System.currentTimeMillis()
         try {
@@ -114,8 +114,9 @@ internal fun publishRaw(resolver: ContentResolver, raw: File): Boolean {
     }
     val uri = runCatching { resolver.insert(Media.EXTERNAL_CONTENT_URI, values) }.getOrNull() ?: return false
     return try {
-        checkNotNull(resolver.openOutputStream(uri)).use { out -> raw.inputStream().use { it.copyTo(out) } }
-        resolver.update(uri, ContentValues().apply { put(Media.IS_PENDING, 0) }, null, null) == 1
+        checkNotNull(resolver.openOutputStream(uri)).use { out -> raw.inputStream().use { check(it.copyTo(out) == raw.length()) } }
+        check(resolver.update(uri, ContentValues().apply { put(Media.IS_PENDING, 0) }, null, null) == 1)
+        true
     } catch (e: Exception) {
         runCatching { resolver.delete(uri, null, null) }
         false
@@ -128,48 +129,67 @@ internal fun publishRaw(resolver: ContentResolver, raw: File): Boolean {
  */
 internal fun applyGrade(image: Bitmap, grade: Grade): Bitmap {
     if (grade.strength == 0f) return image
-    val start = SystemClock.elapsedRealtime()
-    val before = (Debug.getPss() / 1024).toInt()
-    val gpu = PhotoGrade.render(image, grade)
-    if (gpu != null) {
-        GradeProbe.record(image.width, image.height, true, SystemClock.elapsedRealtime() - start, before)
-        return gpu
-    }
-    val target = if (image.isMutable && image.config == Bitmap.Config.ARGB_8888) image
-        else image.copy(Bitmap.Config.ARGB_8888, true)
-    val w = target.width
-    val rows = (65536 / w).coerceIn(1, target.height)
-    val pixels = IntArray(rows*w)
-    for (y in 0 until target.height step rows) {
-        val h = minOf(rows, target.height-y)
-        target.getPixels(pixels, 0, w, 0, y, w, h)
-        for (i in 0 until w*h) pixels[i] = grade.lut.color(pixels[i], grade.strength)
-        target.setPixels(pixels, 0, w, 0, y, w, h)
-    }
-    GradeProbe.record(target.width, target.height, false, SystemClock.elapsedRealtime() - start, before)
-    return target
+    val sample = GradeProbe.start()
+    var delegate = "failed"
+    try {
+        val gpu = PhotoGrade.render(image, grade, sample::observe)
+        if (gpu != null) {
+            delegate = "gpu"
+            return gpu
+        }
+        val target = if (image.isMutable && image.config == Bitmap.Config.ARGB_8888) image
+            else image.copy(Bitmap.Config.ARGB_8888, true)
+        val w = target.width
+        val rows = (65536 / w).coerceIn(1, target.height)
+        val pixels = IntArray(rows*w)
+        for (y in 0 until target.height step rows) {
+            val h = minOf(rows, target.height-y)
+            target.getPixels(pixels, 0, w, 0, y, w, h)
+            for (i in 0 until w*h) pixels[i] = grade.lut.color(pixels[i], grade.strength)
+            target.setPixels(pixels, 0, w, 0, y, w, h)
+        }
+        delegate = "cpu"
+        return target
+    } finally { sample.finish(image.width, image.height, delegate) }
 }
 
-/**
- * 调色耗时与内存探针：只保留数值，用于诊断显示与排查高分辨率调色的占用。
- * 内存取进程 PSS，调色前后的差值反映这一次的额外占用（近似峰值，不是逐帧采样）。
- */
+/** 调色期间定时采进程 PSS，另在显存读回点采样。不能代表独立显存或瞬时绝对峰值。 */
 internal object GradeProbe {
     private val rows = ArrayDeque<String>()
+    private val sampler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor {
+        Thread(it, "Grade-PSS").apply { isDaemon = true }
+    }
     @Volatile var latest: String = ""
         private set
     @Volatile var count: Int = 0
         private set
 
-    @Synchronized fun record(width: Int, height: Int, gpu: Boolean, millis: Long, pssBeforeMb: Int) {
-        val after = (Debug.getPss() / 1024).toInt()
-        if (rows.size == 50) rows.removeFirst()
-        rows.addLast("$width,$height,${if (gpu) "gpu" else "cpu"},$millis,$pssBeforeMb,$after")
-        count = rows.size
-        latest = "${if (gpu) "GPU" else "CPU"} ${millis}ms · 内存 $pssBeforeMb→$after MB"
+    fun start() = Sample { (Debug.getPss() / 1024).toInt() }
+
+    class Sample(private val read: () -> Int) {
+        private val before = read()
+        private var peak = before
+        private val start = SystemClock.elapsedRealtime()
+        private val task = sampler.scheduleWithFixedDelay(::observe, 50, 50, java.util.concurrent.TimeUnit.MILLISECONDS)
+
+        @Synchronized fun observe() { peak = maxOf(peak, read()) }
+
+        @Synchronized fun finish(w: Int, h: Int, delegate: String) {
+            task.cancel(false)
+            val ms = SystemClock.elapsedRealtime() - start
+            val after = read()
+            record(w, h, delegate, ms, before, maxOf(peak,after), after)
+        }
     }
 
-    @Synchronized fun csv() = "width,height,delegate,millis,pss_before_mb,pss_after_mb\n" +
+    @Synchronized private fun record(w: Int, h: Int, delegate: String, ms: Long, before: Int, peak: Int, after: Int) {
+        if (rows.size == 50) rows.removeFirst()
+        rows.addLast("$w,$h,$delegate,$ms,$before,$peak,$after")
+        count = rows.size
+        latest = "${delegate.uppercase()} ${ms}ms · 峰值 PSS $peak MB"
+    }
+
+    @Synchronized fun csv() = "width,height,delegate,millis,pss_before_mb,pss_peak_mb,pss_after_mb\n" +
         rows.joinToString("\n", postfix = "\n")
 
     @Synchronized fun clear() { rows.clear(); count = 0; latest = "" }

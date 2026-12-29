@@ -21,11 +21,13 @@ class VideoCheck(unittest.TestCase):
         fixture("portrait.mp4", "-display_rotation:v:0", "90", "-i", "land.mp4", "-c", "copy")
         fixture("audio.mp4", "-i", "land.mp4", "-f", "lavfi", "-i", "anullsrc",
                 "-shortest", "-c:v", "copy", "-c:a", "aac")
+        fixture("tone.mp4", "-i", "land.mp4", "-f", "lavfi", "-i", "sine=frequency=550",
+                "-shortest", "-c:v", "copy", "-c:a", "aac")
         (cls.root / "broken.mp4").write_bytes((cls.root / "land.mp4").read_bytes()[:160])
 
-    def check_video(self, name, orientation):
+    def check_video(self, name, orientation, *args):
         return subprocess.run([sys.executable, str(Path(__file__).with_name("check-video.py")),
-                               str(self.root / name), "--orientation", orientation],
+                               str(self.root / name), "--orientation", orientation, *args],
                               capture_output=True, text=True)
 
     def test_landscape_and_rotated_portrait(self):
@@ -35,6 +37,17 @@ class VideoCheck(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('"frames": 45', result.stdout)
                 self.assertIn('"fps": 30.0', result.stdout)
+
+    def test_verify_sound_and_actual_output(self):
+        flags = ("--require-audio","--size","640x360","--fps","30","--min-duration","1")
+        result = self.check_video("tone.mp4","landscape",*flags)
+        self.assertEqual(result.returncode,0,result.stderr)
+        for name in ("land.mp4","audio.mp4"):
+            self.assertNotEqual(self.check_video(name,"landscape",*flags).returncode,0)
+
+    def test_reject_overstated_specs(self):
+        for option,value in [("--size","3840x2160"),("--fps","60"),("--min-duration","1200")]:
+            self.assertNotEqual(self.check_video("land.mp4","landscape",option,value).returncode,0)
 
     def test_reject_audio(self):
         result = self.check_video("audio.mp4", "landscape")

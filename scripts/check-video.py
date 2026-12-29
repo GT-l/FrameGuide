@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline checks for a silent FrameGuide MP4. Requires ffprobe and ffmpeg."""
+"""Offline checks for a FrameGuide MP4. Requires ffprobe and ffmpeg."""
 import argparse
 import json
 import math
@@ -8,11 +8,14 @@ import subprocess
 import sys
 
 
-def inspect(path, orientation):
+def inspect(path, orientation, audio=False, size=None, fps=None, minimum=0, motion=False):
     probe = ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov"]
     raw = subprocess.check_output(probe + ["-show_streams", "-of", "json", str(path)])
     streams = json.loads(raw)["streams"]
-    if any(s["codec_type"] == "audio" for s in streams):
+    tracks = [s for s in streams if s["codec_type"] == "audio"]
+    if audio and len(tracks) != 1:
+        raise ValueError("expected one audio track")
+    if not audio and tracks:
         raise ValueError("unexpected audio track")
     videos = [s for s in streams if s["codec_type"] == "video"]
     if len(videos) != 1:
@@ -25,8 +28,10 @@ def inspect(path, orientation):
         raise ValueError("unexpected display rotation")
     if rotation % 180:
         w, h = h, w
-    if min(w, h) <= 0 or abs(max(w, h) / min(w, h) - 16/9) > .04:
+    if min(w, h) <= 0 or (not motion and abs(max(w, h) / min(w, h) - 16/9) > .04):
         raise ValueError(f"unexpected frame dimensions {w}x{h}")
+    if size and size != f"{max(w,h)}x{min(w,h)}":
+        raise ValueError(f"expected {size}, got {w}x{h}")
     actual = "portrait" if h > w else "landscape"
     if orientation and orientation != actual:
         raise ValueError(f"expected {orientation}, got {actual}")
@@ -53,19 +58,47 @@ def inspect(path, orientation):
             raise
         if proc.wait() or frames < 2:
             raise ValueError("not enough decodable frames")
+    rate = (frames-1)/(last-first)
+    duration = (last-first)+1/rate
+    if fps and abs(rate-fps) > 1:
+        raise ValueError(f"expected {fps}fps, got {rate:.2f}fps")
+    if duration + .05 < minimum:
+        raise ValueError(f"expected at least {minimum}s, got {duration:.2f}s")
+    if audio:
+        audio_seconds = float(tracks[0].get("duration", 0))
+        if not math.isfinite(audio_seconds) or abs(audio_seconds-duration) > .5:
+            raise ValueError("audio/video duration mismatch")
+        # 逐块解码为单声道 PCM，排除只有静音轨的空文件，不写入磁盘。
+        import array
+        peak = 0
+        with subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist",
+                "file", "-f", "mov", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", "8000",
+                "-f", "s16le", "-"], stdout=subprocess.PIPE) as proc:
+            while data := proc.stdout.read(65536):
+                samples = array.array("h",data)
+                if sys.byteorder != "little":
+                    samples.byteswap()
+                peak = max(peak, max(samples), -min(samples))
+            if proc.wait() or peak < 32:
+                raise ValueError("silent or undecodable audio")
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist",
                     "file", "-f", "mov", "-i", str(path), "-map", "0:v:0", "-f", "null", "-"], check=True)
     return dict(codec=video["codec_name"], width=w, height=h, rotation=rotation,
                 frames=frames, fps=round((frames-1)/(last-first), 2),
-                max_gap_ms=round(1000*gap, 2), audio=False)
+                max_gap_ms=round(1000*gap, 2), audio=audio, duration=round(duration, 3))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", type=Path)
     parser.add_argument("--orientation", choices=("portrait", "landscape"))
+    parser.add_argument("--require-audio", action="store_true")
+    parser.add_argument("--size", help="long edge x short edge, e.g. 3840x2160")
+    parser.add_argument("--fps", type=int)
+    parser.add_argument("--min-duration", type=int, default=0)
     args = parser.parse_args()
     try:
-        print(json.dumps(inspect(args.video.resolve(strict=True), args.orientation)))
+        print(json.dumps(inspect(args.video.resolve(strict=True), args.orientation,
+                                 args.require_audio, args.size, args.fps, args.min_duration)))
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
         sys.exit(f"Video check failed: {exc}")

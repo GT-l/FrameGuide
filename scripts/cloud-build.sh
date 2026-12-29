@@ -25,7 +25,7 @@ sha256sum "$apk"
 # RECORD_AUDIO 仅在视频页用户主动打开「声音」时申请，录音只在本地处理、不上传；
 # 不得引入其他权限（含依赖库带入的网络状态等）。
 perms=$("$bt/aapt" dump permissions "$apk")
-for need in android.permission.CAMERA android.permission.INTERNET android.permission.REQUEST_INSTALL_PACKAGES; do
+for need in android.permission.CAMERA android.permission.RECORD_AUDIO android.permission.INTERNET android.permission.REQUEST_INSTALL_PACKAGES; do
     grep -q "name='$need'" <<<"$perms" || { echo "缺少预期权限 $need"; exit 1; }
 done
 extra=$(grep -oE "name='android\.permission\.[A-Z_]+'" <<<"$perms" \

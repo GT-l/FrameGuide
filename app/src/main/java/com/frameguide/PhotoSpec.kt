@@ -28,6 +28,24 @@ internal data class PhotoSpec(
     fun normalized(): PhotoSpec = if (raw && hdr) copy(hdr = false) else this
 }
 
+// Ultra HDR 自带 XMP 和增益图，保留容器原样，避免与实况目录冲突。
+internal fun PhotoSpec.plans(live: Boolean): List<Pair<PhotoSpec, Boolean>> {
+    val requested = normalized()
+    val normal = requested.copy(highRes = false)
+    val jpeg = PhotoSpec(lens = lens)
+    return buildList {
+        if (live && !requested.hdr) {
+            add(requested to true)
+            add(normal to true)
+            add(jpeg to true)
+        }
+        add(requested to false)
+        add(normal to false)
+        add(jpeg to false)
+        add(PhotoSpec() to false)
+    }.distinct()
+}
+
 internal data class LensOption(val key: String, val label: String)
 
 internal data class PhotoLimits(
@@ -39,6 +57,8 @@ internal data class PhotoLimits(
 /** 绑定后回填给界面：镜头支持哪些输出格式、有哪些镜头可选、实际输出分辨率。 */
 internal class PhotoInfo {
     var limits by mutableStateOf(PhotoLimits())
+    var effective by mutableStateOf(PhotoSpec())
+    var liveStatus by mutableStateOf("")
     var actual by mutableStateOf("")
 }
 
@@ -58,6 +78,7 @@ internal object PhotoCapability {
         val size = runCatching { chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) }.getOrNull()
         val mm = if (size != null && size.width > 0f && size.height > 0f)
             focal * FULL_FRAME_DIAGONAL_MM / hypot(size.width, size.height) else focal
+        if (!mm.isFinite() || mm <= 0) return fallback
         return "${mm.roundToInt()}mm" + if (physical) "·物理" else ""
     }
 
@@ -85,7 +106,8 @@ internal object PhotoCapability {
     /** 按镜头标识生成选择器：先按逻辑镜头 id 过滤，再按需指定物理镜头。 */
     fun selector(base: CameraSelector, key: String): CameraSelector {
         val parts = if (key.isEmpty()) emptyList() else key.split(":")
-        if (parts.size < 2) return base
+        if (parts.any { it.isBlank() } ||
+            !(parts.size == 2 && parts[0] == "L" || parts.size == 3 && parts[0] == "P")) return base
         val cameraId = parts[1]
         val builder = CameraSelector.Builder().addCameraFilter { infos ->
             infos.filter { cameraId(it) == cameraId }

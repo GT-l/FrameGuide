@@ -58,33 +58,42 @@ internal object MotionPhoto {
      * 失败时不留下半成品。
      */
     fun build(still: File, clip: File, dest: File, presentationTimestampUs: Long = 0L): Boolean {
-        val photo = still.readBytes()
-        val video = clip.readBytes()
-        if (photo.size < 4 || photo[0] != 0xFF.toByte() || photo[1] != 0xD8.toByte()) return false
-        if (photo[photo.size-2] != 0xFF.toByte() || photo[photo.size-1] != 0xD9.toByte()) return false
-        if (video.size < 8) return false
-        val packet = (XMP_NS + "\u0000" + xmp(video.size.toLong(), presentationTimestampUs)).toByteArray(Charsets.UTF_8)
-        val length = packet.size + 2
-        if (length > 0xFFFF) return false
-        try {
-            dest.outputStream().buffered().use { out ->
-                out.write(photo, 0, 2)
-                out.write(0xFF); out.write(0xE1)
-                out.write((length shr 8) and 0xFF); out.write(length and 0xFF)
-                out.write(packet)
-                out.write(photo, 2, photo.size - 2)
-                out.write(video)
+        if (dest == still || dest == clip) return false
+        return try {
+            val size = clip.length()
+            require(size >= 12 && presentationTimestampUs >= 0)
+            java.io.RandomAccessFile(clip, "r").use {
+                it.seek(4)
+                require(it.readInt() == 0x66747970) // ftyp
             }
-            return true
+            java.io.RandomAccessFile(still, "r").use {
+                require(it.length() >= 4 && it.readUnsignedShort() == 0xffd8)
+                it.seek(it.length() - 2)
+                require(it.readUnsignedShort() == 0xffd9)
+            }
+            val packet = (XMP_NS + "\u0000" + xmp(size, presentationTimestampUs)).toByteArray()
+            require(packet.size + 2 <= 0xffff)
+            java.io.DataOutputStream(dest.outputStream().buffered()).use { out ->
+                out.writeShort(0xffd8)
+                out.writeShort(0xffe1)
+                out.writeShort(packet.size + 2)
+                out.write(packet)
+                still.inputStream().use {
+                    check(it.skip(2) == 2L && it.copyTo(out) == still.length() - 2)
+                }
+                clip.inputStream().use { check(it.copyTo(out) == size) }
+            }
+            true
         } catch (_: Exception) {
             dest.delete()
-            return false
+            false
         }
     }
 
     /** 从合成文件中取出视频的起始偏移，用于自检与测试。 */
     fun videoOffset(file: File): Long {
-        val bytes = file.readBytes()
+        val bytes = ByteArray(minOf(file.length(), 65536L).toInt())
+        java.io.DataInputStream(file.inputStream()).use { it.readFully(bytes) }
         val marker = "GCamera:MicroVideoOffset=\"".toByteArray(Charsets.UTF_8)
         val index = indexOf(bytes, marker)
         if (index < 0) return -1

@@ -89,8 +89,8 @@ class MainActivity : ComponentActivity() {
         val askAudio = rememberLauncherForActivityResult(RequestPermission()) { granted ->
             audioGranted = granted
             // 授权后直接打开声音，省掉再点一次；拒绝时保持静音并说明原因。
-            if (granted) clipSpec = clipSpec.copy(audio = true)
-            else message("未授予麦克风权限，录像保持静音")
+            clipSpec = clipSpec.copy(audio = granted)
+            if (!granted) message("未授予麦克风权限，录像保持静音")
         }
         val rig = remember { CameraRig(message = ::message) }
         var livePhoto by remember { mutableStateOf(false) }
@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
                     Lifecycle.Event.ON_RESUME -> {
                         allowed = permitted()
                         audioGranted = permitted(RECORD_AUDIO)
+                        if (!audioGranted) clipSpec = clipSpec.copy(audio = false)
                         if (allowed) settings = false else video = false
                         binding = Any()
                     }
@@ -119,7 +120,7 @@ class MainActivity : ComponentActivity() {
             s.error = ""
             if (!video && allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
                 s.session = CameraSession(this@MainActivity, photoView, worker.executor, reader, s.front, s.zoom, rig, livePhoto,
-                    photoSpec, photoInfo,
+                    photoSpec, photoInfo, color.filters,
                     initialGrade = color.preview, onPreviewFailure = {
                         color.reset()
                         message("此设备暂时无法预览调色，已恢复原色拍摄")
@@ -168,9 +169,10 @@ class MainActivity : ComponentActivity() {
         val scale = if (lens != null && s.viewport.width > 0 && s.viewport.height > 0)
             lens.widthScale(s.viewport,s.crop,horizontal,s.zoom.ratio) else 1.0
         val frame = lens?.let { gear.frame(it.degrees, s.aspect.toDouble(), scale) }
+        var exportGrade by rememberSaveable { mutableStateOf(false) }
         val export = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
             if (uri != null) {
-                val data = s.samples.csv()
+                val data = if (exportGrade) GradeProbe.csv() else s.samples.csv()
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
@@ -228,11 +230,11 @@ class MainActivity : ComponentActivity() {
         BackHandler(s.seconds != 0) { s.cancel() }
 
         if (video) {
-            VideoFinder(this@MainActivity,videoView,binding,rotation,s.front,color.grade,color.name,s.zoom,
+            VideoFinder(this@MainActivity,videoView,binding,rotation,s.front,color.preview,color.name,s.zoom,
                 clipSpec,audioGranted,onSpec = { clipSpec = it },
                 onFlip = { s.disconnect(); s.front = !s.front },
                 onAudio = { askAudio.launch(RECORD_AUDIO) },
-                colorBar = { VideoColorBar(color) { color.opened = false } }) { video = false }
+                filters = color.filters, colorBar = { done -> VideoColorBar(color, done) }) { video = false }
             return
         }
 
@@ -296,6 +298,9 @@ class MainActivity : ComponentActivity() {
                     Text(if (settings) "前往设置授权" else "开启相机")
                 } else if (s.error.isNotEmpty()) Button({ binding = Any() },bottom) { Text("重试") }
                 else if (s.seconds != 0) Button({ s.cancel() },bottom) { Text("取消自动拍摄 · ${s.seconds} 秒") }
+                else if (livePhoto && s.ready && !quickFrame && photoInfo.liveStatus.isNotBlank())
+                    Text(photoInfo.liveStatus, bottom.background(Color.Black.copy(.65f),CircleShape).padding(10.dp,5.dp),
+                        color = gold, style = MaterialTheme.typography.labelSmall)
                 else if (metrics.isNotEmpty()) Text(metrics,bottom.background(Color.Black.copy(.75f)).padding(5.dp),
                     style = MaterialTheme.typography.labelSmall)
             }
@@ -408,10 +413,19 @@ class MainActivity : ComponentActivity() {
                 Note("仅记录最近 600 组性能数据，不包含照片或关节坐标。")
                 Group {
                     LinkRow(Mark.PULSE,"导出 CSV","${s.samples.count} 组",s.samples.count > 0) {
+                        exportGrade = false
                         export.launch("FrameGuide-performance.csv")
                     }
                     HorizontalDivider()
-                    LinkRow(Mark.TRASH,"清空记录",enabled = s.samples.count > 0) { s.samples.clear() }
+                    LinkRow(Mark.PULSE,"导出调色耗时与峰值 PSS","${GradeProbe.count} 组",GradeProbe.count > 0) {
+                        exportGrade = true
+                        export.launch("FrameGuide-grade.csv")
+                    }
+                    HorizontalDivider()
+                    LinkRow(Mark.TRASH,"清空记录",enabled = s.samples.count > 0 || GradeProbe.count > 0) {
+                        s.samples.clear()
+                        GradeProbe.clear()
+                    }
                 }
             }
             Menu.EDIT -> Unit

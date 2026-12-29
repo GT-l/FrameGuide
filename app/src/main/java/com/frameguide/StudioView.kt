@@ -105,7 +105,7 @@ internal fun Modifier.finderGesture(
             drawPath(path, color, style = Stroke(2.dp.toPx(), pathEffect = if (dashed) dash else null))
         }
         if (frameMode) {
-            val positions = if (s.framing == Framing.CENTER) listOf(.5f) else listOf(1f/3,2f/3)
+            val positions = s.framing.lines
             for (x in positions) {
                 drawLine(Color.White.copy(.55f), Offset(x*w,0f), Offset(x*w,h), 1.dp.toPx())
                 drawLine(Color.White.copy(.55f), Offset(0f,x*h), Offset(w,x*h), 1.dp.toPx())

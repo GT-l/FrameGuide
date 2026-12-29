@@ -22,7 +22,9 @@ import java.util.concurrent.Executor
 private val glHandler by lazy { Handler(HandlerThread("FrameGuide-LUT").apply { start() }.looper) }
 private val glExecutor = Executor { glHandler.post(it) }
 
-internal class LutPreview(initial: Grade, private val video: Boolean = false, private val unavailable: () -> Unit) : SurfaceProcessor {
+internal class LutPreview(initial: Grade, private val video: Boolean = false,
+    private val filters: FilterFrames? = null, private val front: Boolean = false,
+    private val unavailable: () -> Unit) : SurfaceProcessor {
     @Volatile var grade = initial
     private val targets = if (video) CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE else CameraEffect.PREVIEW
     val effect = object : CameraEffect(targets, glExecutor, this@LutPreview, { fail() }) {}
@@ -51,6 +53,8 @@ internal class LutPreview(initial: Grade, private val video: Boolean = false, pr
             stream.setDefaultBufferSize(request.resolution.width, request.resolution.height)
             val input = Surface(stream)
             surface = input
+            var rotation = 0
+            if (filters != null) request.setTransformationInfoListener(glExecutor) { rotation = it.rotationDegrees }
             val matrix = FloatArray(16)
             stream.setOnFrameAvailableListener({
                 if (!stopping && !stream.isReleased) {
@@ -60,6 +64,9 @@ internal class LutPreview(initial: Grade, private val video: Boolean = false, pr
                         stream.getTransformMatrix(matrix)
                         val snapshot = grade
                         for ((output, window) in windows) gl.draw(output, window, name, matrix, snapshot, stream.timestamp)
+                        if (windows.isNotEmpty()) filters?.sample(this@LutPreview) {
+                            gl.thumbnail(matrix, request.resolution, front, rotation)
+                        }
                     } catch (_: Exception) { fail() }
                     catch (_: OutOfMemoryError) { fail() }
                 }
@@ -140,7 +147,8 @@ private class LutRenderer(private val video: Boolean) {
         config = checkNotNull(configs[0])
         context = eglCreateContext(display,config,EGL_NO_CONTEXT,intArrayOf(EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE),0)
         check(context != EGL_NO_CONTEXT)
-        buffer = eglCreatePbufferSurface(display,config,intArrayOf(EGL_WIDTH,1,EGL_HEIGHT,1,EGL_NONE),0)
+        val edge = if (video) FilterFrames.SIDE else 1
+        buffer = eglCreatePbufferSurface(display,config,intArrayOf(EGL_WIDTH,edge,EGL_HEIGHT,edge,EGL_NONE),0)
         check(buffer != EGL_NO_SURFACE)
         current()
         program = glCreateProgram()
@@ -225,6 +233,32 @@ private class LutRenderer(private val video: Boolean) {
         // 先传递相机帧的纳秒时间戳，避免用绘制完成时间作为编码时钟。
         if (video) check(EGLExt.eglPresentationTimeANDROID(display,window,timestamp))
         check(glGetError() == GL_NO_ERROR && eglSwapBuffers(display,window))
+    }
+
+    // 复用相机外部纹理。只在色彩条可见时读回中心方块，不读录制窗口，不叠加当前滤镜。
+    private val thumb by lazy { ByteBuffer.allocateDirect(FilterFrames.SIDE * FilterFrames.SIDE * 4) }
+    fun thumbnail(camera: FloatArray, size: android.util.Size, front: Boolean, rotation: Int): IntArray {
+        current()
+        val edge = FilterFrames.SIDE
+        val short = minOf(size.width, size.height).toFloat()
+        val sx = short / size.width
+        val sy = short / size.height
+        camera.copyInto(transform)
+        android.opengl.Matrix.translateM(transform, 0, (1-sx)/2, (1-sy)/2, 0f)
+        android.opengl.Matrix.scaleM(transform, 0, sx, sy, 1f)
+        glViewport(0,0,edge,edge)
+        glUniformMatrix4fv(matrix,1,false,transform,0)
+        glUniform1f(amount,0f)
+        glDrawArrays(GL_TRIANGLES,0,3)
+        thumb.rewind()
+        glReadPixels(0,0,edge,edge,GL_RGBA,GL_UNSIGNED_BYTE,thumb)
+        check(glGetError() == GL_NO_ERROR)
+        val bitmap = android.graphics.Bitmap.createBitmap(edge, edge, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            thumb.rewind()
+            bitmap.copyPixelsFromBuffer(thumb)
+            return FilterFrames.center(bitmap, front, rotation, flipY = true)
+        } finally { bitmap.recycle() }
     }
 
     fun destroy(window: EGLSurface) {

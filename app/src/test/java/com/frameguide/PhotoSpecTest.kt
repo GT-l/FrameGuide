@@ -35,7 +35,7 @@ class PhotoSpecTest {
     }
 
     @Test fun highResAsksForHighestAvailableResolution() {
-        val selector = PhotoCapability.capture(PhotoSpec(highRes = true)).resolutionSelector
+        val selector = checkNotNull(PhotoCapability.capture(PhotoSpec(highRes = true)).resolutionSelector)
         assertNotNull(selector)
         assertEquals(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY, selector.resolutionStrategy)
         assertEquals(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE, selector.allowedResolutionMode)

@@ -38,18 +38,21 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     owner: LifecycleOwner, view: PreviewView, binding: Any?, rotation: Int, front: Boolean,
     grade: Grade?, name: String, zoom: CameraZoom, spec: ClipSpec, audioGranted: Boolean,
     onSpec: (ClipSpec) -> Unit, onFlip: () -> Unit, onAudio: () -> Unit,
-    colorBar: @Composable () -> Unit, exit: () -> Unit
+    filters: FilterFrames? = null, colorBar: @Composable (() -> Unit) -> Unit, exit: () -> Unit
 ) {
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var retry by remember { mutableIntStateOf(0) }
     var tray by remember { mutableStateOf(VideoTray.NONE) }
     val active = grade?.takeIf { it.strength > 0f }
     // 方向与布局变化不参与会话标识，录制中转屏不会重建绑定。
-    val session = remember(binding,front,active,retry,zoom,spec,audioGranted) {
-        if (binding == null) null else VideoSession(owner,view,front,active,zoom,spec,audioGranted) {
+    val passthrough = remember { Grade(CubeLut.preset("clear"), 0f) }
+    val render = if (tray == VideoTray.COLOR) grade ?: passthrough else active
+    val session = remember(binding,front,render != null,retry,zoom,spec,audioGranted) {
+        if (binding == null) null else VideoSession(owner,view,front,render,zoom,spec,audioGranted,filters) {
             Toast.makeText(view.context,it,Toast.LENGTH_SHORT).show()
         }
     }
+    SideEffect { if (render != null) session?.updateGrade(render) }
     DisposableEffect(session) {
         val listener = LifecycleEventObserver { _,event ->
             if (event == Lifecycle.Event.ON_PAUSE) session?.close()
@@ -64,6 +67,11 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     LaunchedEffect(session,rotation) { session?.setRotation(rotation) }
     val phase = session?.clip?.phase ?: ClipPhase.IDLE
     val busy = phase != ClipPhase.IDLE
+    DisposableEffect(view, busy) {
+        val previous = view.keepScreenOn
+        if (busy) view.keepScreenOn = true
+        onDispose { view.keepScreenOn = previous }
+    }
     val error = session?.error.orEmpty()
     BackHandler {
         when {
@@ -80,6 +88,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
         phase == ClipPhase.RECORDING -> label.removePrefix("停止 ")
         phase == ClipPhase.FINISHING -> "正在保存视频…"
         session?.ready != true -> "正在连接相机…"
+        session.lastFile.isNotEmpty() -> "上次 · ${session.lastFile}"
         else -> "点红色按钮开始 · 切后台会结束录制"
     }
     val canRecord = if (busy) phase != ClipPhase.FINISHING else session?.ready == true && !zoom.pending
@@ -97,7 +106,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
         finder = {
             Box(Modifier.aspectRatio(if (wide) 16f/9 else 9f/16).clipToBounds().background(Color.Black)) {
                 AndroidView({ view },Modifier.fillMaxSize())
-                if (session?.ready == true && zoom.available && !busy) {
+                if (session?.ready == true && zoom.available && (phase == ClipPhase.IDLE || phase == ClipPhase.RECORDING)) {
                     Box(Modifier.fillMaxSize().finderGesture(zoom))
                 }
             }
@@ -108,17 +117,19 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
                 Text(hint,Modifier.background(if (busy) Color(0xffc32931) else Color(0xdd232326),CircleShape)
                     .padding(horizontal = 15.dp,vertical = 8.dp),color = Color.White,
                     fontSize = if (busy) 18.sp else 14.sp,fontWeight = FontWeight.SemiBold)
-                Text("$style · ${session?.effective?.label ?: spec.label}",Modifier.padding(top = 6.dp)
+                val specLabel = if (session == null) spec.label else "目标 " + session.effective.label
+                Text("$style · $specLabel",Modifier.padding(top = 6.dp)
                     .background(Color.Black.copy(.6f),CircleShape).padding(horizontal = 10.dp,vertical = 4.dp),
                     color = secondaryText,fontSize = 12.sp)
+                if (busy && session?.audioWarning == true) Text("录音异常，请检查麦克风", color = gold)
                 if (error.isNotEmpty()) TextButton({ retry++ },enabled = !busy) { Text("重试") }
             }
         },
         tray = {
             AnimatedTray(tray) { current ->
                 when (current) {
-                    VideoTray.COLOR -> colorBar()
-                    VideoTray.SPEC -> VideoSpecPanel(spec,audioGranted,!busy,onSpec,onAudio)
+                    VideoTray.COLOR -> if (!busy) colorBar { tray = VideoTray.NONE }
+                    VideoTray.SPEC -> VideoSpecPanel(session?.effective ?: spec,audioGranted,!busy,onSpec,onAudio)
                     else -> Unit
                 }
             }
@@ -156,6 +167,6 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
                 if (audioGranted) onSpec(spec.copy(audio = !spec.audio)) else onAudio()
             }
         }
-        Note("画质或帧率不受支持时自动退到下一档；录完后按实际输出校正显示。")
+        Note("这里显示目标规格。保存后在取景顶部查看文件分辨率、平均帧率和音轨。")
     }
 }

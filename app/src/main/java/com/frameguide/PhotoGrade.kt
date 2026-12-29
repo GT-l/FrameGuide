@@ -13,10 +13,13 @@ internal object PhotoGrade {
     // LutPreview 关闭时会终止默认 EGL 显示。串行化可避免终止正在使用的离屏上下文。
     internal val lock = Any()
 
-    fun render(image: Bitmap, grade: Grade): Bitmap? = synchronized(lock) {
+    // 避免高像素原图同时分配两个纹理、全尺寸读回和第二张位图。
+    fun withinBudget(w: Int, h: Int) = w in 1..4096 && h in 1..4096 && w.toLong()*h <= 4_194_304
+
+    fun render(image: Bitmap, grade: Grade, sample: () -> Unit = {}): Bitmap? = synchronized(lock) {
         val w = image.width
         val h = image.height
-        if (w <= 0 || h <= 0 || grade.strength <= 0f) return null
+        if (!withinBudget(w,h) || grade.strength <= 0f) return null
         var display = EGL14.EGL_NO_DISPLAY
         var context = EGL14.EGL_NO_CONTEXT
         var surface = EGL14.EGL_NO_SURFACE
@@ -120,9 +123,10 @@ internal object PhotoGrade {
             GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, out)
             if (GLES30.glGetError() != GLES30.GL_NO_ERROR) return null
             out.rewind()
-            // 着色器输出已交换红蓝，直接按 ARGB_8888 的内存顺序拷入，省去逐像素转换。
+            // Android ARGB_8888 位图的原始字节序为 RGBA，与 GL_RGBA 读回一致。
             val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             result.copyPixelsFromBuffer(out)
+            sample()
             result
         } catch (_: Exception) {
             null
@@ -163,6 +167,6 @@ void main() {
     float n = float(textureSize(lut, 0).x);
     vec3 mapped = texture(lut, (p * (n - 1.0) + 0.5) / n).rgb;
     vec3 graded = mix(rgb, clamp(mapped, 0.0, 1.0), amount);
-    color = vec4(graded.bgr, 1.0);
+    color = vec4(graded, 1.0);
 }"""
 }

@@ -180,7 +180,9 @@ import java.util.Locale
     LaunchedEffect(Unit) { access { null } }
     fun show(name: String, type: String, favorite: Boolean) = name.contains(query.trim(), true) &&
         (category == "全部" || category == type || (category == "收藏" && favorite))
-    val examples = listOf("自然站姿" to "站姿", "放松坐姿" to "坐姿").filter { show(it.first,it.second,false) }
+    val prefs = remember { context.getSharedPreferences("pose-favorites", 0) }
+    var stars by remember { mutableStateOf(prefs.getStringSet("ids", null).orEmpty().toSet()) }
+    val examples = poseCatalog.values.filter { show(it.name, it.category, it.id.toString() in stars) }
     val matches = entries.filter { show(it.title,it.category,it.favorite) }
     Sheet("模板库", close, secondary = {
         if (entries.isNotEmpty()) TextButton({ confirm = 0L }) { Text("清空自定义") }
@@ -193,24 +195,28 @@ import java.util.Locale
                     Text("导入单人参考照")
                 }
                 Note("选择关节清晰的单人照片，仅在本机分析。")
-                if (entries.isNotEmpty()) {
-                    OutlinedTextField(query,{ query = it },Modifier.fillMaxWidth(),shape = panelShape,
-                        label = { Text("搜索名称") },singleLine = true)
-                    Categories(category,listOf("全部","收藏") + categories) { category = it }
-                } else SectionLabel("试试内置姿势")
+                OutlinedTextField(query,{ query = it },Modifier.fillMaxWidth(),shape = panelShape,
+                    label = { Text("搜索名称") },singleLine = true)
+                Categories(category,listOf("全部","收藏") + categories.filter { it != "配方" || entries.any { row -> row.category == it } }) { category = it }
                 if (error) Text("模板读取或写入失败，请检查版本和剩余空间。")
             }
-            items(examples) {
-                val seated = it.second == "坐姿"
-                val pose = remember(seated) { preset(seated) }
+            if (examples.isEmpty() && matches.isEmpty() && !busy) item { Note("没有符合条件的模板") }
+            items(examples, key = { it.id }) { example ->
+                val id = example.id.toString()
+                val starred = id in stars
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth().clip(panelShape).background(card)
-                    .clickable(enabled = !busy) { apply(pose,null,if (seated) SITTING else STANDING) }
-                    .padding(14.dp),verticalAlignment = Alignment.CenterVertically) {
-                    PoseSymbol(pose)
-                    Spacer(Modifier.width(16.dp))
-                    Text(it.first,Modifier.weight(1f),fontWeight = FontWeight.SemiBold)
-                    Glyph(Mark.RIGHT,secondaryText,17.dp)
+                    .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).clickable(enabled = !busy) { apply(example.pose, null, example.id) }
+                        .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PoseSymbol(example.pose)
+                        Spacer(Modifier.width(12.dp))
+                        Text(example.name, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton({
+                        stars = if (starred) stars - id else stars + id
+                        prefs.edit().putStringSet("ids", stars).apply()
+                    }) { Text(if (starred) "取消收藏" else "收藏") }
                 }
             }
             items(matches, key = { it.id }) { row ->

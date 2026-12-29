@@ -22,7 +22,7 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
-import kotlin.math.roundToInt
+import java.util.Locale
 
 internal enum class ClipPhase { IDLE, STARTING, RECORDING, FINISHING }
 
@@ -71,6 +71,26 @@ internal data class ClipSpec(
     }
 }
 
+internal fun ClipSpec.attempts(mic: Boolean): List<ClipSpec> {
+    val first = copy(audio = audio && mic)
+    return buildList {
+        for (level in ClipQuality.entries.reversed().dropWhile { it != first.quality }) {
+            val candidate = first.copy(quality = level)
+            add(candidate)
+            add(candidate.copy(stabilization = false))
+            if (candidate.fps > 30) {
+                add(candidate.copy(fps = 30))
+                add(candidate.copy(fps = 30, stabilization = false))
+            }
+        }
+    }.distinct()
+}
+
+internal fun measuredRate(frames: Long?, millis: Long?): String {
+    if (frames == null || frames < 2 || millis == null || millis <= 0) return "帧率未知"
+    return String.format(Locale.ROOT, "%.1ffps", frames * 1000.0 / millis)
+}
+
 internal fun videoValues(now: Long) = ContentValues().apply {
     put(MediaStore.Video.Media.DISPLAY_NAME,"FrameGuide_$now.mp4")
     put(MediaStore.Video.Media.MIME_TYPE,"video/mp4")
@@ -97,6 +117,7 @@ internal class VideoSession(
     private val zoom: CameraZoom,
     private val spec: ClipSpec,
     private val audioGranted: Boolean,
+    private val filters: FilterFrames?,
     private val message: (String) -> Unit
 ) {
     private var detachZoom: (() -> Unit)? = null
@@ -107,7 +128,7 @@ internal class VideoSession(
     private var recorder: Recorder? = null
     private var capture: VideoCapture<Recorder>? = null
     private val effect = grade?.let {
-        LutPreview(it,video = true) { main.execute { fail("调色视频不可用，请切换原色重试") } }
+        LutPreview(it,video = true, filters = filters, front = front) { main.execute { fail("调色视频不可用，请切换原色重试") } }
     }
     private var provider: ProcessCameraProvider? = null
     private var cameraState: LiveData<CameraState>? = null
@@ -116,6 +137,11 @@ internal class VideoSession(
     /** 实际生效的规格。档位达不到请求帧率时会降帧率，界面按这个显示。 */
     var effective by mutableStateOf(spec)
         private set
+    var lastFile by mutableStateOf("")
+        private set
+    var audioWarning by mutableStateOf(false)
+        private set
+    private var sequence = 0L
     private var streaming by mutableStateOf(false)
     private var open by mutableStateOf(false)
     val clip = ClipState()
@@ -153,48 +179,31 @@ internal class VideoSession(
         preview = Preview.Builder().setTargetFrameRate(rate)
             .setPreviewStabilizationEnabled(s.stabilization).build()
         val rec = Recorder.Builder()
-            .setQualitySelector(QualitySelector.from(s.quality.quality,
-                FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)))
+            .setQualitySelector(QualitySelector.from(s.quality.quality))
             .setAspectRatio(AspectRatio.RATIO_16_9).build()
         recorder = rec
         capture = VideoCapture.Builder(rec).setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
             .setTargetFrameRate(rate).setVideoStabilizationEnabled(s.stabilization).build()
     }
 
-    /**
-     * 按镜头实际能力落规格：请求的画质不支持就退到下一档，档位达不到请求帧率就降帧率。
-     * 界面与录制都按返回的规格走，避免出现「显示 4K 60fps、实际录不出来」。
-     */
-    private fun supported(source: ProcessCameraProvider, selector: CameraSelector, s: ClipSpec): ClipSpec {
-        val info = runCatching { source.getCameraInfo(selector) }.getOrNull() ?: return s
-        val caps = runCatching { Recorder.getVideoCapabilities(info) }.getOrNull() ?: return s
-        val order = listOf(ClipQuality.UHD, ClipQuality.FHD, ClipQuality.HD)
-        for (quality in order.drop(order.indexOf(s.quality).coerceAtLeast(0))) {
-            if (!runCatching { caps.isQualitySupported(quality.quality, DynamicRange.SDR) }.getOrDefault(false)) continue
-            // 同一档位可以有多个帧率配置，取最高帧率而不是默认那一档，否则 4K 60fps 会被误判成 30fps。
-            val rates = runCatching {
-                caps.getProfiles(quality.quality, DynamicRange.SDR)?.videoProfiles?.map { it.frameRate }
-            }.getOrNull().orEmpty()
-            val rate = rates.maxOrNull() ?: 0
-            val fps = when {
-                rate <= 0 || rate >= s.fps -> s.fps
-                rate >= 30 -> 30
-                else -> rate
-            }
-            return s.copy(quality = quality, fps = fps)
-        }
-        return s
-    }
-
     private fun attach(source: ProcessCameraProvider, s: ClipSpec) {
         provider = source
         val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        check(source.hasCamera(selector)) { "no camera" }
-        val real = supported(source, selector, s)
-        if (real != s) message("当前镜头不支持 " + s.quality.label + " " + s.fps + "fps，已改用 "
-            + real.quality.label + " " + real.fps + "fps")
-        effective = real
-        build(real)
+        val info = source.getCameraInfo(selector)
+        val caps = Recorder.getVideoCapabilities(info)
+        check(caps.isQualitySupported(s.quality.quality, DynamicRange.SDR))
+        if (s.stabilization) check(caps.isStabilizationSupported &&
+            Preview.getPreviewCapabilities(info).isStabilizationSupported)
+        val rates = runCatching {
+            caps.getProfiles(s.quality.quality, DynamicRange.SDR)?.videoProfiles?.map { it.frameRate }
+        }.getOrNull().orEmpty()
+        val ranges = runCatching { info.supportedFrameRateRanges }.getOrDefault(emptySet())
+        if (s.fps > 30) {
+            check(rates.any { it >= s.fps } && ranges.any { it.contains(s.fps) })
+        }
+        val maxRate = rates.filter { it > 0 }.maxOrNull() ?: s.fps
+        val target = s.copy(fps = minOf(s.fps, maxRate, ranges.maxOfOrNull { it.upper } ?: s.fps))
+        build(target)
         val p = checkNotNull(preview)
         val c = checkNotNull(capture)
         val rotation = view.display.rotation
@@ -206,13 +215,20 @@ internal class VideoSession(
             .addUseCase(p).addUseCase(c)
             .apply { effect?.let { addEffect(it.effect) } }.build()
         val bound = source.bindToLifecycle(owner,selector,group)
+        val selected = c.selectedQuality
+        val quality = ClipQuality.entries.firstOrNull { it.quality == selected } ?: target.quality
+        effective = target.copy(quality = quality)
+        if (effective != spec) message("已调整目标规格 · " + effective.label)
         detachZoom = zoom.bind(bound,main)
         cameraState = bound.cameraInfo.cameraState
         view.previewStreamState.observe(owner,stream)
         cameraState?.observe(owner,camera)
     }
 
+    fun updateGrade(grade: Grade) { effect?.grade = grade }
+
     fun bind() {
+        effect?.let { filters?.connect(it) }
         handler.postDelayed(timeout,12_000)
         val future = try { ProcessCameraProvider.getInstance(app) }
         catch (_: Exception) { fail("无法连接相机，请重试"); return }
@@ -221,19 +237,14 @@ internal class VideoSession(
                 if (closed) return@doOnLayout
                 val source = runCatching { future.get() }.getOrNull()
                 if (source == null) { fail("无法连接相机，请重试"); return@doOnLayout }
-                if (runCatching { attach(source,spec) }.isSuccess) return@doOnLayout
-                runCatching {
+                for (candidate in spec.attempts(hasMic())) {
+                    if (runCatching { attach(source,candidate) }.isSuccess) return@doOnLayout
                     detachZoom?.invoke()
                     detachZoom = null
-                    source.unbindAll()
+                    runCatching { source.unbindAll() }
                 }
-                val fallback = ClipSpec()
-                if (spec != fallback && runCatching { attach(source,fallback) }.isSuccess) {
-                    message("当前镜头不支持该规格，已改用 1080p 30fps" + if (spec.audio) "，声音已关闭" else "")
-                } else {
-                    fail(if (effect == null) "此镜头暂不支持录像，请换镜头重试"
-                        else "此镜头无法绑定调色，请切换原色重试")
-                }
+                fail(if (effect == null) "此镜头暂不支持录像，请换镜头重试"
+                    else "此镜头无法绑定调色，请切换原色重试")
             }
         },main)
     }
@@ -244,34 +255,33 @@ internal class VideoSession(
         capture?.targetRotation = rotation
     }
 
-    /** 录完回读实际输出：界面规格与文件不一致时纠正并提示。 */
-    private fun verify(uri: Uri) {
-        Dispatchers.IO.asExecutor().execute io@{
+    private fun hasMic() = audioGranted && app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    // 文件实测值独立于下一次录制配置。缺帧数时不拿请求帧率或慢动作采集帧率代替。
+    private fun verify(uri: Uri, id: Long, expectedAudio: Boolean, interrupted: Boolean) {
+        Dispatchers.IO.asExecutor().execute {
             val actual = runCatching {
-                val retriever = MediaMetadataRetriever()
+                val reader = MediaMetadataRetriever()
                 try {
-                    retriever.setDataSource(app, uri)
-                    val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                    val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                    val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toDoubleOrNull()
-                    val audio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
-                    Triple(minOf(width, height), fps, audio == "yes")
-                } finally { retriever.release() }
-            }.getOrNull() ?: return@io
-            main.execute ui@{
-                if (closed) return@ui
-                val (short, fps, hasAudio) = actual
-                val quality = when {
-                    short >= 2000 -> ClipQuality.UHD
-                    short >= 1000 -> ClipQuality.FHD
-                    else -> ClipQuality.HD
-                }
-                val rate = fps?.roundToInt()?.takeIf { it > 0 } ?: effective.fps
-                val silent = effective.audio && audioGranted && !hasAudio
-                if (quality == effective.quality && rate == effective.fps && !silent) return@ui
-                effective = effective.copy(quality = quality, fps = rate,
-                    audio = if (silent) false else effective.audio)
-                message("实际输出为 ${quality.label} ${rate}fps" + if (silent) "，未录到声音" else "")
+                    reader.setDataSource(app, uri)
+                    fun number(key: Int) = reader.extractMetadata(key)?.toLongOrNull()
+                    val width = checkNotNull(number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH))
+                    val height = checkNotNull(number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT))
+                    val rate = measuredRate(number(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT),
+                        number(MediaMetadataRetriever.METADATA_KEY_DURATION))
+                    val audio = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+                    val track = when {
+                        expectedAudio && !audio -> "缺少音轨"
+                        interrupted -> "录音曾中断"
+                        audio -> "有音轨"
+                        else -> "静音"
+                    }
+                    "${width}×${height} · $rate · $track"
+                } finally { reader.release() }
+            }.getOrDefault("无法读取文件规格")
+            main.execute {
+                if (!closed && id == sequence) lastFile = actual
             }
         }
     }
@@ -280,20 +290,36 @@ internal class VideoSession(
         val rec = recorder
         if (!ready || rec == null || !app.getSystemService(PowerManager::class.java).isInteractive ||
             app.getSystemService(KeyguardManager::class.java).isKeyguardLocked || !clip.begin()) return
+        val id = ++sequence
+        lastFile = ""
+        audioWarning = false
         try {
             val output = MediaStoreOutputOptions.Builder(app.contentResolver,MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
                 .setContentValues(videoValues(System.currentTimeMillis())).build()
             handler.postDelayed(startTimeout,10_000)
             val pending = rec.prepareRecording(app,output)
             // 按实际生效的规格录音，回退后声音状态与录制保持一致。
-            if (effective.audio && audioGranted) pending.withAudioEnabled()
+            if (effective.audio && !hasMic()) {
+                effective = effective.copy(audio = false)
+                message("麦克风权限已失效，本次静音")
+            }
+            if (effective.audio) try {
+                pending.withAudioEnabled()
+            } catch (_: SecurityException) {
+                effective = effective.copy(audio = false)
+                message("麦克风权限已失效，本次静音")
+            }
             active = pending.start(main) { event ->
                 when (event) {
                     is VideoRecordEvent.Start -> {
                         handler.removeCallbacks(startTimeout)
                         clip.started()
                     }
-                    is VideoRecordEvent.Status -> clip.tick(event.recordingStats.recordedDurationNanos)
+                    is VideoRecordEvent.Status -> {
+                        clip.tick(event.recordingStats.recordedDurationNanos)
+                        if (effective.audio && event.recordingStats.audioStats.audioState != AudioStats.AUDIO_STATE_ACTIVE)
+                            audioWarning = true
+                    }
                     is VideoRecordEvent.Finalize -> {
                         handler.removeCallbacks(startTimeout)
                         handler.removeCallbacks(finalizeTimeout)
@@ -303,7 +329,8 @@ internal class VideoSession(
                         if (uri != Uri.EMPTY && event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) {
                             Dispatchers.IO.asExecutor().execute { runCatching { app.contentResolver.delete(uri,null,null) } }
                         }
-                        if (uri != Uri.EMPTY && event.error == VideoRecordEvent.Finalize.ERROR_NONE) verify(uri)
+                        if (uri != Uri.EMPTY && event.error == VideoRecordEvent.Finalize.ERROR_NONE)
+                            verify(uri, id, effective.audio, audioWarning)
                         Toast.makeText(app,videoResult(event.error,uri != Uri.EMPTY),Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -324,6 +351,7 @@ internal class VideoSession(
     fun close() {
         if (closed) return
         closed = true
+        effect?.let { filters?.disconnect(it) }
         stop()
         handler.removeCallbacks(timeout)
         handler.removeCallbacks(startTimeout)

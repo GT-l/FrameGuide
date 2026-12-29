@@ -41,7 +41,7 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var rows by remember { mutableStateOf(emptyList<StudioDatabase.RecipeRow>()) }
-    var templates by remember { mutableStateOf(mapOf(STANDING to "自然站姿", SITTING to "放松坐姿")) }
+    var templates by remember { mutableStateOf(poseNames) }
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
@@ -68,7 +68,7 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
             dao.recipes() to dao.list().associate { it.id to it.title }
         }
         rows = items
-        templates = mapOf(STANDING to "自然站姿", SITTING to "放松坐姿") + poses
+        templates = poseNames + poses
         loaded = true
     }
     LaunchedEffect(Unit) { runTask { refresh() } }

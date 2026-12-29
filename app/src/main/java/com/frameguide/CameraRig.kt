@@ -192,16 +192,19 @@ internal fun CameraRig.bindTo(
             }
         } else Note("当前镜头不支持曝光补偿")
         Note(if (rig.limits.canFocus) "点按取景画面可对焦并测光" else "当前镜头不支持点按对焦")
-        Choice("实况照片", live) { onLive(it) }
-        Note(if (live) "快门后继续录制约 1 秒，与原图合成动态照片，成片另存一张。"
-            else "开启后照片会额外保存一段动态照片。")
+        Choice("实况照片", live) {
+            if (it && photo.hdr) onPhoto(photo.copy(hdr = false))
+            onLive(it)
+        }
+        Note(if (live) "前台循环预录无声画面，快门后再录约 1 秒，保留未裁切的实况原图。准备中可拍静态照片。"
+            else "开启后在取景时预录无声短片，会保留未裁切的实况原图，同时关闭 HDR。")
         SectionLabel("拍照规格")
         Choice("高像素输出", photo.highRes) { onPhoto(photo.copy(highRes = it)) }
         if (info.limits.raw || info.limits.hdr) {
             Strip {
                 Text("格式", color = secondaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 Segment("JPEG", !photo.raw && !photo.hdr) { onPhoto(photo.copy(raw = false, hdr = false)) }
-                if (info.limits.hdr) Segment("HDR", photo.hdr) { onPhoto(photo.copy(raw = false, hdr = true)) }
+                if (info.limits.hdr) Segment("HDR", photo.hdr) { onLive(false); onPhoto(photo.copy(raw = false, hdr = true)) }
                 if (info.limits.raw) Segment("RAW", photo.raw) { onPhoto(photo.copy(raw = true, hdr = false)) }
             }
         }
@@ -214,11 +217,15 @@ internal fun CameraRig.bindTo(
             }
         }
         Note(buildString {
-            append(if (photo.highRes) "按镜头支持的最高分辨率保存，保存和调色更慢。"
-                else "开启高像素后按镜头支持的最高分辨率保存。")
-            if (photo.raw) append(" RAW 会额外存一张 DNG。")
-            if (photo.hdr) append(" HDR 照片带增益图，部分应用只显示基础图。")
-            if (info.actual.isNotEmpty()) append(" 当前输出 ${info.actual}。")
+            val actual = info.effective
+            if (info.actual.isNotEmpty()) {
+                val lens = info.limits.lenses.find { it.key == actual.lens }?.label ?: "默认"
+                val format = when { actual.raw -> "JPEG + DNG"; actual.hdr -> "Ultra HDR"; else -> "JPEG" }
+                append("当前输出 · $lens · $format · ${info.actual}")
+                if (actual.highRes) append(" · 高像素优先")
+            }
+            if (actual.hdr) append(" 保留 HDR 原图，裁切或调色另存。")
+            if (live) append(" ${info.liveStatus}")
         })
         TextButton(done) { Text("完成") }
     }

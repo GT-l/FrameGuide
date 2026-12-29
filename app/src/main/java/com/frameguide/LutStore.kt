@@ -20,7 +20,9 @@ internal data class LutEntry(
 ) {
     val builtIn get() = id in defaults
     companion object {
-        val defaults = linkedMapOf("clear" to "清透", "film" to "胶片", "cinema" to "青橙", "mono" to "黑白")
+        val defaults = linkedMapOf("clear" to "清透", "film" to "胶片", "cinema" to "青橙", "mono" to "黑白",
+            "peach" to "蜜桃", "dusk" to "日落", "glacier" to "冰蓝", "jade" to "青森",
+            "milk" to "奶油", "amber" to "琥珀", "ink" to "银盐", "night" to "霓虹")
         // 统一的冷暖色、肤色与灰阶色卡。缩略图不需要访问用户照片。
         val chart = listOf(0x8bcee5,0xffd8ac,0xc78365,0x77432e,0x628558,0x1a4444,
                 0xfdedf1,0xcfcfcf,0x9e9e9e,0x666666,0x404040,0x121212)
@@ -117,6 +119,8 @@ internal class LutStore(context: Context) {
 /** 只在本次打开相机期间应用上次选择的 LUT。已导入的文件与收藏保留在本机。 */
 internal class ColorState(context: Context, private val scope: CoroutineScope, private val message: (String) -> Unit) {
     private val store = LutStore(context)
+    val filters = FilterFrames()
+    fun thumbnailLut(entry: LutEntry) = store.load(entry)
     private val resolver = context.applicationContext.contentResolver
     var target by mutableStateOf<ColorProfile?>(null)
         private set

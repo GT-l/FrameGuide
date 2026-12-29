@@ -28,7 +28,7 @@ internal data class Recipe(
         require(zoomRatio.isFinite() && zoomRatio > 0)
         require(strength in 0f..1f && (lutId == null || lutId.length in 1..64))
         require(frame.output == PhotoOutput.CROP)
-        require(templateId == null || (mode == Mode.POSE && (templateId > 0 || templateId == STANDING || templateId == SITTING)))
+        require(templateId == null || (mode == Mode.POSE && (templateId > 0 || templateId in poseCatalog)))
         require(layer != Layer.PHOTO)
         require(place.dx in -0.8f..0.8f && place.dy in -0.8f..0.8f &&
             place.zoom in .25f..3f && place.opacity in .1f..1f)
@@ -83,7 +83,7 @@ internal fun resolveRecipe(
 ): ReadyRecipe {
     val template = when (val id = recipe.templateId) {
         null -> null
-        STANDING, SITTING -> preset(id == SITTING)
+        in poseCatalog -> poseCatalog[id]?.pose
         else -> dao.withoutPhoto(id)?.let { entry ->
             runCatching { Template.decode(entry.version, entry.geometry) }.getOrNull()
         }

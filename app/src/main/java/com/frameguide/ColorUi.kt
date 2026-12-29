@@ -6,7 +6,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -17,13 +16,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 // 在组合期间读取强度与按压状态，保证仅滑动或按住也会重新提交参数。
 @Composable internal fun BindGrade(state: ColorState, apply: (photo: Grade?, preview: Grade?) -> Unit) {
@@ -32,41 +35,17 @@ import kotlin.math.roundToInt
     SideEffect { apply(photo, preview) }
 }
 
-// 同一幅山湖小景使用色表实际转换过的色卡，绘制时不读取相机、照片或完整 LUT。
+// 未授权或色彩库管理页只显示色表，不展示上一次取景画面。
 @Composable internal fun Swatch(entry: LutEntry?, modifier: Modifier = Modifier.size(58.dp,52.dp)) {
     val palette = remember(entry?.colors) {
-        val rgb = entry?.colors?.takeIf { it.size == LutEntry.chart.size }
-            ?: LutEntry.chart.map { it or (255 shl 24) }
-        rgb.map { Color(it) }
+        val table = entry?.colors?.takeIf { it.size == LutEntry.chart.size } ?: LutEntry.chart
+        listOf(5, 4, 0, 1, 2, 3).map { Color(table[it] or (255 shl 24)) }
     }
-    // 色卡尺寸固定，换了色表也要重画，绘制里读状态。
-    val current by rememberUpdatedState(palette)
-    Canvas(modifier.clip(RoundedCornerShape(11.dp))) {
-        val w = size.width; val h = size.height
-        val p = current
-        drawRect(Brush.verticalGradient(listOf(p[5],p[0],p[1]),endY = .64f*h))
-        drawCircle(p[6],w*.112f,Offset(w*.68f,h*.38f))
-        fun hill(c: Color, vararg points: Float) {
-            val line = Path().apply {
-                moveTo(0f,h)
-                for (i in points.indices step 2) lineTo(points[i]*w,points[i+1]*h)
-                lineTo(w,h);close()
-            }
-            drawPath(line,c)
-        }
-        hill(p[3],0f,.53f,.16f,.39f,.24f,.47f,.32f,.31f,.57f,.61f,.74f,.59f,1f,.48f)
-        hill(p[5],0f,.62f,.21f,.52f,.39f,.61f,.65f,.57f,.92f,.4f,1f,.51f)
-        drawRect(Brush.verticalGradient(listOf(p[1],p[0],p[5]),startY = .63f*h),
-            Offset(0f,h*.63f),Size(w,.37f*h))
-        repeat(7) {
-            val y = h*(.66f+it*.034f)
-            drawLine(p[6].copy(alpha=.75f),Offset(w*(.59f+.014f*it),y),Offset(w*(.75f-.01f*it),y),h*.013f)
-        }
-        hill(p[11],0f,.43f,.23f,.71f,.52f,.78f,.17f,.82f,.49f,1f,1f,1f)
-    }
+    Box(modifier.clip(RoundedCornerShape(11.dp)).background(Brush.linearGradient(palette)))
 }
 
 @Composable private fun StyleStrip(state: ColorState) {
+    DisposableEffect(state.filters) { onDispose { state.filters.frame.value = null } }
     val entries = remember(state.entries) { state.entries.sortedByDescending { it.favorite } }
     val list = rememberLazyListState()
     LaunchedEffect(state.selected,entries) {
@@ -110,13 +89,39 @@ import kotlin.math.roundToInt
     }
 }
 
+// 65 阶文件一次只解析一个，滑出 LazyRow 时取消订阅。无相机权限时仍可浏览色卡。
+private val thumbnailReader = Semaphore(1)
+
+@Composable private fun FilterWindow(entry: LutEntry?, state: ColorState) {
+    val frames = state.filters
+    val strength by rememberUpdatedState(if (entry?.id == state.selected) state.strength else 1f)
+    val preview by produceState<android.graphics.Bitmap?>(null, entry?.id, frames) {
+        withContext(Dispatchers.Default) {
+            var lut: CubeLut? = null
+            try {
+                frames.frame.collect { pixels ->
+                    if (pixels == null) { value = null; return@collect }
+                    if (entry != null && lut == null) lut = thumbnailReader.withPermit { state.thumbnailLut(entry) }
+                    value = FilterFrames.tile(pixels, lut, strength)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { value = null }
+            catch (_: OutOfMemoryError) { value = null }
+        }
+    }
+    val tile = preview
+    val shape = Modifier.size(62.dp,68.dp).clip(RoundedCornerShape(11.dp))
+    if (tile == null) Swatch(entry,shape)
+    else Image(tile.asImageBitmap(), null, shape, contentScale = ContentScale.Crop)
+}
+
 @Composable private fun StyleTile(entry: LutEntry?, state: ColorState) {
     val chosen = entry?.id == state.selected
     val stroke by animateColorAsState(if (chosen) gold else Color.Transparent,tween(175),label = "filmstrip")
-    Column(Modifier.width(66.dp).selectable(chosen,enabled = !state.busy,role = Role.RadioButton) {
+    Column(Modifier.width(70.dp).selectable(chosen,enabled = !state.busy,role = Role.RadioButton) {
         if (entry == null) state.reset() else state.select(entry)
     },horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.border(2.dp,stroke,RoundedCornerShape(14.dp)).padding(4.dp)) { Swatch(entry) }
+        Box(Modifier.border(2.dp,stroke,RoundedCornerShape(14.dp)).padding(4.dp)) { FilterWindow(entry,state) }
         Text(entry?.name ?: "原色",color = if (chosen) gold else Color.White,style = MaterialTheme.typography.labelMedium,
             maxLines = 1,overflow = TextOverflow.Ellipsis)
     }

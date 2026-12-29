@@ -110,6 +110,7 @@ class FinderUiTest {
         button("画幅").performClick()
         button("1:1").performScrollTo().performClick().assertIsSelected()
         button("完成").performClick()
+        button("黄金分割").performScrollTo().performClick().assertIsSelected()
         button("自由拍").performScrollTo().performClick().assertIsSelected()
         button("自拍").assertIsNotEnabled()
         button("画幅").performClick()
@@ -290,7 +291,7 @@ class FinderUiTest {
     @Test fun colorToolbarAppliesAndClearsWithoutCameraPermission() = launch {
         button("色彩").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("清透").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("黑白"))
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(1 + LutEntry.defaults.keys.indexOf("mono"))
         button("黑白").performScrollTo().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("按住对比").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("调色强度").assertExists()

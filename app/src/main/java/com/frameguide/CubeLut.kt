@@ -124,6 +124,17 @@ internal class CubeLut private constructor(
                 "film" -> floatArrayOf(.89f*r+.05f*y+.07f, .83f*g+.09f*y+.051f, .78f*b+.05f*y+.09f)
                 "cinema" -> floatArrayOf(1.06f*r+.16f*y-.11f, g+.035f-.04f*y, b+.12f-.24f*y)
                 "mono" -> floatArrayOf(gray,gray,gray)
+                "peach" -> floatArrayOf(.93f*r+.07f*y+.065f, .83f*g+.14f*y+.032f, .85f*b+.11f*y+.06f)
+                "dusk" -> floatArrayOf(1.08f*r+.08f*y, .94f*g+.035f*y, .82f*b+.105f-.13f*y)
+                "glacier" -> floatArrayOf(.83f*r+.10f*y, .89f*g+.09f*y+.03f, .98f*b+.085f)
+                "jade" -> floatArrayOf(.86f*r+.14f*y-.035f, 1.07f*g-.03f*y, .81f*b+.09f*y+.045f)
+                "milk" -> floatArrayOf(.74f*r+.13f*y+.15f, .74f*g+.13f*y+.13f, .71f*b+.13f*y+.12f)
+                "amber" -> floatArrayOf(.53f*r+.57f*y+.032f, .49f*g+.48f*y+.016f, .33f*b+.42f*y+.035f)
+                "ink" -> {
+                    val v = (y-.48f)*1.43f+.47f
+                    floatArrayOf(v,v,v+.025f*(1-y))
+                }
+                "night" -> floatArrayOf(1.23f*r-.085f, 1.09f*g-.115f, 1.19f*b+.08f-.12f*y)
                 else -> error("未知预设")
             }
         }
