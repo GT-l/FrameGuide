@@ -171,10 +171,16 @@ internal class VideoSession(
         val order = listOf(ClipQuality.UHD, ClipQuality.FHD, ClipQuality.HD)
         for (quality in order.drop(order.indexOf(s.quality).coerceAtLeast(0))) {
             if (!runCatching { caps.isQualitySupported(quality.quality, DynamicRange.SDR) }.getOrDefault(false)) continue
-            val rate = runCatching {
-                caps.getProfiles(quality.quality, DynamicRange.SDR)?.defaultVideoProfile?.frameRate
-            }.getOrNull() ?: 0
-            val fps = if (rate in 1 until s.fps) (if (rate >= 30) 30 else rate) else s.fps
+            // 同一档位可以有多个帧率配置，取最高帧率而不是默认那一档，否则 4K 60fps 会被误判成 30fps。
+            val rates = runCatching {
+                caps.getProfiles(quality.quality, DynamicRange.SDR)?.videoProfiles?.map { it.frameRate }
+            }.getOrNull().orEmpty()
+            val rate = rates.maxOrNull() ?: 0
+            val fps = when {
+                rate <= 0 || rate >= s.fps -> s.fps
+                rate >= 30 -> 30
+                else -> rate
+            }
             return s.copy(quality = quality, fps = fps)
         }
         return s

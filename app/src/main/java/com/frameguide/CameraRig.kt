@@ -166,7 +166,10 @@ internal fun CameraRig.bindTo(
     )
 }
 
-@Composable internal fun CameraTray(rig: CameraRig, live: Boolean, onLive: (Boolean) -> Unit, done: () -> Unit) {
+@Composable internal fun CameraTray(
+    rig: CameraRig, live: Boolean, onLive: (Boolean) -> Unit,
+    photo: PhotoSpec, onPhoto: (PhotoSpec) -> Unit, info: PhotoInfo, done: () -> Unit
+) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (rig.limits.hasFlash) {
             Strip {
@@ -192,6 +195,31 @@ internal fun CameraRig.bindTo(
         Choice("实况照片", live) { onLive(it) }
         Note(if (live) "快门后继续录制约 1 秒，与原图合成动态照片，成片另存一张。"
             else "开启后照片会额外保存一段动态照片。")
+        SectionLabel("拍照规格")
+        Choice("高像素输出", photo.highRes) { onPhoto(photo.copy(highRes = it)) }
+        if (info.limits.raw || info.limits.hdr) {
+            Strip {
+                Text("格式", color = secondaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Segment("JPEG", !photo.raw && !photo.hdr) { onPhoto(photo.copy(raw = false, hdr = false)) }
+                if (info.limits.hdr) Segment("HDR", photo.hdr) { onPhoto(photo.copy(raw = false, hdr = true)) }
+                if (info.limits.raw) Segment("RAW", photo.raw) { onPhoto(photo.copy(raw = true, hdr = false)) }
+            }
+        }
+        if (info.limits.lenses.size > 1) {
+            Strip {
+                Text("镜头", color = secondaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                for (lens in info.limits.lenses) {
+                    Segment(lens.label, photo.lens == lens.key) { onPhoto(photo.copy(lens = lens.key)) }
+                }
+            }
+        }
+        Note(buildString {
+            append(if (photo.highRes) "按镜头支持的最高分辨率保存，保存和调色更慢。"
+                else "开启高像素后按镜头支持的最高分辨率保存。")
+            if (photo.raw) append(" RAW 会额外存一张 DNG。")
+            if (photo.hdr) append(" HDR 照片带增益图，部分应用只显示基础图。")
+            if (info.actual.isNotEmpty()) append(" 当前输出 ${info.actual}。")
+        })
         TextButton(done) { Text("完成") }
     }
 }

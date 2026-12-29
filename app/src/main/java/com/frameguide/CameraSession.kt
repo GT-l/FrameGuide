@@ -2,6 +2,7 @@ package com.frameguide
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.graphics.ImageFormat
 import java.io.File
 import android.media.MediaMetadataRetriever
 import android.os.PowerManager
@@ -14,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
@@ -22,6 +24,7 @@ import androidx.camera.core.MirrorMode
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.AspectRatio
+import androidx.camera.core.UseCase
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
@@ -60,6 +63,8 @@ internal class CameraSession(
     private val zoom: CameraZoom,
     private val rig: CameraRig,
     private val live: Boolean,
+    private val photo: PhotoSpec,
+    private val photoInfo: PhotoInfo,
     initialGrade: Grade?,
     private val onPreviewFailure: () -> Unit,
     private val onSaving: (Boolean) -> Unit,
@@ -97,7 +102,10 @@ internal class CameraSession(
         onAlignment(null)
     }
     private val preview = Preview.Builder().build()
-    private val capture = ImageCapture.Builder().build()
+    /** 绑定时按拍照规格创建；绑定失败会逐级回退到默认规格。 */
+    private var capture: ImageCapture? = null
+    /** 当前绑定是否同时输出 RAW。 */
+    private var rawCapture = false
     private val analysis = ImageAnalysis.Builder()
         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
         .build()
@@ -147,15 +155,36 @@ internal class CameraSession(
     }
 
     private fun bind(cameraProvider: ProcessCameraProvider) {
-        val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        if (!cameraProvider.hasCamera(selector)) {
+        val base = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        if (!cameraProvider.hasCamera(base)) {
             onStatus(false, "未找到此镜头，请切换相机")
             return
         }
         provider = cameraProvider
+        // 镜头与输出格式都按设备实际能力落规格，不支持的项逐项退回。
+        val lenses = PhotoCapability.lenses(cameraProvider, front)
+        var spec = photo.normalized()
+        var selector = base
+        if (spec.lens.isNotEmpty()) {
+            val chosen = PhotoCapability.selector(base, spec.lens)
+            if (lenses.none { it.key == spec.lens } ||
+                !runCatching { cameraProvider.hasCamera(chosen) }.getOrDefault(false)) {
+                spec = spec.copy(lens = "")
+                message("所选镜头不可用，已改用默认镜头")
+            } else selector = chosen
+        }
+        val info = runCatching { cameraProvider.getCameraInfo(selector) }.getOrNull()
+            ?: runCatching { cameraProvider.getCameraInfo(base) }.getOrNull()
+        val formats = info?.let {
+            runCatching { ImageCapture.getImageCaptureCapabilities(it).supportedOutputFormats }.getOrNull()
+        } ?: emptySet()
+        val canRaw = formats.contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+        val canHdr = formats.contains(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
+        if (spec.raw && !canRaw) { spec = spec.copy(raw = false); message("当前镜头不支持 RAW，已按 JPEG 保存") }
+        if (spec.hdr && !canHdr) { spec = spec.copy(hdr = false); message("当前镜头不支持 HDR 照片，已按 JPEG 保存") }
+        photoInfo.limits = PhotoLimits(canRaw, canHdr, lenses)
         val rotation = view.display.rotation
         preview.targetRotation = rotation
-        capture.targetRotation = rotation
         analysis.targetRotation = rotation
         preview.setSurfaceProvider(view.surfaceProvider)
         val width = view.width
@@ -217,32 +246,46 @@ internal class CameraSession(
                 }
             }
         ))
-        if (live) {
-            val rec = Recorder.Builder()
+        // 绑定失败时逐级回退：先去掉高像素/RAW/HDR，再去掉实况照片，最后退回默认规格。
+        val attempts = listOf(
+            spec to live,
+            spec.copy(highRes = false, raw = false, hdr = false) to live,
+            PhotoSpec() to false
+        )
+        var bound: Camera? = null
+        for ((candidate, withVideo) in attempts) {
+            val cap = PhotoCapability.capture(candidate)
+            cap.targetRotation = rotation
+            val rec = if (withVideo) Recorder.Builder()
                 .setQualitySelector(QualitySelector.from(Quality.HD,
                     FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
-                .setAspectRatio(AspectRatio.RATIO_4_3).build()
-            recorder = rec
-            video = VideoCapture.Builder(rec).setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY).build()
+                .setAspectRatio(AspectRatio.RATIO_4_3).build() else null
+            val vid = rec?.let { VideoCapture.Builder(it).setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY).build() }
+            val group = UseCaseGroup.Builder()
+                .setViewPort(checkNotNull(view.viewPort))
+                .addUseCase(preview).addUseCase(analysis).addUseCase(cap)
+                .apply { lut?.let { addEffect(it.effect) }; vid?.let { addUseCase(it) } }
+                .build()
+            val camera = runCatching { cameraProvider.bindToLifecycle(owner, selector, group) }.getOrNull()
+            if (camera != null) {
+                capture = cap
+                recorder = rec
+                video = vid
+                rawCapture = candidate.raw
+                bound = camera
+                if (candidate != spec) message("当前镜头不支持该拍照规格，已改用默认规格")
+                if (live && !withVideo) message("当前镜头不支持实况照片，已关闭")
+                break
+            }
+            runCatching { cameraProvider.unbindAll() }
         }
-        fun group() = UseCaseGroup.Builder()
-            .setViewPort(checkNotNull(view.viewPort))
-            .addUseCase(preview).addUseCase(analysis).addUseCase(capture)
-            .apply { lut?.let { addEffect(it.effect) }; video?.let { addUseCase(it) } }
-            .build()
-        val camera = try {
-            cameraProvider.bindToLifecycle(owner, selector, group())
-        } catch (e: Exception) {
-            if (video == null) throw e
-            video = null
-            recorder = null
-            message("当前镜头不支持实况照片，已关闭")
-            cameraProvider.bindToLifecycle(owner, selector, group())
-        }
+        val camera = bound ?: throw IllegalStateException("相机绑定失败")
         detachZoom = zoom.bind(camera,main) { zoomSettledMs = SystemClock.elapsedRealtime() }
-        detachRig = rig.bindTo(camera,capture,width,height,main)
+        detachRig = rig.bindTo(camera, checkNotNull(capture), width, height, main)
         states = camera.cameraInfo.cameraState
         states?.observe(owner, observer)
+        photoInfo.actual = runCatching { capture?.resolutionInfo?.resolution }.getOrNull()
+            ?.let { "${it.width}×${it.height}" } ?: ""
     }
 
     private fun deliver(frame: FrameResult, match: Pair<SceneTracker, Alignment>?, cost: AnalysisCost) {
@@ -270,8 +313,14 @@ internal class CameraSession(
             message("无法创建照片，请检查存储空间")
             return
         }
-        val out = ImageCapture.OutputFileOptions.Builder(file)
-            .setMetadata(ImageCapture.Metadata().apply { isReversedHorizontal = front }).build()
+        val cap = capture ?: return
+        val metadata = ImageCapture.Metadata().apply { isReversedHorizontal = front }
+        val out = ImageCapture.OutputFileOptions.Builder(file).setMetadata(metadata).build()
+        val raw = if (rawCapture) try { File.createTempFile("raw-", ".dng", context.cacheDir) }
+            catch (_: Exception) { null } else null
+        val rawOut = raw?.let { ImageCapture.OutputFileOptions.Builder(it).setMetadata(metadata).build() }
+        var rawSettled = raw == null
+        var jpegSaved = false
         saving = true
         onSaving(true)
         fun finish(text: String) {
@@ -297,15 +346,47 @@ internal class CameraSession(
                     else "保存失败，请检查存储空间")
             } finally { motion?.delete() }
         }
+        /** DNG 单独落盘，失败只提示，不影响这一张照片。 */
+        fun saveRaw() {
+            if (rawSettled) return
+            rawSettled = true
+            val source = raw ?: return
+            // 拷贝几十 MB 的 DNG 放到 IO 线程，不占用姿势分析线程。
+            Dispatchers.IO.asExecutor().execute {
+                val ok = runCatching { publishRaw(context.contentResolver, source) }.getOrDefault(false)
+                source.delete()
+                if (!ok) main.execute { if (!closed) message("RAW 保存失败") }
+            }
+        }
+        fun dropRaw() {
+            if (rawSettled) return
+            rawSettled = true
+            raw?.delete()
+        }
         // 照片回调在 IO 线程，统一回到主线程再推进状态机。
         val shoot: ((() -> Unit), (() -> Unit)) -> Unit = { onSaved, onError ->
-            if (closed) onError()
+            if (closed) { dropRaw(); onError() }
             else try {
-                capture.takePicture(out, Dispatchers.IO.asExecutor(), object : ImageCapture.OnImageSavedCallback {
-                    override fun onImageSaved(result: ImageCapture.OutputFileResults) { main.execute(onSaved) }
-                    override fun onError(exception: ImageCaptureException) { main.execute(onError) }
-                })
-            } catch (_: Exception) { onError() }
+                val callback = object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                        main.execute {
+                            if (result.imageFormat == ImageFormat.RAW_SENSOR) saveRaw()
+                            else { jpegSaved = true; onSaved() }
+                        }
+                    }
+                    override fun onError(exception: ImageCaptureException) {
+                        main.execute {
+                            // JPEG 已经落盘时，迟到的 RAW 失败不牵连照片。
+                            if (jpegSaved) { dropRaw(); if (!closed) message("RAW 保存失败") }
+                            else { dropRaw(); onError() }
+                        }
+                    }
+                }
+                val io = Dispatchers.IO.asExecutor()
+                // 同时输出 RAW 时必须给两个输出：第一个存 RAW，第二个存 JPEG。
+                if (rawOut != null) cap.takePicture(rawOut, out, io, callback)
+                else cap.takePicture(out, io, callback)
+            } catch (_: Exception) { dropRaw(); onError() }
         }
         val liveShot = if (live) startLive(
             context, file, shoot,
@@ -520,9 +601,8 @@ internal class CameraSession(
         detachRig = null
         states?.removeObserver(observer)
         analysis.clearAnalyzer()
-        val bound = video
-        if (bound == null) provider?.unbind(preview, analysis, capture)
-        else provider?.unbind(preview, analysis, capture, bound)
+        val uses = listOfNotNull<UseCase>(preview, analysis, capture, video).toTypedArray()
+        if (uses.isNotEmpty()) runCatching { provider?.unbind(*uses) }
         lut?.close()
     }
 }

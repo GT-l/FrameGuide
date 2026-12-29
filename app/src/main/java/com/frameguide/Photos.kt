@@ -103,6 +103,25 @@ internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, li
         }
     }
 
+/** DNG 单独落盘到同一个相册目录，失败时清掉半成品。 */
+internal fun publishRaw(resolver: ContentResolver, raw: File): Boolean {
+    if (raw.length() <= 0) return false
+    val values = ContentValues().apply {
+        put(Media.DISPLAY_NAME, "FrameGuide_${System.currentTimeMillis()}_raw.dng")
+        put(Media.MIME_TYPE, "image/x-adobe-dng")
+        put(Media.RELATIVE_PATH, "Pictures/FrameGuide")
+        put(Media.IS_PENDING, 1)
+    }
+    val uri = runCatching { resolver.insert(Media.EXTERNAL_CONTENT_URI, values) }.getOrNull() ?: return false
+    return try {
+        checkNotNull(resolver.openOutputStream(uri)).use { out -> raw.inputStream().use { it.copyTo(out) } }
+        resolver.update(uri, ContentValues().apply { put(Media.IS_PENDING, 0) }, null, null) == 1
+    } catch (e: Exception) {
+        runCatching { resolver.delete(uri, null, null) }
+        false
+    }
+}
+
 /**
  * 返回调色后的位图。GPU 可用时返回新的位图（调用方负责回收原图），
  * 否则在可写副本上按条带处理并返回该副本，避免为整幅图多建一份 IntArray。

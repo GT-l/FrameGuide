@@ -94,6 +94,8 @@ class MainActivity : ComponentActivity() {
         }
         val rig = remember { CameraRig(message = ::message) }
         var livePhoto by remember { mutableStateOf(false) }
+        var photoSpec by remember { mutableStateOf(PhotoSpec()) }
+        val photoInfo = remember { PhotoInfo() }
         val rotation = observeRotation(photoView, binding != null, s)
         SpeakCountdown(this, s, binding != null)
         val metrics = monitor(s, binding != null && !video && allowed)
@@ -113,10 +115,11 @@ class MainActivity : ComponentActivity() {
             lifecycle.addObserver(observer)
             onDispose { lifecycle.removeObserver(observer) }
         }
-        DisposableEffect(allowed, binding, s.viewport, s.front, rotation, color.selected != null, video, livePhoto) {
+        DisposableEffect(allowed, binding, s.viewport, s.front, rotation, color.selected != null, video, livePhoto, photoSpec) {
             s.error = ""
             if (!video && allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
                 s.session = CameraSession(this@MainActivity, photoView, worker.executor, reader, s.front, s.zoom, rig, livePhoto,
+                    photoSpec, photoInfo,
                     initialGrade = color.preview, onPreviewFailure = {
                         color.reset()
                         message("此设备暂时无法预览调色，已恢复原色拍摄")
@@ -185,8 +188,10 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.IO) {
                 UpdateInstaller.cleanupDownloadedApks(applicationContext)
                 val cutoff = System.currentTimeMillis() - 3600000
-                cacheDir.listFiles()?.filter { (it.name.startsWith("shot-") || it.name.startsWith("crop-")) && it.extension == "jpg" &&
-                    it.lastModified() < cutoff }?.forEach { it.delete() }
+                cacheDir.listFiles()?.filter { file ->
+                    listOf("shot-", "crop-", "raw-", "live-", "motion-").any { file.name.startsWith(it) } &&
+                        file.lastModified() < cutoff
+                }?.forEach { it.delete() }
             }
         }
         val pick = rememberLauncherForActivityResult(PhotoPicker()) { uri ->
@@ -302,7 +307,8 @@ class MainActivity : ComponentActivity() {
                         open(Menu.FRAME); openCustom = custom
                     },::finishTools)
                     ToolTray.ADJUST -> PoseAdjustments(s,::finishTools)
-                    ToolTray.CAMERA -> CameraTray(rig,livePhoto,{ livePhoto = it },::finishTools)
+                    ToolTray.CAMERA -> CameraTray(rig,livePhoto,{ livePhoto = it },
+                        photoSpec,{ photoSpec = it.normalized() },photoInfo,::finishTools)
                     is Mode -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         if (s.ready && s.zoom.available) {
                             if (unlocked && s.seconds == 0) ZoomBar(s.zoom)
