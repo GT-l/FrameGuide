@@ -107,7 +107,8 @@ import androidx.compose.ui.unit.*
 
 @Composable internal fun FinderTools(
     s: Studio, color: ColorState, frame: FrameSettings, quick: Boolean,
-    open: (Menu) -> Unit, ratio: () -> Unit, palette: () -> Unit
+    open: (Menu) -> Unit, ratio: () -> Unit, palette: () -> Unit,
+    camera: Boolean = false, rig: CameraRig? = null, toggleCamera: () -> Unit = {}
 ) {
     val canTime = (s.mode == Mode.FRAME && !s.free) || (s.mode == Mode.POSE && !s.template?.joints.isNullOrEmpty())
     SymbolButton(Mark.TIMER,"自拍",s.seconds > 0,enabled = canTime && !s.saving && !s.loading) {
@@ -122,6 +123,7 @@ import androidx.compose.ui.unit.*
         }
     }
     SymbolButton(Mark.PALETTE,"色彩",color.opened || color.selected != null,action = palette)
+    SymbolButton(Mark.CAMERA,"相机",camera || rig?.adjusted == true,action = toggleCamera)
     SymbolButton(Mark.STACK,"摄影配方",enabled = !s.loading && !s.saving && !color.busy) { open(Menu.RECIPES) }
     SymbolButton(Mark.SETTINGS,"更多") { open(Menu.TOOLS) }
 }
@@ -172,10 +174,11 @@ import androidx.compose.ui.unit.*
 
 @Composable internal fun AnimatedTray(key: Tray, content: @Composable (Tray) -> Unit) {
     AnimatedContent(key,transitionSpec = {
-        (fadeIn(tween(170)) + slideInVertically(tween(210)) { it/5 })
-            .togetherWith(fadeOut(tween(100))).using(SizeTransform(clip = true) { _,_ -> tween(200) })
+        (fadeIn(tween(Motion.quick)) + slideInVertically(tween(Motion.base)) { it/5 })
+            .togetherWith(fadeOut(tween(100))).using(SizeTransform(clip = true) { _,_ -> tween(Motion.base) })
     },contentAlignment = Alignment.BottomCenter,label = "camera tools") { name ->
-        if (name is Mode) Box(Modifier.heightIn(min = 54.dp),contentAlignment = Alignment.Center) { content(name) }
+        if (name is Mode || name == VideoTray.NONE)
+            Box(Modifier.heightIn(min = 54.dp),contentAlignment = Alignment.Center) { content(name) }
         else Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()
             .heightIn(max = if (LocalConfiguration.current.screenHeightDp < 450) 176.dp else 248.dp)
             .background(Color(0xf21a1b1f),RoundedCornerShape(22.dp))

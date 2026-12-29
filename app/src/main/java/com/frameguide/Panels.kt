@@ -378,9 +378,10 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
 }
 
 @Composable private fun PoseSymbol(template: Template) {
+    val current by rememberUpdatedState(template)
     Canvas(Modifier.size(56.dp,72.dp).background(ink,RoundedCornerShape(12.dp)).padding(5.dp)) {
-        fun point(i: Int) = template.joints[i].let { androidx.compose.ui.geometry.Offset(it.x*size.width,it.y*size.height) }
-        for ((a,b) in links) if (template.joints[a].confidence > .5f && template.joints[b].confidence > .5f) {
+        fun point(i: Int) = current.joints[i].let { androidx.compose.ui.geometry.Offset(it.x*size.width,it.y*size.height) }
+        for ((a,b) in links) if (current.joints[a].confidence > .5f && current.joints[b].confidence > .5f) {
             drawLine(gold,point(a),point(b),1.5.dp.toPx())
             drawCircle(Color.White,1.55.dp.toPx(),point(b))
         }

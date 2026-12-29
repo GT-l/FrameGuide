@@ -1,0 +1,197 @@
+package com.frameguide
+
+import androidx.camera.core.Camera
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+internal enum class FlashChoice(val label: String, val mode: Int) {
+    OFF("关", ImageCapture.FLASH_MODE_OFF),
+    AUTO("自动", ImageCapture.FLASH_MODE_AUTO),
+    ON("开", ImageCapture.FLASH_MODE_ON)
+}
+
+internal data class RigLimits(
+    val hasFlash: Boolean = false,
+    val evRange: IntRange = 0..0,
+    val evStep: Float = 0f,
+    val canFocus: Boolean = false
+)
+
+/** 手动相机能力：闪光、常亮补光、曝光补偿与点按对焦。状态只在主线程读写。 */
+internal class CameraRig(
+    private val changed: () -> Unit = {},
+    private val message: (String) -> Unit = {}
+) {
+    var flash by mutableStateOf(FlashChoice.OFF)
+        private set
+    var torch by mutableStateOf(false)
+        private set
+    var ev by mutableIntStateOf(0)
+        private set
+    var limits by mutableStateOf(RigLimits())
+        private set
+    var focusing by mutableStateOf(false)
+        private set
+    private var token: Any? = null
+    private var applyFlash: ((Int) -> Unit)? = null
+    private var applyTorch: ((Boolean) -> Unit)? = null
+    private var applyEv: ((Int) -> Unit)? = null
+    private var applyFocus: ((Float, Float) -> Boolean)? = null
+
+    val evSupported get() = limits.evStep > 0f && limits.evRange.last > limits.evRange.first
+    val evLabel: String get() = if (!evSupported) "自动曝光"
+        else String.format(Locale.ROOT, "%+.1f EV", ev * limits.evStep)
+    val adjusted get() = flash != FlashChoice.OFF || torch || ev != 0
+
+    fun attach(
+        limits: RigLimits,
+        flash: (Int) -> Unit,
+        torch: (Boolean) -> Unit,
+        ev: (Int) -> Unit,
+        focus: (Float, Float) -> Boolean
+    ): () -> Unit {
+        val mine = Any()
+        token = mine
+        this.limits = limits
+        applyFlash = flash
+        applyTorch = torch
+        applyEv = ev
+        applyFocus = focus
+        this.ev = this.ev.coerceIn(limits.evRange)
+        if (!limits.hasFlash) { this.flash = FlashChoice.OFF; this.torch = false }
+        push()
+        return {
+            if (token === mine) {
+                token = null
+                applyFlash = null
+                applyTorch = null
+                applyEv = null
+                applyFocus = null
+                focusing = false
+            }
+        }
+    }
+
+    private fun push() {
+        // 没有闪光灯的镜头不推闪光与补光，避免对不支持的硬件下发指令。
+        if (limits.hasFlash) {
+            applyFlash?.invoke(flash.mode)
+            applyTorch?.invoke(torch)
+        }
+        applyEv?.invoke(ev)
+    }
+
+    fun chooseFlash(choice: FlashChoice) {
+        if (!limits.hasFlash) { message("当前镜头没有闪光灯"); return }
+        flash = choice
+        applyFlash?.invoke(choice.mode)
+        changed()
+    }
+
+    fun switchTorch(on: Boolean) {
+        if (!limits.hasFlash) { message("当前镜头没有补光灯"); return }
+        torch = on
+        applyTorch?.invoke(on)
+        changed()
+    }
+
+    fun adjustEv(index: Int) {
+        val value = index.coerceIn(limits.evRange)
+        if (value == ev) return
+        ev = value
+        applyEv?.invoke(value)
+        changed()
+    }
+
+    /** x、y 为预览视图内的归一化坐标。 */
+    fun focus(x: Float, y: Float) {
+        val action = applyFocus
+        if (action == null || !limits.canFocus) { message("当前镜头不支持点按对焦"); return }
+        focusing = true
+        changed()
+        if (!action(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))) { focusing = false; changed() }
+    }
+
+    fun focusSettled() {
+        if (!focusing) return
+        focusing = false
+        changed()
+    }
+}
+
+/** 读取镜头能力并把当前设置推给 CameraX。返回解绑函数。 */
+internal fun CameraRig.bindTo(
+    camera: Camera, capture: ImageCapture, viewWidth: Int, viewHeight: Int, main: Executor
+): () -> Unit {
+    val info = camera.cameraInfo
+    val state = info.exposureState
+    val supported = state.isExposureCompensationSupported
+    val range = if (supported) state.exposureCompensationRange.lower..state.exposureCompensationRange.upper else 0..0
+    val step = if (supported) state.exposureCompensationStep.toFloat() else 0f
+    val width = viewWidth.coerceAtLeast(1).toFloat()
+    val height = viewHeight.coerceAtLeast(1).toFloat()
+    val factory = SurfaceOrientedMeteringPointFactory(width, height)
+    fun action(x: Float, y: Float) = FocusMeteringAction.Builder(
+        factory.createPoint(x * width, y * height),
+        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+    ).setAutoCancelDuration(4, TimeUnit.SECONDS).build()
+    val canFocus = runCatching { info.isFocusMeteringSupported(action(.5f, .5f)) }.getOrDefault(false)
+    return attach(
+        RigLimits(info.hasFlashUnit(), range, step, canFocus),
+        flash = { capture.flashMode = it },
+        torch = { on -> camera.cameraControl.enableTorch(on) },
+        ev = { camera.cameraControl.setExposureCompensationIndex(it) },
+        focus = { x, y ->
+            camera.cameraControl.startFocusAndMetering(action(x, y))
+                .addListener({ focusSettled() }, main)
+            true
+        }
+    )
+}
+
+@Composable internal fun CameraTray(rig: CameraRig, live: Boolean, onLive: (Boolean) -> Unit, done: () -> Unit) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (rig.limits.hasFlash) {
+            Strip {
+                Text("闪光", color = secondaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                for (choice in FlashChoice.entries) Segment(choice.label, rig.flash == choice) { rig.chooseFlash(choice) }
+            }
+            Choice("常亮补光", rig.torch) { rig.switchTorch(it) }
+        } else Note("当前镜头没有闪光灯或补光灯")
+        if (rig.evSupported) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(rig.evLabel, color = gold, fontSize = 14.sp)
+                Slider(
+                    rig.ev.toFloat(), { rig.adjustEv(it.roundToInt()) },
+                    Modifier.weight(1f).padding(horizontal = 8.dp)
+                        .semantics { contentDescription = "曝光补偿" },
+                    valueRange = rig.limits.evRange.first.toFloat()..rig.limits.evRange.last.toFloat(),
+                    steps = (rig.limits.evRange.last - rig.limits.evRange.first - 1).coerceAtLeast(0)
+                )
+                TextButton({ rig.adjustEv(0) }, enabled = rig.ev != 0) { Text("复位") }
+            }
+        } else Note("当前镜头不支持曝光补偿")
+        Note(if (rig.limits.canFocus) "点按取景画面可对焦并测光" else "当前镜头不支持点按对焦")
+        Choice("实况照片", live) { onLive(it) }
+        Note(if (live) "快门后继续录制约 1 秒，与原图合成动态照片，成片另存一张。"
+            else "开启后照片会额外保存一段动态照片。")
+        TextButton(done) { Text("完成") }
+    }
+}

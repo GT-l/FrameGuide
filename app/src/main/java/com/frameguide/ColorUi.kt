@@ -39,9 +39,11 @@ import kotlin.math.roundToInt
             ?: LutEntry.chart.map { it or (255 shl 24) }
         rgb.map { Color(it) }
     }
+    // 色卡尺寸固定，换了色表也要重画，绘制里读状态。
+    val current by rememberUpdatedState(palette)
     Canvas(modifier.clip(RoundedCornerShape(11.dp))) {
         val w = size.width; val h = size.height
-        val p = palette
+        val p = current
         drawRect(Brush.verticalGradient(listOf(p[5],p[0],p[1]),endY = .64f*h))
         drawCircle(p[6],w*.112f,Offset(w*.68f,h*.38f))
         fun hill(c: Color, vararg points: Float) {
@@ -61,6 +63,50 @@ import kotlin.math.roundToInt
             drawLine(p[6].copy(alpha=.75f),Offset(w*(.59f+.014f*it),y),Offset(w*(.75f-.01f*it),y),h*.013f)
         }
         hill(p[11],0f,.43f,.23f,.71f,.52f,.78f,.17f,.82f,.49f,1f,1f,1f)
+    }
+}
+
+@Composable private fun StyleStrip(state: ColorState) {
+    val entries = remember(state.entries) { state.entries.sortedByDescending { it.favorite } }
+    val list = rememberLazyListState()
+    LaunchedEffect(state.selected,entries) {
+        val index = entries.indexOfFirst { it.id == state.selected }+1
+        if (index == 0 || list.layoutInfo.visibleItemsInfo.none { it.index == index })
+            list.animateScrollToItem((index-1).coerceAtLeast(0))
+    }
+    LazyRow(Modifier.fillMaxWidth(),state = list,horizontalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp)) {
+        item("original") { StyleTile(null,state) }
+        items(entries,key = {it.id}) { StyleTile(it,state) }
+    }
+}
+
+@Composable private fun StrengthRow(state: ColorState, note: String?) {
+    if (note != null) Note(note)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp),verticalAlignment = Alignment.CenterVertically) {
+        Text("${(state.strength*100).roundToInt()}%",color = gold,fontSize = 14.sp)
+        Slider(state.strength,{ state.strength = it },Modifier.weight(1f).padding(horizontal = 8.dp)
+            .semantics { contentDescription = "调色强度" })
+        Text(if (state.comparing) "原色预览" else "按住对比",
+            Modifier.background(Color(0xff37383c),RoundedCornerShape(16.dp))
+                .semantics { onClick("切换原色对比") { state.comparing = !state.comparing; true } }
+                .pointerInput(state) {
+                    detectTapGestures(onPress = {
+                        state.comparing = true
+                        try { tryAwaitRelease() } finally { state.comparing = false }
+                    })
+                }.padding(12.dp),color = Color.White,fontSize = 13.sp)
+    }
+}
+
+/** 录像页的色彩条：风格、强度与原色对比，不含参考配色与导入。 */
+@Composable internal fun VideoColorBar(state: ColorState, done: () -> Unit) {
+    DisposableEffect(state) { onDispose { state.comparing = false } }
+    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    StyleStrip(state)
+    if (state.selected != null) StrengthRow(state,null)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
+        TextButton(done) { Text("完成") }
     }
 }
 
@@ -88,34 +134,9 @@ import kotlin.math.roundToInt
         }
         return
     }
-    val entries = remember(state.entries) { state.entries.sortedByDescending { it.favorite } }
-    val list = rememberLazyListState()
-    LaunchedEffect(state.selected,entries) {
-        val index = entries.indexOfFirst { it.id == state.selected }+1
-        if (index == 0 || list.layoutInfo.visibleItemsInfo.none { it.index == index })
-            list.animateScrollToItem((index-1).coerceAtLeast(0))
-    }
-    LazyRow(Modifier.fillMaxWidth(),state = list,horizontalArrangement = Arrangement.spacedBy(6.dp),
-        contentPadding = PaddingValues(horizontal = 6.dp)) {
-        item("original") { StyleTile(null,state) }
-        items(entries,key = {it.id}) { StyleTile(it,state) }
-    }
+    StyleStrip(state)
     if (state.selected != null) {
-        if (output == PhotoOutput.ORIGINAL) Note("仅保存原图，调色只用于预览")
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp),verticalAlignment = Alignment.CenterVertically) {
-            Text("${(state.strength*100).roundToInt()}%",color = gold,fontSize = 14.sp)
-            Slider(state.strength,{ state.strength = it },Modifier.weight(1f).padding(horizontal = 8.dp)
-                .semantics { contentDescription = "调色强度" })
-            Text(if (state.comparing) "原色预览" else "按住对比",
-                Modifier.background(Color(0xff37383c),RoundedCornerShape(16.dp))
-                    .semantics { onClick("切换原色对比") { state.comparing = !state.comparing; true } }
-                    .pointerInput(state) {
-                        detectTapGestures(onPress = {
-                            state.comparing = true
-                            try { tryAwaitRelease() } finally { state.comparing = false }
-                        })
-                    }.padding(12.dp),color = Color.White,fontSize = 13.sp)
-        }
+        StrengthRow(state,if (output == PhotoOutput.ORIGINAL) "仅保存原图，调色只用于预览" else null)
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceEvenly) {

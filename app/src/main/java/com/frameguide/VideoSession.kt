@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.util.Range
 import android.widget.Toast
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -50,6 +51,24 @@ internal class ClipState {
     fun finish() { phase = ClipPhase.IDLE }
 }
 
+internal enum class ClipQuality(val label: String, val quality: Quality) {
+    HD("720p", Quality.HD), FHD("1080p", Quality.FHD), UHD("4K", Quality.UHD)
+}
+
+/** 录像规格。画质、帧率或防抖不受支持时回退到默认值。 */
+internal data class ClipSpec(
+    val quality: ClipQuality = ClipQuality.FHD,
+    val fps: Int = 30,
+    val stabilization: Boolean = false,
+    val audio: Boolean = false
+) {
+    val label: String get() = buildString {
+        append(quality.label).append(" · ").append(fps).append("fps")
+        if (stabilization) append(" · 防抖")
+        append(if (audio) " · 有声" else " · 静音")
+    }
+}
+
 internal fun videoValues(now: Long) = ContentValues().apply {
     put(MediaStore.Video.Media.DISPLAY_NAME,"FrameGuide_$now.mp4")
     put(MediaStore.Video.Media.MIME_TYPE,"video/mp4")
@@ -64,25 +83,27 @@ internal fun videoResult(error: Int, hasFile: Boolean): String = when {
     else -> "视频保存失败，请检查相册和存储空间"
 }
 
-/** 视频使用独立绑定，不占用拍照和姿态分析的输出流。全程不打开麦克风。 */
+/**
+ * 视频使用独立绑定，不占用拍照和姿态分析的输出流。
+ * 转屏只更新目标方向，不重建会话，因此录制不会因转屏中断。
+ */
 internal class VideoSession(
     private val owner: LifecycleOwner,
     private val view: PreviewView,
     private val front: Boolean,
     grade: Grade?,
-    private val zoom: CameraZoom
+    private val zoom: CameraZoom,
+    private val spec: ClipSpec,
+    private val audioGranted: Boolean,
+    private val message: (String) -> Unit
 ) {
     private var detachZoom: (() -> Unit)? = null
     private val app = view.context.applicationContext
     private val main = app.mainExecutor
     private val handler = Handler(Looper.getMainLooper())
-    private val preview = Preview.Builder().build()
-    private val recorder = Recorder.Builder()
-        .setQualitySelector(QualitySelector.fromOrderedList(listOf(Quality.HD,Quality.FHD),
-            FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)))
-        .build()
-    private val capture = VideoCapture.Builder(recorder)
-        .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY).build()
+    private var preview: Preview? = null
+    private var recorder: Recorder? = null
+    private var capture: VideoCapture<Recorder>? = null
     private val effect = grade?.let {
         LutPreview(it,video = true) { main.execute { fail("调色视频不可用，请切换原色重试") } }
     }
@@ -90,6 +111,9 @@ internal class VideoSession(
     private var cameraState: LiveData<CameraState>? = null
     private var active: Recording? = null
     private var closed = false
+    /** 实际生效的规格。档位达不到请求帧率时会降帧率，界面按这个显示。 */
+    var effective by mutableStateOf(spec)
+        private set
     private var streaming by mutableStateOf(false)
     private var open by mutableStateOf(false)
     val clip = ClipState()
@@ -122,30 +146,79 @@ internal class VideoSession(
         close()
     }
 
+    private fun build(s: ClipSpec) {
+        val rate = Range(s.fps,s.fps)
+        preview = Preview.Builder().setTargetFrameRate(rate)
+            .setPreviewStabilizationEnabled(s.stabilization).build()
+        val rec = Recorder.Builder()
+            .setQualitySelector(QualitySelector.from(s.quality.quality,
+                FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)))
+            .setAspectRatio(AspectRatio.RATIO_16_9).build()
+        recorder = rec
+        capture = VideoCapture.Builder(rec).setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+            .setTargetFrameRate(rate).setVideoStabilizationEnabled(s.stabilization).build()
+    }
+
+    /**
+     * 编码器档位达不到请求帧率时按档位降帧率。4K 60fps 在多数设备上只能录出 4K 30fps，
+     * 不处理的话界面会一直显示一个录不出来的规格。
+     */
+    private fun supported(source: ProcessCameraProvider, selector: CameraSelector, s: ClipSpec): ClipSpec {
+        val info = runCatching { source.getCameraInfo(selector) }.getOrNull() ?: return s
+        val caps = runCatching { Recorder.getVideoCapabilities(info) }.getOrNull() ?: return s
+        if (!runCatching { caps.isQualitySupported(s.quality.quality, DynamicRange.SDR) }.getOrDefault(false)) return s
+        val rate = runCatching {
+            caps.getProfiles(s.quality.quality, DynamicRange.SDR)?.defaultVideoProfile?.frameRate
+        }.getOrNull() ?: return s
+        if (rate <= 0 || rate >= s.fps) return s
+        return s.copy(fps = if (rate >= 30) 30 else rate)
+    }
+
+    private fun attach(source: ProcessCameraProvider, s: ClipSpec) {
+        provider = source
+        val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        check(source.hasCamera(selector)) { "no camera" }
+        val real = supported(source, selector, s)
+        if (real != s) message("当前镜头不支持 " + s.quality.label + " " + s.fps + "fps，已改用 "
+            + real.quality.label + " " + real.fps + "fps")
+        effective = real
+        build(real)
+        val p = checkNotNull(preview)
+        val c = checkNotNull(capture)
+        val rotation = view.display.rotation
+        p.targetRotation = rotation
+        c.targetRotation = rotation
+        p.setSurfaceProvider(view.surfaceProvider)
+        // 不使用视图视口：画幅由用例自身决定，转屏时无需重新绑定。
+        val group = UseCaseGroup.Builder()
+            .addUseCase(p).addUseCase(c)
+            .apply { effect?.let { addEffect(it.effect) } }.build()
+        val bound = source.bindToLifecycle(owner,selector,group)
+        detachZoom = zoom.bind(bound,main)
+        cameraState = bound.cameraInfo.cameraState
+        view.previewStreamState.observe(owner,stream)
+        cameraState?.observe(owner,camera)
+    }
+
     fun bind() {
         handler.postDelayed(timeout,12_000)
         val future = try { ProcessCameraProvider.getInstance(app) }
         catch (_: Exception) { fail("无法连接相机，请重试"); return }
         future.addListener({
             if (!closed) view.doOnLayout {
-                if (!closed) try {
-                    val source = future.get()
-                    provider = source
-                    val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                    val rotation = view.display.rotation
-                    preview.targetRotation = rotation
-                    capture.targetRotation = rotation
-                    preview.setSurfaceProvider(view.surfaceProvider)
-                    val group = UseCaseGroup.Builder()
-                        .setViewPort(checkNotNull(view.viewPort))
-                        .addUseCase(preview).addUseCase(capture)
-                        .apply { effect?.let { addEffect(it.effect) } }.build()
-                    val bound = source.bindToLifecycle(owner,selector,group)
-                    detachZoom = zoom.bind(bound,main)
-                    cameraState = bound.cameraInfo.cameraState
-                    view.previewStreamState.observe(owner,stream)
-                    cameraState?.observe(owner,camera)
-                } catch (_: Exception) {
+                if (closed) return@doOnLayout
+                val source = runCatching { future.get() }.getOrNull()
+                if (source == null) { fail("无法连接相机，请重试"); return@doOnLayout }
+                if (runCatching { attach(source,spec) }.isSuccess) return@doOnLayout
+                runCatching {
+                    detachZoom?.invoke()
+                    detachZoom = null
+                    source.unbindAll()
+                }
+                val fallback = ClipSpec()
+                if (spec != fallback && runCatching { attach(source,fallback) }.isSuccess) {
+                    message("当前镜头不支持该规格，已改用 1080p 30fps")
+                } else {
                     fail(if (effect == null) "此镜头暂不支持录像，请换镜头重试"
                         else "此镜头无法绑定调色，请切换原色重试")
                 }
@@ -153,14 +226,23 @@ internal class VideoSession(
         },main)
     }
 
+    /** 转屏时只更新方向，录制中的片段继续。 */
+    fun setRotation(rotation: Int) {
+        preview?.targetRotation = rotation
+        capture?.targetRotation = rotation
+    }
+
     fun start() {
-        if (!ready || !app.getSystemService(PowerManager::class.java).isInteractive ||
+        val rec = recorder
+        if (!ready || rec == null || !app.getSystemService(PowerManager::class.java).isInteractive ||
             app.getSystemService(KeyguardManager::class.java).isKeyguardLocked || !clip.begin()) return
         try {
             val output = MediaStoreOutputOptions.Builder(app.contentResolver,MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
                 .setContentValues(videoValues(System.currentTimeMillis())).build()
             handler.postDelayed(startTimeout,10_000)
-            active = recorder.prepareRecording(app,output).start(main) { event ->
+            val pending = rec.prepareRecording(app,output)
+            if (spec.audio && audioGranted) pending.withAudioEnabled()
+            active = pending.start(main) { event ->
                 when (event) {
                     is VideoRecordEvent.Start -> {
                         handler.removeCallbacks(startTimeout)
@@ -203,7 +285,9 @@ internal class VideoSession(
         detachZoom?.invoke()
         detachZoom = null
         cameraState?.removeObserver(camera)
-        provider?.unbind(preview,capture)
+        val p = preview
+        val c = capture
+        if (p != null && c != null) provider?.unbind(p,c)
         effect?.close()
     }
 }

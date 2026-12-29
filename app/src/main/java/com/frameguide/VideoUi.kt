@@ -1,27 +1,31 @@
 package com.frameguide
 
 import android.content.res.Configuration
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import java.util.Locale
 import kotlin.math.roundToInt
+
+internal enum class VideoTray : Tray { NONE, COLOR, SPEC }
 
 internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     ClipPhase.IDLE -> "开始录像"
@@ -32,14 +36,19 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
 
 @Composable internal fun VideoFinder(
     owner: LifecycleOwner, view: PreviewView, binding: Any?, rotation: Int, front: Boolean,
-    grade: Grade?, name: String, zoom: CameraZoom, exit: () -> Unit
+    grade: Grade?, name: String, zoom: CameraZoom, spec: ClipSpec, audioGranted: Boolean,
+    onSpec: (ClipSpec) -> Unit, onFlip: () -> Unit, onAudio: () -> Unit,
+    colorBar: @Composable () -> Unit, exit: () -> Unit
 ) {
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    var original by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
-    val active = grade?.takeIf { !original && it.strength > 0f }
-    val session = remember(binding,rotation,wide,active,retry,zoom) {
-        if (binding == null) null else VideoSession(owner,view,front,active,zoom)
+    var tray by remember { mutableStateOf(VideoTray.NONE) }
+    val active = grade?.takeIf { it.strength > 0f }
+    // 方向与布局变化不参与会话标识，录制中转屏不会重建绑定。
+    val session = remember(binding,front,active,retry,zoom,spec,audioGranted) {
+        if (binding == null) null else VideoSession(owner,view,front,active,zoom,spec,audioGranted) {
+            Toast.makeText(view.context,it,Toast.LENGTH_SHORT).show()
+        }
     }
     DisposableEffect(session) {
         val listener = LifecycleEventObserver { _,event ->
@@ -52,10 +61,17 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             session?.close()
         }
     }
+    LaunchedEffect(session,rotation) { session?.setRotation(rotation) }
     val phase = session?.clip?.phase ?: ClipPhase.IDLE
     val busy = phase != ClipPhase.IDLE
     val error = session?.error.orEmpty()
-    BackHandler { if (busy) session?.stop() else exit() }
+    BackHandler {
+        when {
+            busy -> session?.stop()
+            tray != VideoTray.NONE -> tray = VideoTray.NONE
+            else -> exit()
+        }
+    }
     val style = if (active == null) "原色" else "$name · ${(active.strength*100).roundToInt()}%"
     val label = clipLabel(phase,session?.clip?.seconds ?: 0L)
     val hint = when {
@@ -64,42 +80,82 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
         phase == ClipPhase.RECORDING -> label.removePrefix("停止 ")
         phase == ClipPhase.FINISHING -> "正在保存视频…"
         session?.ready != true -> "正在连接相机…"
-        else -> "点红色按钮开始 · 转屏会结束录制"
+        else -> "点红色按钮开始 · 切后台会结束录制"
     }
     val canRecord = if (busy) phase != ClipPhase.FINISHING else session?.ready == true && !zoom.pending
-    Box(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
-        Box(Modifier.fillMaxSize().padding(horizontal = if (wide) 86.dp else 0.dp,
-                vertical = if (wide) 0.dp else 60.dp),contentAlignment = Alignment.Center) {
-            AndroidView({ view },Modifier.aspectRatio(if (wide) 16f/9 else 9f/16))
-            if (session?.ready == true && zoom.available && (phase == ClipPhase.IDLE || phase == ClipPhase.RECORDING)) {
-                Box(Modifier.fillMaxSize().finderGesture(zoom))
-                ZoomBar(zoom,Modifier.align(Alignment.BottomCenter).padding(bottom = if (wide) 8.dp else 48.dp))
+    CameraLayout(wide,
+        tools = {
+            SymbolButton(Mark.BACK,"返回拍照",enabled = !busy,action = exit)
+            SymbolButton(Mark.FLIP,if (front) "切后置" else "切前置",enabled = !busy,action = onFlip)
+            SymbolButton(Mark.PALETTE,"色彩",active = tray == VideoTray.COLOR || active != null,enabled = !busy) {
+                tray = if (tray == VideoTray.COLOR) VideoTray.NONE else VideoTray.COLOR
             }
-            Column(Modifier.align(Alignment.TopCenter).padding(top = if (wide) 58.dp else 12.dp),
+            SymbolButton(Mark.SETTINGS,"录像设置",active = tray == VideoTray.SPEC,enabled = !busy) {
+                tray = if (tray == VideoTray.SPEC) VideoTray.NONE else VideoTray.SPEC
+            }
+        },
+        finder = {
+            Box(Modifier.aspectRatio(if (wide) 16f/9 else 9f/16).clipToBounds().background(Color.Black)) {
+                AndroidView({ view },Modifier.fillMaxSize())
+                if (session?.ready == true && zoom.available && !busy) {
+                    Box(Modifier.fillMaxSize().finderGesture(zoom))
+                }
+            }
+        },
+        hints = {
+            Column(Modifier.align(Alignment.TopCenter).padding(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(hint,Modifier.background(if (busy) Color(0xffc32931) else Color(0xdd232326),CircleShape)
                     .padding(horizontal = 15.dp,vertical = 8.dp),color = Color.White,
                     fontSize = if (busy) 18.sp else 14.sp,fontWeight = FontWeight.SemiBold)
+                Text("$style · ${session?.effective?.label ?: spec.label}",Modifier.padding(top = 6.dp)
+                    .background(Color.Black.copy(.6f),CircleShape).padding(horizontal = 10.dp,vertical = 4.dp),
+                    color = secondaryText,fontSize = 12.sp)
                 if (error.isNotEmpty()) TextButton({ retry++ },enabled = !busy) { Text("重试") }
             }
-        }
-        Row(Modifier.fillMaxWidth().background(Color.Black.copy(.75f)).padding(horizontal = 7.dp,vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SymbolButton(Mark.BACK,"返回拍照",enabled = !busy,action = exit)
-            Glyph(Mark.SOUND_OFF,gold,16.dp)
-            Text("静音视频 · $style",Modifier.weight(1f),maxLines = 1,overflow = TextOverflow.Ellipsis,
-                color = Color.White,fontSize = 14.sp)
-            if (grade != null && grade.strength > 0f) {
-                TextButton({ original = !original },enabled = !busy) {
-                    Text(if (original) "恢复调色" else "切原色")
+        },
+        tray = {
+            AnimatedTray(tray) { current ->
+                when (current) {
+                    VideoTray.COLOR -> colorBar()
+                    VideoTray.SPEC -> VideoSpecPanel(spec,audioGranted,!busy,onSpec,onAudio)
+                    else -> Unit
                 }
             }
-        }
-        Box(Modifier.align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
-            .padding(horizontal = 4.dp,vertical = 9.dp)) {
-            CaptureButton(canRecord,label,saving = phase == ClipPhase.FINISHING,video = true,recording = busy) {
+        },
+        modes = {
+            if (session?.ready == true && zoom.available &&
+                (phase == ClipPhase.IDLE || phase == ClipPhase.RECORDING)) ZoomBar(zoom)
+        },
+        dock = {
+            CaptureButton(canRecord,label,saving = phase == ClipPhase.FINISHING,video = true,
+                recording = busy,pulse = session?.clip?.seconds?.toInt() ?: 0) {
                 if (busy) session?.stop() else session?.start()
             }
+        })
+}
+
+@Composable private fun VideoSpecPanel(
+    spec: ClipSpec, audioGranted: Boolean, enabled: Boolean,
+    onSpec: (ClipSpec) -> Unit, onAudio: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally) {
+        Strip {
+            for (quality in ClipQuality.entries) Segment(quality.label,spec.quality == quality,enabled = enabled) {
+                onSpec(spec.copy(quality = quality))
+            }
         }
+        Strip {
+            for (rate in listOf(30,60)) Segment("${rate}fps",spec.fps == rate,enabled = enabled) {
+                onSpec(spec.copy(fps = rate))
+            }
+            Segment("防抖",spec.stabilization,enabled = enabled) {
+                onSpec(spec.copy(stabilization = !spec.stabilization))
+            }
+            Segment(if (audioGranted) "有声" else "开启声音",spec.audio && audioGranted,enabled = enabled) {
+                if (audioGranted) onSpec(spec.copy(audio = !spec.audio)) else onAudio()
+            }
+        }
+        Note("画质、帧率或防抖不受支持时，自动改用 1080p 30fps。")
     }
 }

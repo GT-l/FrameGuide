@@ -1,6 +1,7 @@
 package com.frameguide
 
 import android.Manifest.permission.CAMERA
+import android.Manifest.permission.RECORD_AUDIO
 import android.content.Intent
 import android.content.res.Configuration
 import androidx.compose.ui.platform.LocalConfiguration
@@ -38,14 +39,17 @@ class MainActivity : ComponentActivity() {
     private val reader by lazy { PoseReader(applicationContext) }
     private val worker = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private fun message(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
-    private fun permitted() = checkSelfPermission(CAMERA) == PackageManager.PERMISSION_GRANTED
+    private fun permitted(permission: String = CAMERA) =
+        checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         getSharedPreferences("optics",MODE_PRIVATE).migratePhoneCalibration()
         setContent {
+            val motion = remember { motionEnabled(this) }
             MaterialTheme(colorScheme = cameraColors) {
-                CompositionLocalProvider(LocalContentColor provides Color.White) { Finder() }
+                CompositionLocalProvider(LocalContentColor provides Color.White,
+                    LocalMotionEnabled provides motion) { Finder() }
             }
         }
     }
@@ -58,7 +62,10 @@ class MainActivity : ComponentActivity() {
 
     @Composable private fun Finder() {
         val s = remember { Studio(::message) }
-        val view = remember { PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
+        // 照片页与视频页各用一个取景视图。同一个视图不能同时挂在两个 AndroidViewHolder 下，
+        // 切换页面时新节点先插入、旧节点后移除，会抛「child already has a parent」。
+        val photoView = remember { PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
+        val videoView = remember { PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
         val scope = rememberCoroutineScope()
         val color = remember { ColorState(applicationContext, scope, ::message) }
         LaunchedEffect(color) { color.initialize() }
@@ -77,10 +84,12 @@ class MainActivity : ComponentActivity() {
         }
         var binding by remember { mutableStateOf<Any?>(null) }
         var video by remember { mutableStateOf(false) }
-        val videoView = if (video) remember {
-            PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE }
-        } else null
-        val rotation = observeRotation(videoView ?: view, binding != null, s)
+        var clipSpec by remember { mutableStateOf(ClipSpec()) }
+        var audioGranted by remember { mutableStateOf(permitted(RECORD_AUDIO)) }
+        val askAudio = rememberLauncherForActivityResult(RequestPermission()) { audioGranted = it }
+        val rig = remember { CameraRig(message = ::message) }
+        var livePhoto by remember { mutableStateOf(false) }
+        val rotation = observeRotation(photoView, binding != null, s)
         SpeakCountdown(this, s, binding != null)
         val metrics = monitor(s, binding != null && !video && allowed)
         DisposableEffect(Unit) {
@@ -88,6 +97,7 @@ class MainActivity : ComponentActivity() {
                 when (event) {
                     Lifecycle.Event.ON_RESUME -> {
                         allowed = permitted()
+                        audioGranted = permitted(RECORD_AUDIO)
                         if (allowed) settings = false else video = false
                         binding = Any()
                     }
@@ -98,10 +108,10 @@ class MainActivity : ComponentActivity() {
             lifecycle.addObserver(observer)
             onDispose { lifecycle.removeObserver(observer) }
         }
-        DisposableEffect(allowed, binding, s.viewport, s.front, rotation, color.selected != null, video) {
+        DisposableEffect(allowed, binding, s.viewport, s.front, rotation, color.selected != null, video, livePhoto) {
             s.error = ""
             if (!video && allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
-                s.session = CameraSession(this@MainActivity, view, worker.executor, reader, s.front, s.zoom,
+                s.session = CameraSession(this@MainActivity, photoView, worker.executor, reader, s.front, s.zoom, rig, livePhoto,
                     initialGrade = color.preview, onPreviewFailure = {
                         color.reset()
                         message("此设备暂时无法预览调色，已恢复原色拍摄")
@@ -130,6 +140,7 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(FrameSettings.restore(prefs.getString("frameSettings", null), prefs.getString("ratio", null)))
         }
         var quickFrame by remember { mutableStateOf(false) }
+        var cameraTray by remember { mutableStateOf(false) }
         var openCustom by remember { mutableStateOf(false) }
         val geometry = settingsFrame.geometry(horizontal)
         val output = settingsFrame.output
@@ -190,21 +201,28 @@ class MainActivity : ComponentActivity() {
             if (!color.busy) color.cancelMatch()
         }
         fun close() { openCustom = false; s.menu = null }
-        fun finishTools() { closeColor(); quickFrame = false; close() }
+        fun finishTools() { closeColor(); quickFrame = false; cameraTray = false; close() }
         fun open(menu: Menu) { finishTools(); s.cancel(); s.menu = menu }
         fun importPose() { finishTools(); s.cancel(); pick.launch(Unit) }
         val tray: Tray = when {
             color.opened -> ToolTray.COLOR
             quickFrame -> ToolTray.RATIO
+            cameraTray -> ToolTray.CAMERA
             s.menu == Menu.EDIT -> ToolTray.ADJUST
             else -> s.mode
         }
         val unlocked = !s.loading && !s.saving && !color.busy
+        var flash by remember { mutableStateOf(false) }
+        LaunchedEffect(s.saving) { if (s.saving) { flash = true; delay(90); flash = false } }
         BackHandler(!video && tray !is Mode) { finishTools() }
         BackHandler(s.seconds != 0) { s.cancel() }
 
-        if (videoView != null) {
-            VideoFinder(this@MainActivity,videoView,binding,rotation,s.front,color.grade,color.name,s.zoom) { video = false }
+        if (video) {
+            VideoFinder(this@MainActivity,videoView,binding,rotation,s.front,color.grade,color.name,s.zoom,
+                clipSpec,audioGranted,onSpec = { clipSpec = it },
+                onFlip = { s.disconnect(); s.front = !s.front },
+                onAudio = { askAudio.launch(RECORD_AUDIO) },
+                colorBar = { VideoColorBar(color) { color.opened = false } }) { video = false }
             return
         }
 
@@ -215,16 +233,20 @@ class MainActivity : ComponentActivity() {
             },palette = {
                 val show = !color.opened
                 finishTools(); s.cancel(); color.opened = show
+            },camera = cameraTray,rig = rig,toggleCamera = {
+                val show = !cameraTray
+                finishTools(); s.cancel(); cameraTray = show
             })
         },finder = {
             val base = if (settingsFrame.ratio == PhotoRatio.FILL) null else PhotoRatio.STANDARD.aspect(horizontal)
             val size = base?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()
             Box(size.clipToBounds().background(Color.Black).onSizeChanged { s.viewport = it }) {
-                if (allowed) AndroidView({ view },Modifier.fillMaxSize())
+                if (allowed) AndroidView({ photoView },Modifier.fillMaxSize())
+                CaptureFlash(flash)
                 if (allowed || quickFrame || s.mode != Mode.FRAME) {
                     FrameShade(geometry,settingsFrame.mask)
                     Box(Modifier.insideFrame(geometry).clipToBounds()
-                        .then(if (quickFrame || !unlocked) Modifier else Modifier.finderGesture(s.zoom,s))) {
+                        .then(if (quickFrame || !unlocked) Modifier else Modifier.finderGesture(s.zoom,s,rig))) {
                         Overlay(s,frame)
                     }
                     if (quickFrame) PositionHandle(geometry) { setFrame(settingsFrame.copy(offset = it)) }
@@ -275,6 +297,7 @@ class MainActivity : ComponentActivity() {
                         open(Menu.FRAME); openCustom = custom
                     },::finishTools)
                     ToolTray.ADJUST -> PoseAdjustments(s,::finishTools)
+                    ToolTray.CAMERA -> CameraTray(rig,livePhoto,{ livePhoto = it },::finishTools)
                     is Mode -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         if (s.ready && s.zoom.available) {
                             if (unlocked && s.seconds == 0) ZoomBar(s.zoom)
@@ -282,6 +305,7 @@ class MainActivity : ComponentActivity() {
                         }
                         ContextBar(s,current,camera,::open)
                     }
+                    else -> Unit
                 }
             }
         },modes = {

@@ -6,7 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.unit.IntSize
 
 internal sealed interface Tray
-internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST }
+internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST, CAMERA }
 internal enum class Mode(val label: String) : Tray { FRAME("构图"), POSE("跟拍"), SCENE("复刻"), LENS("镜头") }
 internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, RECIPES, GEAR, ABOUT, FRAME, EDIT, DIAGNOSTICS }
 

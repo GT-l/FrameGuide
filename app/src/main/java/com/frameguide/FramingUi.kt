@@ -35,16 +35,22 @@ internal fun Modifier.insideFrame(geometry: FrameGeometry) = layout { measurable
     layout(w, h) { child.place(b.x, b.y) }
 }
 
+/**
+ * 遮罩与成片框。这块 Canvas 尺寸恒定，Compose 换掉绘制内容后不会自行重画，
+ * 因此在绘制里读取状态，画幅或遮罩变化时才会重画。
+ */
 @Composable internal fun FrameShade(geometry: FrameGeometry, mask: FrameMask) {
+    val current by rememberUpdatedState(geometry to mask)
     Canvas(Modifier.fillMaxSize()) {
+        val (shape, style) = current
         if (size.minDimension < 1f) return@Canvas
-        val b = geometry.box(size.width.roundToInt(), size.height.roundToInt())
+        val b = shape.box(size.width.roundToInt(), size.height.roundToInt())
         if (b.width == size.width.toInt() && b.height == size.height.toInt()) return@Canvas
         val x = b.x.toFloat()
         val y = b.y.toFloat()
         val w = b.width.toFloat()
         val h = b.height.toFloat()
-        val shade = Color.Black.copy(alpha = mask.opacity)
+        val shade = Color.Black.copy(alpha = style.opacity)
         drawRect(shade, size = Size(size.width, y))
         drawRect(shade, Offset(0f,y+h), Size(size.width, size.height-y-h))
         drawRect(shade, Offset(0f,y), Size(x,h))

@@ -1,5 +1,7 @@
 package com.frameguide
 
+import android.content.Context
+import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -32,6 +34,31 @@ internal val card = Color(0xff27282c)
 internal val secondaryText = Color(0xffb9bac2)
 internal val recordingRed = Color(0xffff453a)
 internal val panelShape = RoundedCornerShape(18.dp)
+
+/** 动效时长与曲线统一来源。关闭系统动画时不播放过渡。 */
+internal object Motion {
+    const val quick = 150
+    const val base = 210
+    const val slow = 320
+    val color = tween<Color>(quick)
+    val press = spring<Float>(.78f,680f)
+    val settle = spring<Float>(.86f,520f)
+    val pop = spring<Float>(.62f,480f)
+    val size = spring<Dp>(.82f,590f)
+}
+
+internal val LocalMotionEnabled = staticCompositionLocalOf { true }
+
+internal fun motionEnabled(context: Context): Boolean = runCatching {
+    Settings.Global.getFloat(context.contentResolver,Settings.Global.ANIMATOR_DURATION_SCALE,1f) > 0f
+}.getOrDefault(true)
+
+/** 快门瞬间的取景闪白。 */
+@Composable internal fun CaptureFlash(active: Boolean) {
+    val alpha by animateFloatAsState(if (active) .6f else 0f,
+        if (active) tween(40) else tween(Motion.slow),label = "flash")
+    if (alpha > 0f) Box(Modifier.fillMaxSize().background(Color.White.copy(alpha)))
+}
 internal val cameraColors = darkColorScheme(
     primary = gold, onPrimary = Color.Black, primaryContainer = gold, onPrimaryContainer = Color.Black,
     secondary = gold, secondaryContainer = Color(0xff44454a), onSecondaryContainer = Color.White,
@@ -71,11 +98,14 @@ internal enum class Mark(val path: String) {
     EYE("M2 12Q12 -2 22 12Q12 26 2 12Z M12 9A3 3 0 1 1 11.99 9")
 }
 
-@Composable internal fun Glyph(mark: Mark, tint: Color = LocalContentColor.current, size: Dp = 23.dp) {
+@Composable internal fun Glyph(mark: Mark, tint: Color = LocalContentColor.current, size: Dp = 23.dp,
+                                  modifier: Modifier = Modifier) {
     val path = remember(mark) { PathParser().parsePathString(mark.path).toPath() }
-    Canvas(Modifier.size(size)) {
+    // 图标尺寸不变，颜色变化不会触发重画，绘制里读状态才会跟着变色。
+    val currentTint by rememberUpdatedState(tint)
+    Canvas(modifier.size(size)) {
         scale(this.size.width / 24f, pivot = androidx.compose.ui.geometry.Offset.Zero) {
-            drawPath(path,tint,style = Stroke(1.75f,cap = StrokeCap.Round,join = StrokeJoin.Round))
+            drawPath(path,currentTint,style = Stroke(1.75f,cap = StrokeCap.Round,join = StrokeJoin.Round))
         }
     }
 }
@@ -86,7 +116,9 @@ internal enum class Mark(val path: String) {
 ) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val zoom by animateFloatAsState(if (pressed) .9f else 1f, spring(.78f,680f),label = "press")
+    val motion = LocalMotionEnabled.current
+    val zoom by animateFloatAsState(if (pressed) .9f else 1f,
+        if (motion) Motion.press else snap(),label = "press")
     Box(modifier.sizeIn(minWidth = 48.dp,minHeight = 48.dp)
         .semantics { contentDescription = label; if (selected != null) this.selected = selected }
         .clickable(source,null,enabled,role = Role.Button,onClick = action)
@@ -143,21 +175,35 @@ internal enum class Mark(val path: String) {
 
 @Composable internal fun CaptureButton(
     enabled: Boolean, label: String, ready: Boolean = false, saving: Boolean = false,
-    video: Boolean = false, recording: Boolean = false, action: () -> Unit
+    video: Boolean = false, recording: Boolean = false, pulse: Int = 0, action: () -> Unit
 ) {
+    val motion = LocalMotionEnabled.current
     val tint by animateColorAsState(when {video -> recordingRed; ready -> mint; else -> Color.White},
-        tween(170),label = "shutter")
-    val size by animateDpAsState(if (recording) 29.dp else 60.dp,spring(.82f,590f),label = "record")
-    val radius by animateDpAsState(if (recording) 8.dp else 32.dp,tween(190),label = "stop")
+        if (motion) Motion.color else snap(),label = "shutter")
+    val size by animateDpAsState(if (recording) 29.dp else 60.dp,
+        if (motion) Motion.size else snap(),label = "record")
+    val radius by animateDpAsState(if (recording) 8.dp else 32.dp,
+        if (motion) tween(Motion.base) else snap(),label = "stop")
+    // 录制中每秒脉动一次；用有限动画，避免持续重绘。
+    val ring = remember { Animatable(1f) }
+    LaunchedEffect(pulse,recording) {
+        if (recording && motion) { ring.snapTo(1.16f); ring.animateTo(1f,tween(Motion.slow)) }
+    }
+    val check = remember { Animatable(1f) }
+    LaunchedEffect(ready) {
+        if (ready && motion) { check.snapTo(.55f); check.animateTo(1f,Motion.pop) }
+    }
     val haptic = LocalHapticFeedback.current
     Press(label,Modifier.size(80.dp),enabled,action = {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         action()
     }) {
-        Box(Modifier.size(74.dp).border(3.dp,if (video) Color.White else tint,CircleShape))
+        Box(Modifier.size(74.dp).graphicsLayer { scaleX = ring.value; scaleY = ring.value }
+            .border(3.dp,if (video) Color.White else tint,CircleShape))
         Box(Modifier.size(size).background(tint,RoundedCornerShape(radius)),contentAlignment = Alignment.Center) {
             if (saving) CircularProgressIndicator(Modifier.size(27.dp),color = Color.Black,strokeWidth = 3.dp)
-            else if (ready) Glyph(Mark.CHECK,Color.Black,29.dp)
+            else if (ready) Glyph(Mark.CHECK,Color.Black,29.dp,
+                Modifier.graphicsLayer { scaleX = check.value; scaleY = check.value })
         }
     }
 }

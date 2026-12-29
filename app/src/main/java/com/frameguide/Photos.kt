@@ -37,9 +37,8 @@ internal fun cropPhoto(source: File, dest: File, geometry: FrameGeometry, orient
         val region = checkNotNull(if (full) BitmapFactory.decodeFile(source.absolutePath, options)
             else decoder.decodeRegion(rect, options))
         try {
-            val image = if (grade == null || region.isMutable) region else region.copy(Bitmap.Config.ARGB_8888, true)
+            val image = if (grade == null) region else applyGrade(region, grade)
             try {
-                if (grade != null) applyGrade(image, grade)
                 dest.outputStream().buffered().use { check(image.compress(Bitmap.CompressFormat.JPEG, 96, it)) }
             } finally { if (image !== region) image.recycle() }
         } finally { region.recycle() }
@@ -70,15 +69,19 @@ internal fun <T> withPhotos(photo: File, shot: Shot, use: (List<File>) -> T): T 
     } finally { dest.delete() }
 }
 
-internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot): Int =
-    withPhotos(photo, shot) { files ->
+internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, live: File? = null): Int =
+    withPhotos(photo, if (live != null) shot.copy(output = PhotoOutput.BOTH) else shot) { files ->
         val pending = mutableListOf<Uri>()
         val stamp = System.currentTimeMillis()
         try {
-            for (file in files) {
-                val suffix = if (file == photo) "original" else "crop"
+            for (file in files.map { if (live != null && it == photo) live else it }) {
+                val name = when {
+                    file === live -> MotionPhoto.displayName(stamp)
+                    file == photo -> "FrameGuide_${stamp}_original.jpg"
+                    else -> "FrameGuide_${stamp}_crop.jpg"
+                }
                 val values = ContentValues().apply {
-                    put(Media.DISPLAY_NAME, "FrameGuide_${stamp}_$suffix.jpg")
+                    put(Media.DISPLAY_NAME, name)
                     put(Media.MIME_TYPE, "image/jpeg")
                     put(Media.RELATIVE_PATH, "Pictures/FrameGuide")
                     put(Media.IS_PENDING, 1)
@@ -98,16 +101,23 @@ internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot): I
         }
     }
 
-// 复用约 256 KiB 的像素条带，避免为每帧多创建一份全分辨率 IntArray。
-internal fun applyGrade(image: Bitmap, grade: Grade) {
-    if (grade.strength == 0f) return
-    val w = image.width
-    val rows = (65536 / w).coerceIn(1, image.height)
+/**
+ * 返回调色后的位图。GPU 可用时返回新的位图（调用方负责回收原图），
+ * 否则在可写副本上按条带处理并返回该副本，避免为整幅图多建一份 IntArray。
+ */
+internal fun applyGrade(image: Bitmap, grade: Grade): Bitmap {
+    if (grade.strength == 0f) return image
+    PhotoGrade.render(image, grade)?.let { return it }
+    val target = if (image.isMutable && image.config == Bitmap.Config.ARGB_8888) image
+        else image.copy(Bitmap.Config.ARGB_8888, true)
+    val w = target.width
+    val rows = (65536 / w).coerceIn(1, target.height)
     val pixels = IntArray(rows*w)
-    for (y in 0 until image.height step rows) {
-        val h = minOf(rows, image.height-y)
-        image.getPixels(pixels, 0, w, 0, y, w, h)
+    for (y in 0 until target.height step rows) {
+        val h = minOf(rows, target.height-y)
+        target.getPixels(pixels, 0, w, 0, y, w, h)
         for (i in 0 until w*h) pixels[i] = grade.lut.color(pixels[i], grade.strength)
-        image.setPixels(pixels, 0, w, 0, y, w, h)
+        target.setPixels(pixels, 0, w, 0, y, w, h)
     }
+    return target
 }

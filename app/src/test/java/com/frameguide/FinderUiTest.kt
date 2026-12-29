@@ -26,6 +26,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+// 配方与模板库在 Dispatchers.IO 多线程上访问。旧版 SQLite 影子要求连接与线程绑定，
+// 换线程即抛「非法连接指针」；原生 SQLite 没有这个限制。
+@org.robolectric.annotation.SQLiteMode(org.robolectric.annotation.SQLiteMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w390dp-h844dp")
 class FinderUiTest {
@@ -43,7 +46,13 @@ class FinderUiTest {
     // 单独测试控件时只创建一个组合，避免先启动相机页再替换它的内容。
     private fun isolated(block: (ComponentActivity) -> Unit) {
         Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
-            block(controller.get())
+            val activity = controller.get()
+            block(activity)
+            // 最后一步常触发托盘动画。等待组合完成再销毁当前 Activity。
+            ui.waitForIdle()
+            // 显式拆掉组合。Robolectric 销毁活动时不会摘掉内容视图，
+            // 仍在运行的根会留给后续测试，让它们的等待永远无法空闲。
+            activity.setContentView(android.view.View(activity))
             ui.waitForIdle()
         }
     }
@@ -79,7 +88,7 @@ class FinderUiTest {
 
     @Test @Config(qualifiers = "w568dp-h320dp-land")
     fun compactLandscapeCanDismissSettings() = launch {
-        button("更多").assertIsDisplayed().performClick()
+        button("更多").performScrollTo().assertIsDisplayed().performClick()
         button("关闭").assertIsDisplayed().performClick()
         button("拍照").assertIsDisplayed().assertIsNotEnabled()
     }
@@ -229,22 +238,33 @@ class FinderUiTest {
         }
     }
 
-    @Test fun offlineVideoScreenLetsUserCompareAndExitButNeverStarts() {
+    @Test fun offlineVideoScreenOffersSpecColorAndExitButNeverStarts() {
         val grade = Grade(CubeLut.preset("film"),.75f)
         var exited = false
+        var flipped = false
+        var spec = ClipSpec()
         isolated { activity ->
             ui.runOnUiThread {
                 val view = androidx.camera.view.PreviewView(activity)
                 activity.setContent {
-                    VideoFinder(activity,view,null,0,false,grade,"胶片",CameraZoom()) { exited = true }
+                    VideoFinder(activity,view,null,0,false,grade,"胶片",CameraZoom(),spec,true,
+                        onSpec = { spec = it }, onFlip = { flipped = true }, onAudio = {},
+                        colorBar = { androidx.compose.material3.Text("色彩条") }) { exited = true }
                 }
             }
             button("开始录像").assertIsNotEnabled()
-            button("静音视频 · 胶片 · 75%").assertExists()
-            button("切原色").performClick()
-            button("静音视频 · 原色").assertExists()
-            button("恢复调色").performClick()
-            button("静音视频 · 胶片 · 75%").assertExists()
+            ui.onNodeWithText("胶片 · 75% · 1080p · 30fps · 静音").assertExists()
+            button("录像设置").performClick()
+            ui.waitForIdle()
+            button("4K").performClick()
+            ui.runOnIdle { org.junit.Assert.assertEquals(ClipQuality.UHD,spec.quality) }
+            button("60fps").performClick()
+            ui.runOnIdle { org.junit.Assert.assertEquals(60,spec.fps) }
+            button("切前置").performClick()
+            ui.runOnIdle { org.junit.Assert.assertTrue(flipped) }
+            button("色彩").performClick()
+            ui.waitForIdle()
+            button("色彩条").assertExists()
             button("返回拍照").performClick()
             ui.runOnIdle { org.junit.Assert.assertTrue(exited) }
         }

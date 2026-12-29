@@ -24,26 +24,35 @@ import kotlin.math.*
 internal val lime = gold
 
 /** 跟拍只在「微调」或没有相机时缩放参考图。双指松开后不能误拖模板。 */
-internal fun Modifier.finderGesture(zoom: CameraZoom, studio: Studio? = null): Modifier {
+internal fun Modifier.finderGesture(
+    zoom: CameraZoom, studio: Studio? = null, rig: CameraRig? = null
+): Modifier {
     val pose = studio?.mode == Mode.POSE
     val camera = zoom.available && studio?.menu != Menu.EDIT && studio?.ready != false
-    if (!camera && !pose) return this
-    return pointerInput(zoom,pose,camera,studio?.photo) {
+    val area = studio?.crop
+    val viewWidth = studio?.viewport?.width ?: 0
+    val viewHeight = studio?.viewport?.height ?: 0
+    val focus = rig != null && rig.limits.canFocus && studio?.ready == true && studio.menu == null &&
+        area != null && viewWidth > 0 && viewHeight > 0
+    if (!camera && !pose && !focus) return this
+    return pointerInput(zoom,pose,camera,studio?.photo,focus) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             var started = false
             var pinching = false
+            var moved = false
             do {
                 val event = awaitPointerEvent()
                 val scale = event.calculateZoom()
                 if (camera && event.changes.size >= 2) pinching = true
+                if ((event.changes.first().position-down.position).getDistance() > viewConfiguration.touchSlop)
+                    moved = true
                 if (pinching) {
                     if (scale != 1f) zoom.set(zoom.ratio * scale)
                     event.changes.forEach { it.consume() }
                 } else if (pose && studio != null) {
                     val pan = event.calculatePan()
-                    val moved = (event.changes.first().position-down.position).getDistance()
-                    if (started || moved > viewConfiguration.touchSlop || scale != 1f) {
+                    if (started || moved || scale != 1f) {
                         if (!started) studio.checkpoint()
                         started = true
                         studio.edit { it.move(pan.x/size.width, pan.y/size.height,scale) }
@@ -51,6 +60,10 @@ internal fun Modifier.finderGesture(zoom: CameraZoom, studio: Studio? = null): M
                     }
                 }
             } while (event.changes.any { it.pressed })
+            // 单指轻点且未拖动：按成片框换算到预览坐标后对焦并测光。
+            if (focus && !started && !pinching && !moved && area != null) {
+                rig?.focus((area.x+down.position.x)/viewWidth,(area.y+down.position.y)/viewHeight)
+            }
         }
     }
 }
@@ -59,6 +72,9 @@ internal fun Modifier.finderGesture(zoom: CameraZoom, studio: Studio? = null): M
     val poseMode = s.mode == Mode.POSE
     val frameMode = s.mode == Mode.FRAME && !s.free
     val place = s.template?.place ?: Placement()
+    // 绘制内容只在尺寸或状态变化时重画，镜头框与模板透明度要在绘制里读取。
+    val currentLens by rememberUpdatedState(lens)
+    val currentPlace by rememberUpdatedState(place)
     if (poseMode && s.layer == Layer.PHOTO) s.photo?.let {
         Image(it.asImageBitmap(), "参考图", Modifier.fillMaxSize().graphicsLayer {
             translationX = place.dx*size.width
@@ -97,11 +113,11 @@ internal fun Modifier.finderGesture(zoom: CameraZoom, studio: Studio? = null): M
         }
         if (poseMode) {
             val target = s.mapped?.first.orEmpty()
-            if (s.layer == Layer.OUTLINE) polygon(s.mapped?.second.orEmpty(), lime.copy(place.opacity), false)
+            if (s.layer == Layer.OUTLINE) polygon(s.mapped?.second.orEmpty(), lime.copy(currentPlace.opacity), false)
             if (s.layer == Layer.BONES && target.size == 33) for ((a,b) in links) {
                 if (min(target[a].confidence,target[b].confidence) < .55f) continue
-                drawLine(lime.copy(place.opacity), point(target[a]), point(target[b]), 3.dp.toPx())
-                for (j in listOf(a,b)) drawCircle(Color.White.copy(place.opacity), 4.dp.toPx(), point(target[j]))
+                drawLine(lime.copy(currentPlace.opacity), point(target[a]), point(target[b]), 3.dp.toPx())
+                for (j in listOf(a,b)) drawCircle(Color.White.copy(currentPlace.opacity), 4.dp.toPx(), point(target[j]))
             }
         }
         if (frameMode || poseMode) {
@@ -119,8 +135,9 @@ internal fun Modifier.finderGesture(zoom: CameraZoom, studio: Studio? = null): M
             }
         }
         if (s.mode == Mode.SCENE) polygon(s.scene?.corners.orEmpty(), lime, true)
-        if (s.mode == Mode.LENS && lens?.covered == true) {
-            val box = Size(w*lens.width.toFloat(),h*lens.height.toFloat())
+        val lensFrame = currentLens
+        if (s.mode == Mode.LENS && lensFrame?.covered == true) {
+            val box = Size(w*lensFrame.width.toFloat(),h*lensFrame.height.toFloat())
             val x = (w-box.width)/2
             val y = (h-box.height)/2
             val shade = Color.Black.copy(.48f)

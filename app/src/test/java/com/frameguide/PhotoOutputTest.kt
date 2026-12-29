@@ -35,7 +35,10 @@ class PhotoOutputTest {
             assertEquals(f,files.first())
             result = files.last()
             assertEquals(2, ExifInterface(result).getAttributeInt(ExifInterface.TAG_ORIENTATION,0))
-            val bmp = BitmapFactory.decodeFile(result.absolutePath)
+            // 用字节数组解码：Robolectric 原生解码器直接读文件时会在 Windows 上占住句柄，
+            // 导致 withPhotos 结束时删不掉临时文件。
+            val bytes = result.readBytes()
+            val bmp = BitmapFactory.decodeByteArray(bytes,0,bytes.size)
             assertEquals(160,bmp.width)
             assertEquals(160,bmp.height)
             // Robolectric 4.14 的区域解码器仅创建等尺寸空白位图，色块位置从原 JPEG 另行取样。

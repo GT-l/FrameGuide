@@ -5,6 +5,8 @@
     <!-- 依赖库会带入网络状态权限，检查更新不需要，合并时剔除 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <!-- 仅在视频页主动打开「声音」时申请，用于录制带声视频 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <!-- 下载完更新后拉起系统安装器（用户需在系统设置里为 FrameGuide 打开「安装未知应用」） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-feature android:name="android.hardware.camera.any" android:required="false"/>

@@ -65,6 +65,12 @@ class VideoTest {
         }
     }
 
+    @Test fun specLabelReflectsChoices() {
+        assertEquals("1080p · 30fps · 静音",ClipSpec().label)
+        assertEquals("4K · 60fps · 防抖 · 有声",
+            ClipSpec(ClipQuality.UHD,60,stabilization = true,audio = true).label)
+    }
+
     @Test fun galleryDestinationIsVideoOnly() {
         val values = videoValues(1234)
         assertEquals("FrameGuide_1234.mp4",values.getAsString(MediaStore.Video.Media.DISPLAY_NAME))

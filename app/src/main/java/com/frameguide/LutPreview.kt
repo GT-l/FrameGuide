@@ -102,7 +102,7 @@ internal class LutPreview(initial: Grade, private val video: Boolean = false, pr
     }
 
     fun close() { glExecutor.execute { release() } }
-    private fun release() {
+    private fun release() = synchronized(PhotoGrade.lock) {
         stopping = true
         windows.keys.toList().forEach(::remove)
         finishIfIdle()

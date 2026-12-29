@@ -1,6 +1,7 @@
 package com.frameguide
 
 import android.app.KeyguardManager
+import android.content.Context
 import java.io.File
 import android.os.PowerManager
 import android.os.Handler
@@ -8,6 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -15,9 +17,19 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
+import androidx.camera.core.MirrorMode
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.view.doOnLayout
@@ -25,6 +37,9 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import java.util.concurrent.Executor
+
+private const val LIVE_LEAD_MS = 220L
+private const val LIVE_TAIL_MS = 1100L
 
 /** 一次前台绑定对应一个实例。销毁后，异步到达的绑定、识别和拍照回调全部失效。 */
 internal class CameraSession(
@@ -34,6 +49,8 @@ internal class CameraSession(
     private val reader: PoseReader,
     private val front: Boolean,
     private val zoom: CameraZoom,
+    private val rig: CameraRig,
+    private val live: Boolean,
     initialGrade: Grade?,
     private val onPreviewFailure: () -> Unit,
     private val onSaving: (Boolean) -> Unit,
@@ -61,6 +78,9 @@ internal class CameraSession(
     }
 
     private var detachZoom: (() -> Unit)? = null
+    private var detachRig: (() -> Unit)? = null
+    private var recorder: Recorder? = null
+    private var video: VideoCapture<Recorder>? = null
     private var zoomSettledMs = -1L
     private val gate = FrameGate()
     private val clearPose = Runnable {
@@ -136,7 +156,7 @@ internal class CameraSession(
         var modelMs = 0L
         val infer: (android.graphics.Bitmap) -> List<Joint> = { image ->
             val start = SystemClock.elapsedRealtime()
-            reader.read(image).also { modelMs = SystemClock.elapsedRealtime() - start }
+            reader.readFrame(image, start).also { modelMs = SystemClock.elapsedRealtime() - start }
         }
         val power = view.context.getSystemService(PowerManager::class.java)
         var thermal = power.currentThermalStatus
@@ -183,13 +203,30 @@ internal class CameraSession(
                 }
             }
         ))
-        val group = UseCaseGroup.Builder()
+        if (live) {
+            val rec = Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(Quality.HD,
+                    FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+                .setAspectRatio(AspectRatio.RATIO_4_3).build()
+            recorder = rec
+            video = VideoCapture.Builder(rec).setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY).build()
+        }
+        fun group() = UseCaseGroup.Builder()
             .setViewPort(checkNotNull(view.viewPort))
             .addUseCase(preview).addUseCase(analysis).addUseCase(capture)
-            .apply { lut?.let { addEffect(it.effect) } }
+            .apply { lut?.let { addEffect(it.effect) }; video?.let { addUseCase(it) } }
             .build()
-        val camera = cameraProvider.bindToLifecycle(owner, selector, group)
+        val camera = try {
+            cameraProvider.bindToLifecycle(owner, selector, group())
+        } catch (e: Exception) {
+            if (video == null) throw e
+            video = null
+            recorder = null
+            message("当前镜头不支持实况照片，已关闭")
+            cameraProvider.bindToLifecycle(owner, selector, group())
+        }
         detachZoom = zoom.bind(camera,main) { zoomSettledMs = SystemClock.elapsedRealtime() }
+        detachRig = rig.bindTo(camera,capture,width,height,main)
         states = camera.cameraInfo.cameraState
         states?.observe(owner, observer)
     }
@@ -233,23 +270,85 @@ internal class CameraSession(
                 }
             }
         }
-        try {
-            capture.takePicture(out, Dispatchers.IO.asExecutor(), object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                    try {
-                        val count = publishPhoto(context.contentResolver, file, shot)
-                        finish(if (count == 2) "已保存原图和成片" else "已保存至相册 FrameGuide")
-                    } catch (e: Exception) {
-                        finish(if (e.cause is OutOfMemoryError) "照片过大，请切换到仅原图再拍"
-                            else "保存失败，请检查存储空间")
+        fun publish(motion: File?) {
+            try {
+                val count = publishPhoto(context.contentResolver, file, shot, motion)
+                finish(when {
+                    motion != null -> "已保存实况照片和成片"
+                    count == 2 -> "已保存原图和成片"
+                    else -> "已保存至相册 FrameGuide"
+                })
+            } catch (e: Exception) {
+                finish(if (e.cause is OutOfMemoryError) "照片过大，请切换到仅原图再拍"
+                    else "保存失败，请检查存储空间")
+            } finally { motion?.delete() }
+        }
+        val liveShot = if (live) startLive(context, file, ::publish) else null
+        val shoot = Runnable {
+            if (closed) {
+                liveShot?.abort()
+                finish("拍摄失败，请重试")
+                return@Runnable
+            }
+            try {
+                capture.takePicture(out, Dispatchers.IO.asExecutor(), object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                        if (liveShot == null) publish(null) else liveShot.photoSaved()
                     }
-                }
-                override fun onError(exception: ImageCaptureException) {
-                    finish("拍摄失败，请重试")
-                }
-            })
+                    override fun onError(exception: ImageCaptureException) {
+                        liveShot?.abort()
+                        finish("拍摄失败，请重试")
+                    }
+                })
+            } catch (_: Exception) {
+                liveShot?.abort()
+                finish("相机尚未就绪")
+            }
+        }
+        // 实况照片先让录像出几帧再按快门，视频里才有快门之前的一小段。
+        if (liveShot == null) shoot.run() else handler.postDelayed(shoot, LIVE_LEAD_MS)
+    }
+
+    /** 实况照片：快门前开始录像，照片落盘后继续录一小段，再与原图合成。 */
+    private fun startLive(context: Context, still: File, publish: (File?) -> Unit): LiveShot? {
+        val rec = recorder ?: return null
+        val clip = try { File.createTempFile("live-", ".mp4", context.cacheDir) }
+        catch (_: Exception) { return null }
+        var shot: LiveShot? = null
+        return try {
+            val recording = rec.prepareRecording(context, FileOutputOptions.Builder(clip).build())
+                .start(main) { event -> if (event is VideoRecordEvent.Finalize) shot?.finalize(event.error) }
+            shot = LiveShot(still, clip, recording, publish)
+            shot
         } catch (_: Exception) {
-            finish("相机尚未就绪")
+            clip.delete()
+            null
+        }
+    }
+
+    private inner class LiveShot(
+        private val still: File, private val clip: File, private val recording: Recording,
+        private val onDone: (File?) -> Unit
+    ) {
+        private val done = AtomicBoolean(false)
+        fun photoSaved() {
+            handler.postDelayed({ runCatching { recording.stop() } }, LIVE_TAIL_MS)
+        }
+        fun finalize(error: Int) {
+            if (!done.compareAndSet(false, true)) return
+            worker.execute {
+                val motion = if (error == VideoRecordEvent.Finalize.ERROR_NONE && clip.length() > 0) {
+                    val dest = runCatching { File.createTempFile("motion-", ".jpg", still.parentFile) }.getOrNull()
+                    if (dest != null && MotionPhoto.build(still, clip, dest)) dest else { dest?.delete(); null }
+                } else null
+                clip.delete()
+                onDone(motion)
+            }
+        }
+        fun abort() {
+            if (!done.compareAndSet(false, true)) return
+            runCatching { recording.stop() }
+            clip.delete()
         }
     }
 
@@ -263,9 +362,13 @@ internal class CameraSession(
         handler.removeCallbacks(clearPose)
         detachZoom?.invoke()
         detachZoom = null
+        detachRig?.invoke()
+        detachRig = null
         states?.removeObserver(observer)
         analysis.clearAnalyzer()
-        provider?.unbind(preview, analysis, capture)
+        val bound = video
+        if (bound == null) provider?.unbind(preview, analysis, capture)
+        else provider?.unbind(preview, analysis, capture, bound)
         lut?.close()
     }
 }

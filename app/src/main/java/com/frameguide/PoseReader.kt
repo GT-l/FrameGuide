@@ -8,6 +8,8 @@ import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.ByteBufferExtractor
 import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
+import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarkerResult
 import java.io.ByteArrayOutputStream
@@ -31,15 +33,23 @@ internal fun Bitmap.thumbnail(): ByteArray {
 }
 
 class PoseReader(private val context: Context) {
-    private fun create(reference: Boolean): PoseLandmarker {
-        val base = BaseOptions.builder().setModelAssetPath("pose.task").build()
+    private fun create(reference: Boolean, video: Boolean = false, gpu: Boolean = false): PoseLandmarker {
+        val base = BaseOptions.builder().setModelAssetPath("pose.task")
+        if (gpu) base.setDelegate(Delegate.GPU)
         val options = PoseLandmarker.PoseLandmarkerOptions.builder()
-            .setBaseOptions(base).setNumPoses(if (reference) 2 else 1)
-            .setOutputSegmentationMasks(reference).build()
+            .setBaseOptions(base.build()).setNumPoses(if (reference) 2 else 1)
+            .setOutputSegmentationMasks(reference)
+            .setRunningMode(if (video) RunningMode.VIDEO else RunningMode.IMAGE).build()
         return PoseLandmarker.createFromOptions(context, options)
     }
 
     private val model = lazy { create(false) }
+
+    /** 相机帧专用：VIDEO 模式配合 GPU 委托，GPU 不可用时回退到 CPU。 */
+    private val stream = lazy {
+        runCatching { create(false, video = true, gpu = true) }.getOrElse { create(false, video = true) }
+    }
+    private var lastStamp = 0L
 
     private fun PoseLandmarkerResult.poses() = landmarks().map { person ->
         person.map { Joint(it.x(), it.y(), it.visibility().orElse(0f)) }
@@ -47,6 +57,15 @@ class PoseReader(private val context: Context) {
 
     @Synchronized fun read(bitmap: Bitmap): List<Joint> =
         BitmapImageBuilder(bitmap).build().use { model.value.detect(it).poses().firstOrNull().orEmpty() }
+
+    /** 时间戳必须递增。VIDEO 模式带跟踪，比逐帧 IMAGE 推理更省。 */
+    @Synchronized fun readFrame(bitmap: Bitmap, timestampMs: Long): List<Joint> {
+        val stamp = maxOf(timestampMs, lastStamp + 1)
+        lastStamp = stamp
+        return BitmapImageBuilder(bitmap).build().use {
+            stream.value.detectForVideo(it, stamp).poses().firstOrNull().orEmpty()
+        }
+    }
 
     // ImageDecoder 按 EXIF 方向解码。只在导入时启用多人和分割，避免每帧产生掩膜。
     @Synchronized internal fun importReference(uri: Uri): Reference {
@@ -89,5 +108,8 @@ class PoseReader(private val context: Context) {
         return extractContour(mask.width, mask.height, pixels)
     }
 
-    @Synchronized fun close() { if (model.isInitialized()) model.value.close() }
+    @Synchronized fun close() {
+        if (model.isInitialized()) model.value.close()
+        if (stream.isInitialized()) stream.value.close()
+    }
 }

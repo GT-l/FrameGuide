@@ -121,7 +121,8 @@ private val glass = Color(0xd917171a)
                 zoom.set(stop ?: bounds.at(position))
             }
         }) {
-        val position = bounds.fraction(value)
+        // 拨盘尺寸固定，倍率要在绘制里读取才会跟着移动。
+        val position = bounds.fraction(zoom.ratio)
         val radius = size.width*.88f
         val pivot = Offset(center.x,radius+12.dp.toPx())
         fun tick(p: Float, length: Dp, color: Color, width: Dp) {
