@@ -20,27 +20,34 @@ internal val categories = listOf("站姿", "坐姿", "半身", "全身", "配方
 @Serializable
 internal data class Template(
     val width: Int, val height: Int, val joints: List<Joint>,
-    val outline: List<Joint> = emptyList(), val place: Placement = Placement()
+    val outline: List<Joint> = emptyList(), val place: Placement = Placement(),
+    val details: ReferenceDetails = ReferenceDetails()
 ) {
     init {
         require(width > 0 && height > 0 && (joints.isEmpty() || joints.size == 33))
         require(outline.size <= 2048 && place.zoom in .25f..3f && place.opacity in .1f..1f)
     }
 
-    fun projectTo(w: Int, h: Int, front: Boolean): Pair<List<Joint>, List<Joint>> {
+    private fun mapper(w: Int, h: Int): (Joint) -> Joint {
         val t = PreviewTransform(width, height, w.coerceAtLeast(1), h.coerceAtLeast(1),
             mirror = place.mirror, mode = FitMode.FIT)
-        fun map(p: Joint): Joint {
+        return { p ->
             val q = t.toView(NormPoint(p.x, p.y))
             val x = .5f + place.dx + (q.x - .5f) * place.zoom
             val y = .5f + place.dy + (q.y - .5f) * place.zoom
-            return Joint(x, y, if (x in 0f..1f && y in 0f..1f) p.confidence else 0f)
+            Joint(x, y, if (x in 0f..1f && y in 0f..1f) p.confidence else 0f)
         }
+    }
+
+    fun projectDetails(w: Int, h: Int) = details.mapped(mapper(w, h))
+
+    fun projectTo(w: Int, h: Int, front: Boolean): Pair<List<Joint>, List<Joint>> {
+        val map = mapper(w, h)
         val target = joints.indices.map { i ->
             val swap = place.mirror != front && i in 11..32
             map(joints[if (!swap) i else if (i % 2 == 0) i - 1 else i + 1])
         }
-        return target to outline.map(::map)
+        return target to outline.map(map)
     }
 
     fun encode() = Json.encodeToString(serializer(), this)

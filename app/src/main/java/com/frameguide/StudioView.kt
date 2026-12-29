@@ -119,6 +119,22 @@ internal fun Modifier.finderGesture(
                 drawLine(lime.copy(currentPlace.opacity), point(target[a]), point(target[b]), 3.dp.toPx())
                 for (j in listOf(a,b)) drawCircle(Color.White.copy(currentPlace.opacity), 4.dp.toPx(), point(target[j]))
             }
+            // In both silhouette and skeleton modes, show the reference photo's measured fingers and facial features.
+            // No realtime scoring or speculative features; invisible / offscreen points are skipped.
+            if (s.layer != Layer.PHOTO) s.mappedDetails?.let { details ->
+                fun features(paths: List<List<Joint>>, color: Color, width: Float) {
+                    for (path in paths) {
+                        for (i in 1 until path.size) {
+                            val a = path[i-1]
+                            val b = path[i]
+                            if (min(a.confidence, b.confidence) >= .55f)
+                                drawLine(color, point(a), point(b), width.dp.toPx(), cap = StrokeCap.Round)
+                        }
+                    }
+                }
+                features(details.hands, lime.copy(currentPlace.opacity), 1.7f)
+                features(details.face, lime.copy(currentPlace.opacity), 1.35f)
+            }
         }
         if (frameMode || poseMode) {
             for (i in listOf(0,15,16,27,28)) s.current.getOrNull(i)?.let {
@@ -210,7 +226,7 @@ internal fun Modifier.finderGesture(
     val layers = Layer.entries.filter { when (it) {
         Layer.PHOTO -> s.photo != null
         Layer.OUTLINE -> t.outline.isNotEmpty()
-        Layer.BONES -> t.joints.isNotEmpty()
+        Layer.BONES -> t.joints.isNotEmpty() || t.details.hasGeometry
     } }
     Row(Modifier.widthIn(max = 460.dp).fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically) {
@@ -223,7 +239,7 @@ internal fun Modifier.finderGesture(
         }
         SymbolButton(Mark.UNDO,"撤销",enabled = s.canUndo) { s.undo() }
         TextButton({ open(Menu.EDIT) }) { Text("微调") }
-        SymbolButton(Mark.SAVE,"保存模板",enabled = !s.saving && (s.photo != null || t.joints.isNotEmpty() || t.outline.isNotEmpty())) {
+        SymbolButton(Mark.SAVE,"保存模板",enabled = !s.saving && (s.photo != null || t.joints.isNotEmpty() || t.outline.isNotEmpty() || t.details.hasGeometry)) {
             open(Menu.SAVE)
         }
     }
@@ -233,6 +249,8 @@ internal fun Modifier.finderGesture(
     val t = s.template ?: return
     var dragging by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally) {
+        if (t.details.hasGeometry) Text(t.details.summary() + " · 仅作姿势参考",
+            color = secondaryText, fontSize = 12.sp, textAlign = TextAlign.Center)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("透明度",fontSize = 14.sp)
             Slider(t.place.opacity,{ value ->

@@ -2,6 +2,7 @@ package com.frameguide
 
 import android.content.ContentResolver
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -18,13 +19,43 @@ internal class ColorProfile private constructor(
 ) {
     companion object {
         fun read(resolver: ContentResolver, uri: Uri): ColorProfile {
-            val image = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver,uri)) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
-                val edge = max(info.size.width,info.size.height)
-                decoder.setTargetSampleSize(1 + (edge-1)/384)
+            val image = try {
+                val source = if (uri.scheme == ContentResolver.SCHEME_FILE && uri.path != null)
+                    ImageDecoder.createSource(java.io.File(checkNotNull(uri.path)))
+                else ImageDecoder.createSource(resolver,uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                    val edge = max(info.size.width,info.size.height)
+                    decoder.setTargetSampleSize(1 + (edge-1)/384)
+                }
+            } catch (_: Exception) {
+                // 部分系统照片提供方/旧解码器不能用 ImageDecoder。流式读取尺寸，再降采样解码；
+                // 色彩统计不依赖图片方向，因此无需额外旋转原图。
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                checkNotNull(resolver.openInputStream(uri)).use { BitmapFactory.decodeStream(it,null,bounds) }
+                require(bounds.outWidth > 0 && bounds.outHeight > 0) { "无法读取照片" }
+                val edge = max(bounds.outWidth,bounds.outHeight)
+                var downsample = 1
+                while ((edge-1)/downsample >= 384) downsample *= 2
+                val options = BitmapFactory.Options().apply {
+                    inSampleSize = downsample
+                    inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                checkNotNull(checkNotNull(resolver.openInputStream(uri)).use {
+                    BitmapFactory.decodeStream(it,null,options)
+                }) { "无法读取照片" }
             }
             return try { sample(image) } finally { image.recycle() }
+        }
+
+        /** 每张参考图等权；相册中同一风格的多张图不会被分辨率高的图支配。 */
+        fun average(profiles: List<ColorProfile>): ColorProfile {
+            require(profiles.isNotEmpty()) { "没有可用的参考图" }
+            fun mean(value: (ColorProfile) -> Float) = profiles.sumOf { value(it).toDouble() }.div(profiles.size).toFloat()
+            return ColorProfile(FloatArray(3) { i -> mean { it.tone[i] } },
+                mean { it.red }, mean { it.blue }, mean { it.saturation })
         }
 
         fun sample(image: Bitmap, frame: FrameGeometry = FrameGeometry(), front: Boolean = false): ColorProfile {
@@ -73,6 +104,31 @@ internal class ColorProfile private constructor(
             val scale = 1.0 / (255 * count)
             return ColorProfile(tone,(red*scale).toFloat(),(blue*scale).toFloat(),(saturation*scale).toFloat())
         }
+    }
+
+    /**
+     * 没有原始/调整后成对照片时不可能反推出精确 LUT。
+     * 以中性 SDR 亮度分布和适度饱和度为基准，近似提取整体色偏、明暗及饱和度。
+     */
+    fun styleLut(): CubeLut =
+        ColorProfile(floatArrayOf(.18f,.50f,.82f),0f,0f,.24f).match(this)
+
+    fun styleName(): String {
+        if (saturation < .012f) return "参考黑白"
+        val temperature = when {
+            red - blue > .07f -> "暖调"
+            blue - red > .07f -> "冷调"
+            else -> "中性"
+        }
+        val quality = when {
+            tone[1] >= .63f -> "明亮"
+            tone[1] <= .38f -> "暗调"
+            saturation <= .13f -> "低饱和"
+            saturation >= .35f -> "鲜明"
+            tone[2]-tone[0] <= .35f -> "柔和"
+            else -> "自然"
+        }
+        return temperature + quality
     }
 
     /** 用受限的亮度曲线、平均色偏和饱和度拟合 SDR 色表，避免把场景内容差异当成强烈滤镜。 */

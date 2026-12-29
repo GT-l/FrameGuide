@@ -86,6 +86,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     private var history by mutableStateOf(emptyList<Placement>())
     val canUndo get() = history.isNotEmpty()
     val mapped by derivedStateOf { template?.projectTo(box.width, box.height, front) }
+    val mappedDetails by derivedStateOf { template?.projectDetails(box.width, box.height) }
     val aspect get() = box.width.coerceAtLeast(1).toFloat()/box.height.coerceAtLeast(1)
 
     fun select(mode: Mode) {
@@ -108,7 +109,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
         history = emptyList()
         layer = when {
             value?.outline?.isNotEmpty() == true -> Layer.OUTLINE
-            value?.joints?.isNotEmpty() == true -> Layer.BONES
+            value?.joints?.isNotEmpty() == true || value?.details?.hasGeometry == true -> Layer.BONES
             else -> Layer.PHOTO
         }
         select(if (value == null) Mode.FRAME else Mode.POSE)

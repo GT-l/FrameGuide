@@ -87,7 +87,7 @@ internal fun resolveRecipe(
         else -> dao.withoutPhoto(id)?.let { entry ->
             runCatching { Template.decode(entry.version, entry.geometry) }.getOrNull()
         }
-    }?.takeIf { it.joints.isNotEmpty() || it.outline.isNotEmpty() }?.copy(place = recipe.place)
+    }?.takeIf { it.joints.isNotEmpty() || it.outline.isNotEmpty() || it.details.hasGeometry }?.copy(place = recipe.place)
     val lut = recipe.lutId?.let { id ->
         try { loadLut(id) } catch (_: java.io.IOException) { null }
         catch (_: IllegalArgumentException) { null }
@@ -109,7 +109,7 @@ internal fun storeRecipe(
     val dao = db.library()
     val data = if (newTemplate == null) recipe else {
         require(recipe.templateId == null && recipe.mode == Mode.POSE)
-        require(newTemplate.joints.isNotEmpty() || newTemplate.outline.isNotEmpty())
+        require(newTemplate.joints.isNotEmpty() || newTemplate.outline.isNotEmpty() || newTemplate.details.hasGeometry)
         val id = dao.insert(StudioDatabase.Entry().apply {
             this.title = name
             category = "配方"

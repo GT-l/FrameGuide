@@ -72,10 +72,18 @@ class MainActivity : ComponentActivity() {
         val pickLut = rememberLauncherForActivityResult(OpenDocument()) { uri ->
             if (uri != null) color.importFile(uri)
         }
+        var pendingStyleName by rememberSaveable { mutableStateOf("") }
+        val pickStyle = rememberLauncherForActivityResult(StylePhotoPicker()) { uris ->
+            if (uris.isNotEmpty()) color.extractStyle(uris,pendingStyleName)
+        }
         val pickColor = rememberLauncherForActivityResult(PhotoPicker()) { uri ->
             if (uri != null) color.reference(uri)
         }
         fun importLut() { pickLut.launch(arrayOf("*/*")) }
+        fun extractLut(name: String) {
+            pendingStyleName = name
+            pickStyle.launch(Unit)
+        }
         var allowed by remember { mutableStateOf(permitted()) }
         var settings by rememberSaveable { mutableStateOf(false) }
         val ask = rememberLauncherForActivityResult(RequestPermission()) {
@@ -116,12 +124,15 @@ class MainActivity : ComponentActivity() {
             lifecycle.addObserver(observer)
             onDispose { lifecycle.removeObserver(observer) }
         }
-        DisposableEffect(allowed, binding, s.viewport, s.front, rotation, color.selected != null, video, livePhoto, photoSpec) {
+        val transparentGrade = remember { Grade(CubeLut.preset("clear"),0f) }
+        val renderPhotoGrade = color.preview ?: transparentGrade.takeIf { color.opened }
+        DisposableEffect(allowed, binding, s.viewport, s.front, rotation, renderPhotoGrade != null, video, livePhoto, photoSpec) {
             s.error = ""
             if (!video && allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
                 s.session = CameraSession(this@MainActivity, photoView, worker.executor, reader, s.front, s.zoom, rig, livePhoto,
                     photoSpec, photoInfo, color.filters,
-                    initialGrade = color.preview, onPreviewFailure = {
+                    initialGrade = renderPhotoGrade, onPreviewFailure = {
+                        color.opened = false
                         color.reset()
                         message("此设备暂时无法预览调色，已恢复原色拍摄")
                     },
@@ -155,7 +166,7 @@ class MainActivity : ComponentActivity() {
         val output = settingsFrame.output
         BindGrade(color) { photo, preview ->
             s.configure(Shot(geometry, output, photo))
-            preview?.let { s.session?.updatePreview(it) }
+            (preview ?: transparentGrade.takeIf { color.opened })?.let { s.session?.updatePreview(it) }
         }
         fun setFrame(value: FrameSettings) {
             settingsFrame = value
@@ -307,7 +318,7 @@ class MainActivity : ComponentActivity() {
         },tray = {
             AnimatedTray(tray) { current ->
                 when (current) {
-                    ToolTray.COLOR -> ColorBar(color,output,::importLut,s,::finishTools)
+                    ToolTray.COLOR -> ColorBar(color,output,s,::finishTools)
                     ToolTray.RATIO -> FrameTray(settingsFrame,::setFrame,{ custom ->
                         open(Menu.FRAME); openCustom = custom
                     },::finishTools)
@@ -353,7 +364,8 @@ class MainActivity : ComponentActivity() {
                 OutlinedButton({ color.reference(image) }, enabled = !color.busy) { Text("使用当前跟拍参考图") }
             }
         }
-        if (color.managing) LutManager(color, ::importLut)
+        if (color.managing && !color.importing) LutManager(color, ::importLut)
+        if (color.importing) LutImportPanel(color,::importLut,::extractLut)
         when (s.menu) {
             Menu.SAVE -> s.template?.let {
                 SavePanel(it, s.photo, ::close) { id -> s.templateId = id; close(); message("模板已保存") }

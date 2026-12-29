@@ -17,10 +17,13 @@ import androidx.camera.core.SurfaceRequest
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 
 // CameraX 在解绑后仍可归还输入 Surface。共享一个串行线程，最后一个输入归还时释放会话的 EGL 资源。
 private val glHandler by lazy { Handler(HandlerThread("FrameGuide-LUT").apply { start() }.looper) }
 private val glExecutor = Executor { glHandler.post(it) }
+// 回调只负责唤醒 GL；即使 GPU 或编码器暂时较慢，也只有一帧渲染任务等待。
+private val frameHandler by lazy { Handler(HandlerThread("FrameGuide-LUT-Frames").apply { start() }.looper) }
 
 internal class LutPreview(initial: Grade, private val video: Boolean = false,
     private val filters: FilterFrames? = null, private val front: Boolean = false,
@@ -56,21 +59,33 @@ internal class LutPreview(initial: Grade, private val video: Boolean = false,
             var rotation = 0
             if (filters != null) request.setTransformationInfoListener(glExecutor) { rotation = it.rotationDegrees }
             val matrix = FloatArray(16)
-            stream.setOnFrameAvailableListener({
+            val queued = AtomicBoolean(false)
+            var lastTimestamp = Long.MIN_VALUE
+            val render = Runnable {
+                queued.set(false)
                 if (!stopping && !stream.isReleased) {
                     try {
-                        gl.current()
+                        gl.currentForInput()
                         stream.updateTexImage()
+                        val timestamp = stream.timestamp
+                        if (timestamp <= lastTimestamp) return@Runnable
+                        lastTimestamp = timestamp
                         stream.getTransformMatrix(matrix)
                         val snapshot = grade
-                        for ((output, window) in windows) gl.draw(output, window, name, matrix, snapshot, stream.timestamp)
+                        for ((output, window) in windows) gl.draw(output, window, name, matrix, snapshot, timestamp)
                         if (windows.isNotEmpty()) filters?.sample(this@LutPreview) {
-                            gl.thumbnail(matrix, request.resolution, front, rotation)
+                            // 小窗只是可选辅助，读回失败不能中断主取景/录像。
+                            gl.thumbnail(name, matrix, request.resolution, front, rotation)
                         }
                     } catch (_: Exception) { fail() }
                     catch (_: OutOfMemoryError) { fail() }
                 }
-            }, glHandler)
+            }
+            stream.setOnFrameAvailableListener({
+                if (queued.compareAndSet(false, true)) {
+                    if (!glHandler.post(render)) queued.set(false)
+                }
+            }, frameHandler)
             inputs++
             try {
                 request.provideSurface(input, glExecutor) {
@@ -131,6 +146,7 @@ private class LutRenderer(private val video: Boolean) {
     private var program = 0
     private var lutTexture = 0
     private var uploaded: CubeLut? = null
+    private var uploadBuffer: ByteBuffer? = null
     private val transform = FloatArray(16)
     private var matrix = 0
     private var amount = 0
@@ -147,7 +163,8 @@ private class LutRenderer(private val video: Boolean) {
         config = checkNotNull(configs[0])
         context = eglCreateContext(display,config,EGL_NO_CONTEXT,intArrayOf(EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE),0)
         check(context != EGL_NO_CONTEXT)
-        val edge = if (video) FilterFrames.SIDE else 1
+        // 拍照与录像共用这张离屏小窗缓冲；未订阅时不绘制、不读回。
+        val edge = FilterFrames.SIDE
         buffer = eglCreatePbufferSurface(display,config,intArrayOf(EGL_WIDTH,edge,EGL_HEIGHT,edge,EGL_NONE),0)
         check(buffer != EGL_NO_SURFACE)
         current()
@@ -177,11 +194,27 @@ private class LutRenderer(private val video: Boolean) {
         glActiveTexture(GL_TEXTURE1)
         lutTexture = texture(GL_TEXTURE_3D)
         glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_WRAP_R,GL_CLAMP_TO_EDGE)
+        // 即使原色分支不采样 3D LUT，也提供完整纹理，兼容对 sampler 完整性做预校验的驱动。
+        val identity = ByteBuffer.allocateDirect(2*2*2*4*4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        for (b in 0..1) for (g in 0..1) for (r in 0..1) {
+            identity.put(r.toFloat()).put(g.toFloat()).put(b.toFloat()).put(1f)
+        }
+        identity.rewind()
+        glTexImage3D(GL_TEXTURE_3D,0,GL_RGBA16F,2,2,2,0,GL_RGBA,GL_FLOAT,identity)
+        glUniform3fv(low,1,floatArrayOf(0f,0f,0f),0)
+        glUniform3fv(high,1,floatArrayOf(1f,1f,1f),0)
+        glActiveTexture(GL_TEXTURE0)
         check(glGetError() == GL_NO_ERROR)
     }
 
     fun current(window: EGLSurface = buffer) {
-        check(eglMakeCurrent(display,window,window,context))
+        if (eglGetCurrentContext() != context || eglGetCurrentSurface(EGL_DRAW) != window ||
+            eglGetCurrentSurface(EGL_READ) != window) check(eglMakeCurrent(display,window,window,context))
+    }
+
+    fun currentForInput() {
+        // 上一帧仍绑定同一会话的输出窗口时，更新 OES 纹理不必先来回切换 pbuffer。
+        if (eglGetCurrentContext() != context || eglGetCurrentSurface(EGL_DRAW) == EGL_NO_SURFACE) current()
     }
 
     private fun texture(target: Int): Int {
@@ -218,12 +251,20 @@ private class LutRenderer(private val video: Boolean) {
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_EXTERNAL_OES,name)
         val cube = grade.lut
-        if (uploaded !== cube) {
+        // 原色走同一条 GPU 渲染路径，不做 LUT 查表或重复上传。
+        if (grade.strength > 0f && uploaded !== cube) {
             glActiveTexture(GL_TEXTURE1)
             glBindTexture(GL_TEXTURE_3D,lutTexture)
-            val pixels = ByteBuffer.allocateDirect(cube.data.size*4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            val required = cube.data.size * 4
+            val storage = uploadBuffer?.takeIf { it.capacity() >= required }
+                ?: ByteBuffer.allocateDirect(required).order(ByteOrder.nativeOrder()).also { uploadBuffer = it }
+            val pixels = storage.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
             pixels.put(cube.data).rewind()
-            glTexImage3D(GL_TEXTURE_3D,0,GL_RGBA16F,cube.size,cube.size,cube.size,0,GL_RGBA,GL_FLOAT,pixels)
+            if (uploaded?.size == cube.size) {
+                glTexSubImage3D(GL_TEXTURE_3D,0,0,0,0,cube.size,cube.size,cube.size,GL_RGBA,GL_FLOAT,pixels)
+            } else {
+                glTexImage3D(GL_TEXTURE_3D,0,GL_RGBA16F,cube.size,cube.size,cube.size,0,GL_RGBA,GL_FLOAT,pixels)
+            }
             glUniform3fv(low,1,cube.min,0)
             glUniform3fv(high,1,cube.max,0)
             uploaded = cube
@@ -235,9 +276,17 @@ private class LutRenderer(private val video: Boolean) {
         check(glGetError() == GL_NO_ERROR && eglSwapBuffers(display,window))
     }
 
-    // 复用相机外部纹理。只在色彩条可见时读回中心方块，不读录制窗口，不叠加当前滤镜。
-    private val thumb by lazy { ByteBuffer.allocateDirect(FilterFrames.SIDE * FilterFrames.SIDE * 4) }
-    fun thumbnail(camera: FloatArray, size: android.util.Size, front: Boolean, rotation: Int): IntArray {
+    // PBO + fence：先让 GPU 异步读回，后续采样只检查已完成的缓冲。最多一张待处理，
+    // 不等待 GPU、不排队截帧。驱动不支持时降级为限频同步路径；小窗失败不影响主取景。
+    private data class PendingThumbnail(val fence: Long, val front: Boolean, val rotation: Int)
+    private val thumbBytes = FilterFrames.SIDE * FilterFrames.SIDE * 4
+    private var thumbPbo = 0
+    private var pendingThumb: PendingThumbnail? = null
+    private var asyncThumb = true
+    private var thumbnailEnabled = true
+    private val syncThumb by lazy { ByteBuffer.allocateDirect(thumbBytes) }
+
+    private fun drawThumbnail(name: Int, camera: FloatArray, size: android.util.Size) {
         current()
         val edge = FilterFrames.SIDE
         val short = minOf(size.width, size.height).toFloat()
@@ -249,16 +298,87 @@ private class LutRenderer(private val video: Boolean) {
         glViewport(0,0,edge,edge)
         glUniformMatrix4fv(matrix,1,false,transform,0)
         glUniform1f(amount,0f)
+        glActiveTexture(GL_TEXTURE0)
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES,name)
         glDrawArrays(GL_TRIANGLES,0,3)
-        thumb.rewind()
-        glReadPixels(0,0,edge,edge,GL_RGBA,GL_UNSIGNED_BYTE,thumb)
+    }
+
+    private fun ensurePbo() {
+        if (thumbPbo != 0) return
+        val names = IntArray(1)
+        glGenBuffers(1,names,0)
+        thumbPbo = names[0]
+        check(thumbPbo != 0)
+        glBindBuffer(GL_PIXEL_PACK_BUFFER,thumbPbo)
+        glBufferData(GL_PIXEL_PACK_BUFFER,thumbBytes,null,GL_STREAM_READ)
         check(glGetError() == GL_NO_ERROR)
-        val bitmap = android.graphics.Bitmap.createBitmap(edge, edge, android.graphics.Bitmap.Config.ARGB_8888)
+    }
+
+    private fun pollThumb(): IntArray? {
+        val waiting = pendingThumb ?: return null
+        when (glClientWaitSync(waiting.fence,0,0)) {
+            GL_TIMEOUT_EXPIRED -> return null
+            GL_ALREADY_SIGNALED, GL_CONDITION_SATISFIED -> Unit
+            else -> error("thumbnail fence failed")
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER,thumbPbo)
+        val bytes = glMapBufferRange(GL_PIXEL_PACK_BUFFER,0,thumbBytes,GL_MAP_READ_BIT) as? ByteBuffer
+            ?: error("thumbnail buffer unavailable")
+        return try {
+            FilterFrames.fromRgba(bytes, waiting.front, waiting.rotation)
+        } finally {
+            glUnmapBuffer(GL_PIXEL_PACK_BUFFER)
+            glDeleteSync(waiting.fence)
+            pendingThumb = null
+        }
+    }
+
+    private fun clearThumb() {
+        pendingThumb?.let { glDeleteSync(it.fence) }
+        pendingThumb = null
+        glBindBuffer(GL_PIXEL_PACK_BUFFER,0)
+        if (thumbPbo != 0) glDeleteBuffers(1,intArrayOf(thumbPbo),0)
+        thumbPbo = 0
+    }
+
+    fun thumbnail(name: Int, camera: FloatArray, size: android.util.Size, front: Boolean, rotation: Int): IntArray? {
+        if (!thumbnailEnabled) return null
         try {
-            thumb.rewind()
-            bitmap.copyPixelsFromBuffer(thumb)
-            return FilterFrames.center(bitmap, front, rotation, flipY = true)
-        } finally { bitmap.recycle() }
+            current()
+            if (asyncThumb) {
+                val pixels = pollThumb()
+                if (pendingThumb != null) return null // GPU 忙，丢掉当前帧而不是等它
+                ensurePbo()
+                drawThumbnail(name,camera,size)
+                glBindBuffer(GL_PIXEL_PACK_BUFFER,thumbPbo)
+                glReadPixels(0,0,FilterFrames.SIDE,FilterFrames.SIDE,GL_RGBA,GL_UNSIGNED_BYTE,0)
+                check(glGetError() == GL_NO_ERROR)
+                val fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0)
+                check(fence != 0L)
+                pendingThumb = PendingThumbnail(fence,front,rotation)
+                glFlush()
+                return pixels
+            }
+            drawThumbnail(name,camera,size)
+            syncThumb.rewind()
+            glReadPixels(0,0,FilterFrames.SIDE,FilterFrames.SIDE,GL_RGBA,GL_UNSIGNED_BYTE,syncThumb)
+            check(glGetError() == GL_NO_ERROR)
+            return FilterFrames.fromRgba(syncThumb,front,rotation)
+        } catch (_: Exception) {
+            if (asyncThumb) {
+                clearThumb()
+                asyncThumb = false
+            } else thumbnailEnabled = false
+            return null
+        } catch (_: OutOfMemoryError) {
+            thumbnailEnabled = false
+            clearThumb()
+            return null
+        } finally {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER,0)
+            // 把可选小窗的 GL 错误留在它的边界内，下帧主画面独立渲染。
+            for (i in 0 until 8) if (glGetError() == GL_NO_ERROR) break
+        }
     }
 
     fun destroy(window: EGLSurface) {
@@ -268,11 +388,17 @@ private class LutRenderer(private val video: Boolean) {
 
     fun close() {
         if (display == EGL_NO_DISPLAY) return
-        if (eglGetCurrentContext() == context) eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)
+        if (eglGetCurrentContext() == context) {
+            if (buffer != EGL_NO_SURFACE) {
+                runCatching { current(); clearThumb() }
+            }
+            eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)
+        }
         if (buffer != EGL_NO_SURFACE) eglDestroySurface(display,buffer)
         if (context != EGL_NO_CONTEXT) eglDestroyContext(display,context)
         eglTerminate(display)
         uploaded = null
+        uploadBuffer = null
     }
 
     companion object {
@@ -296,6 +422,10 @@ in vec2 uv;
 out vec4 color;
 void main() {
     vec3 rgb = texture(cameraImage, uv).rgb;
+    if (amount <= 0.0) {
+        color = vec4(rgb, 1.0);
+        return;
+    }
     vec3 p = clamp((rgb - low) / (high - low), 0.0, 1.0);
     float n = float(textureSize(lut, 0).x);
     vec3 mapped = texture(lut, (p * (n - 1.0) + 0.5) / n).rgb;

@@ -89,20 +89,48 @@ import kotlinx.coroutines.sync.withPermit
     }
 }
 
-// 65 阶文件一次只解析一个，滑出 LazyRow 时取消订阅。无相机权限时仍可浏览色卡。
+// 65 阶文件一次只解析一个；最多两个小窗并发着色，避免抢占相机分析与 GL 渲染。
 private val thumbnailReader = Semaphore(1)
+private val thumbnailWorkers = Semaphore(2)
 
 @Composable private fun FilterWindow(entry: LutEntry?, state: ColorState) {
     val frames = state.filters
     val strength by rememberUpdatedState(if (entry?.id == state.selected) state.strength else 1f)
     val preview by produceState<android.graphics.Bitmap?>(null, entry?.id, frames) {
         withContext(Dispatchers.Default) {
-            var lut: CubeLut? = null
+            var colorizer: ThumbnailColorizer? = null
+            var last: IntArray? = null
+            var lastStrength = -1f
+            var session = Long.MIN_VALUE
             try {
                 frames.frame.collect { pixels ->
-                    if (pixels == null) { value = null; return@collect }
-                    if (entry != null && lut == null) lut = thumbnailReader.withPermit { state.thumbnailLut(entry) }
-                    value = FilterFrames.tile(pixels, lut, strength)
+                    if (pixels == null) {
+                        value = null
+                        last = null
+                        return@collect
+                    }
+                    if (colorizer == null) {
+                        val cube = entry?.let {
+                            thumbnailReader.withPermit { withContext(Dispatchers.IO) { state.thumbnailLut(it) } }
+                        }
+                        colorizer = ThumbnailColorizer(cube)
+                    }
+                    thumbnailWorkers.withPermit {
+                        // 等到实际可用的计算槽后才取最新帧；绝不积压旧画面。
+                        val token = frames.generation
+                        val current = frames.frame.value ?: return@withPermit
+                        val level = strength
+                        if (session == token && last === current && lastStrength == level) return@withPermit
+                        val then = android.os.SystemClock.elapsedRealtime()
+                        val bitmap = checkNotNull(colorizer).tile(current, level)
+                        frames.recordWork(token, android.os.SystemClock.elapsedRealtime() - then)
+                        if (frames.generation == token && frames.frame.value != null) {
+                            value = bitmap
+                            last = current
+                            lastStrength = level
+                            session = token
+                        } else bitmap.recycle()
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Exception) { value = null }
@@ -127,7 +155,7 @@ private val thumbnailReader = Semaphore(1)
     }
 }
 
-@Composable internal fun ColorBar(state: ColorState, output: PhotoOutput, pick: () -> Unit, studio: Studio, done: () -> Unit) {
+@Composable internal fun ColorBar(state: ColorState, output: PhotoOutput, studio: Studio, done: () -> Unit) {
     DisposableEffect(state) { onDispose { state.comparing = false } }
     if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (state.target != null) {
@@ -146,10 +174,37 @@ private val thumbnailReader = Semaphore(1)
     Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton({ state.choosingReference = true },enabled = !state.busy) { Text("参考配色") }
-            TextButton(pick,enabled = !state.busy) { Text("导入 LUT") }
+            TextButton({ state.importing = true },enabled = !state.busy) { Text("导入 LUT") }
             TextButton({ state.managing = true },enabled = !state.busy) { Text("管理") }
         }
         TextButton(done) { Text("完成") }
+    }
+}
+
+@Composable internal fun LutImportPanel(state: ColorState, pickCube: () -> Unit, pickPhotos: (String) -> Unit) {
+    var name by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val progress = state.extractionProgress
+    val dismiss: () -> Unit = {
+        if (progress != null) state.cancelExtraction()
+        else if (!state.busy) state.importing = false
+    }
+    Panel("导入 LUT",dismiss) {
+        Note("仅在本机处理并保存色表，不保存所选照片。")
+        Button(pickCube,Modifier.fillMaxWidth(),enabled = !state.busy) {
+            Text("导入 .cube 文件")
+        }
+        SectionLabel("从照片提取风格")
+        Note("选择 1–$STYLE_PHOTO_LIMIT 张风格相近的照片，按每张图等权提取整体色调、明暗与饱和度。没有原始照片时只能近似生成 LUT，不能还原原滤镜或局部修图。")
+        OutlinedTextField(name,{ name = it.take(48) },Modifier.fillMaxWidth(),label = { Text("自定义名称（可选）") },
+            placeholder = { Text("留空自动命名") },singleLine = true,enabled = !state.busy)
+        if (progress != null) {
+            val (done,total) = progress
+            Text(if (done < total) "正在读取 ${done+1}/$total 张照片" else "正在生成并保存色表")
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            TextButton(state::cancelExtraction,Modifier.fillMaxWidth(),enabled = done < total) { Text("取消提取") }
+        } else Button({ pickPhotos(name) },Modifier.fillMaxWidth(),enabled = !state.busy) {
+            Text("选择照片并提取")
+        }
     }
 }
 
@@ -161,6 +216,9 @@ private val thumbnailReader = Semaphore(1)
     if (editing == null) Panel("色彩库", { state.managing = false }) {
         Note("本机色表 · SDR 3D .cube · 17、33 或 65 阶 · 最大 20 MiB")
         Button(pick, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("导入 .cube 文件") }
+        OutlinedButton({ state.importing = true }, Modifier.fillMaxWidth(), enabled = !state.busy) {
+            Text("从照片提取 LUT")
+        }
         Strip {
             Segment("全部",category == null && !favorites) { category = null; favorites = false }
             Segment("收藏",favorites) { favorites = true; category = null }

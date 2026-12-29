@@ -71,10 +71,9 @@ internal fun <T> withPhotos(photo: File, shot: Shot, use: (List<File>) -> T): T 
     } finally { dest.delete() }
 }
 
-internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, live: File? = null): Int =
+internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, live: File? = null, stamp: Long = System.currentTimeMillis()): Int =
     withPhotos(photo, if (live != null && shot.output == PhotoOutput.CROP) shot.copy(output = PhotoOutput.BOTH) else shot) { files ->
         val pending = mutableListOf<Uri>()
-        val stamp = System.currentTimeMillis()
         try {
             for (file in files.map { if (live != null && it == photo) live else it }) {
                 val name = when {
@@ -86,6 +85,7 @@ internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, li
                     put(Media.DISPLAY_NAME, name)
                     put(Media.MIME_TYPE, "image/jpeg")
                     put(Media.RELATIVE_PATH, "Pictures/FrameGuide")
+                    put(Media.DATE_TAKEN, stamp)
                     put(Media.IS_PENDING, 1)
                 }
                 val uri = checkNotNull(resolver.insert(Media.EXTERNAL_CONTENT_URI, values))
@@ -102,6 +102,37 @@ internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, li
             throw e
         }
     }
+
+/**
+ * Motion Photo 是一种 JPEG+MP4 标准容器，但 Android 并没有保证所有原厂相册都能识别。
+ * 同时发布配套标准 MP4（同名、同时间），在任何普通视频相册中都可查看实况片段。
+ * 视频发布失败不得删除已保存照片。
+ */
+internal fun publishLiveVideo(resolver: ContentResolver, video: File, stamp: Long): Boolean {
+    if (!MotionPhoto.isCompleteMp4(video)) return false
+    val values = ContentValues().apply {
+        put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, MotionPhoto.videoName(stamp))
+        put(android.provider.MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+        put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "Movies/FrameGuide/Live")
+        put(android.provider.MediaStore.Video.Media.DATE_TAKEN, stamp)
+        put(android.provider.MediaStore.Video.Media.IS_PENDING, 1)
+    }
+    val uri = runCatching {
+        resolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+    }.getOrNull() ?: return false
+    return try {
+        checkNotNull(resolver.openOutputStream(uri)).use { out ->
+            video.inputStream().use { check(it.copyTo(out) == video.length()) }
+        }
+        check(resolver.update(uri, ContentValues().apply {
+            put(android.provider.MediaStore.Video.Media.IS_PENDING, 0)
+        }, null, null) == 1)
+        true
+    } catch (_: Exception) {
+        runCatching { resolver.delete(uri, null, null) }
+        false
+    }
+}
 
 /** DNG 单独落盘到同一个相册目录，失败时清掉半成品。 */
 internal fun publishRaw(resolver: ContentResolver, raw: File): Boolean {

@@ -1,4 +1,4 @@
-"""Validate 64-bit Android ELF load segments and the packaged pose model."""
+"""Validate 64-bit Android ELF load segments and all packaged landmark models."""
 import hashlib
 import struct
 import sys
@@ -27,10 +27,12 @@ def check_library(source, name):
         raise ValueError(f"{name}: no PT_LOAD segments")
 
 
-def verify(apk, model):
+def verify(apk, *models):
     with ZipFile(apk) as package:
-        if hashlib.sha256(package.read("assets/pose.task")).digest() != hashlib.sha256(Path(model).read_bytes()).digest():
-            raise ValueError("Packaged pose model does not match the verified source")
+        for model in models:
+            source_model = Path(model)
+            if hashlib.sha256(package.read(f"assets/{source_model.name}")).digest() != hashlib.sha256(source_model.read_bytes()).digest():
+                raise ValueError(f"Packaged {source_model.name} does not match the verified source")
         libraries = [name for name in package.namelist()
                      if name.startswith(("lib/arm64-v8a/", "lib/x86_64/")) and name.endswith(".so")]
         if not any(name.startswith("lib/arm64-v8a/") for name in libraries):
@@ -38,8 +40,8 @@ def verify(apk, model):
         for name in libraries:
             with package.open(name) as source:
                 check_library(source, name)
-        print(f"16 KiB ELF alignment OK: {len(libraries)} libraries. Packaged pose model OK.")
+        print(f"16 KiB ELF alignment OK: {len(libraries)} libraries. Packaged landmark models OK.")
 
 
 if __name__ == "__main__":
-    verify(sys.argv[1], sys.argv[2])
+    verify(sys.argv[1], *sys.argv[2:])

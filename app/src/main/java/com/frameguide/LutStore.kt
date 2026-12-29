@@ -77,6 +77,25 @@ internal class LutStore(context: Context) {
     }
 
     fun addMatch(lut: CubeLut): Pair<LutEntry,CubeLut> {
+        val title = java.text.SimpleDateFormat("MM-dd HH:mm:ss",java.util.Locale.ROOT).format(java.util.Date())
+        return addGenerated(lut,"参考 $title","参考配色")
+    }
+
+    fun addStyle(lut: CubeLut, requestedName: String, autoName: String): Pair<LutEntry,CubeLut> {
+        val label = requestedName.trim().ifBlank { autoName }.filterNot { it.isISOControl() }.trim()
+            .take(48).ifBlank { "照片风格" }
+        val existing = list().map { it.name.lowercase(java.util.Locale.ROOT) }.toSet()
+        var title = label
+        var next = 2
+        while (title.lowercase(java.util.Locale.ROOT) in existing) {
+            val suffix = " ($next)"
+            title = label.take(48-suffix.length)+suffix
+            next++
+        }
+        return addGenerated(lut,title,"照片提取")
+    }
+
+    private fun addGenerated(lut: CubeLut, name: String, category: String): Pair<LutEntry,CubeLut> {
         require(lut.size == 17)
         val text = buildString {
             appendLine("LUT_3D_SIZE 17")
@@ -84,8 +103,7 @@ internal class LutStore(context: Context) {
                 append(lut.data[i]).append(' ').append(lut.data[i+1]).append(' ').appendLine(lut.data[i+2])
             }
         }
-        val title = java.text.SimpleDateFormat("MM-dd HH:mm:ss",java.util.Locale.ROOT).format(java.util.Date())
-        return text.byteInputStream().use { add(it,"参考 $title.cube","参考配色") }
+        return text.byteInputStream().use { add(it,"$name.cube",category) }
     }
 
     fun add(input: InputStream, name: String, category: String = "导入"): Pair<LutEntry,CubeLut> {
@@ -125,6 +143,54 @@ internal class ColorState(context: Context, private val scope: CoroutineScope, p
     var target by mutableStateOf<ColorProfile?>(null)
         private set
     var choosingReference by mutableStateOf(false)
+    var importing by mutableStateOf(false)
+    var extractionProgress by mutableStateOf<Pair<Int,Int>?>(null)
+        private set
+    private var extractionJob: Job? = null
+
+    fun cancelExtraction() {
+        val progress = extractionProgress ?: return
+        if (progress.first < progress.second) extractionJob?.cancel()
+    }
+
+    fun extractStyle(uris: List<Uri>, name: String) = launchTask("照片 LUT 提取失败") {
+        val sources = uris.distinct()
+        require(sources.size in 1..STYLE_PHOTO_LIMIT) { "请选择 1–$STYLE_PHOTO_LIMIT 张照片" }
+        extractionJob = currentCoroutineContext().job
+        extractionProgress = 0 to sources.size
+        try {
+            val profiles = mutableListOf<ColorProfile>()
+            for ((index,uri) in sources.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val profile = try {
+                    withContext(Dispatchers.IO) { ColorProfile.read(resolver,uri) }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+                if (profile != null) profiles.add(profile)
+                extractionProgress = (index+1) to sources.size
+            }
+            require(profiles.isNotEmpty()) { "没有有效照片，请换一组照片重试" }
+            currentCoroutineContext().ensureActive()
+            val (entry,lut) = withContext(Dispatchers.IO) {
+                val profile = ColorProfile.average(profiles)
+                store.addStyle(profile.styleLut(),name,profile.styleName())
+            }
+            refresh()
+            selected = entry.id
+            cube = lut
+            strength = .75f
+            comparing = false
+            cancelMatch()
+            importing = false
+            managing = false
+            opened = true
+            message("已从 ${profiles.size} 张照片提取 ${entry.name}"
+                + if (profiles.size < sources.size) "（跳过无效图）" else "")
+        } finally {
+            extractionJob = null
+            extractionProgress = null
+        }
+    }
     fun cancelMatch() { target = null; choosingReference = false }
     fun reference(uri: Uri) = readReference { ColorProfile.read(resolver,uri) }
     fun reference(image: Bitmap) = readReference { ColorProfile.sample(image) }
@@ -201,6 +267,7 @@ internal class ColorState(context: Context, private val scope: CoroutineScope, p
         strength = 1f
         comparing = false
         managing = false
+        importing = false
         opened = true
         message("已应用 ${entry.name}")
     }

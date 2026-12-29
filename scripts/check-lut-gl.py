@@ -108,6 +108,35 @@ for strength,want in [(0,[11,93,197,255]),(.5,[104,93,104,255]),(1,[197,93,11,25
     print("mix",strength,list(out),"GL error",hex(err))
     assert not err and list(out)==want
 
+# Exercise asynchronous PBO readback and a real GPU completion fence. The Android
+# implementation polls with zero timeout; this headless test bounds its retries.
+import time
+pbo=ints(0)
+fn("glGenBuffers",None,I,P)(1,pbo)
+fn("glBindBuffer",None,I,I)(0x88EB,pbo[0])  # GL_PIXEL_PACK_BUFFER
+fn("glBufferData",None,I,c.c_ssize_t,P,I)(0x88EB,4,None,0x88E1)  # GL_STREAM_READ
+fn("glUniform1f",None,I,F)(location("amount"),0)
+fn("glDrawArrays",None,I,I,I)(4,0,3)
+fn("glReadPixels",None,I,I,I,I,I,I,P)(0,0,1,1,rgba,0x1401,None)
+fence=fn("glFenceSync",P,I,I)(0x9117,0)  # GL_SYNC_GPU_COMMANDS_COMPLETE
+assert fence
+fn("glFlush",None)()
+wait=fn("glClientWaitSync",I,P,I,c.c_uint64)
+for _ in range(100):
+    status=wait(fence,0,0)
+    if status in (0x911A,0x911C): break
+    assert status==0x911B
+    time.sleep(.005)
+else: raise RuntimeError("PBO readback timed out")
+mapped=fn("glMapBufferRange",P,I,c.c_ssize_t,c.c_ssize_t,I)(0x88EB,0,4,1)
+assert mapped and list(c.string_at(mapped,4))==[11,93,197,255]
+assert fn("glUnmapBuffer",I,I)(0x88EB)
+fn("glDeleteSync",None,P)(fence)
+fn("glBindBuffer",None,I,I)(0x88EB,0)
+fn("glDeleteBuffers",None,I,P)(1,pbo)
+assert fn("glGetError",I)()==0
+print("PBO + non-blocking fence + mapped RGBA readback OK")
+
 fn("eglMakeCurrent",I,P,P,P,P)(d,None,None,None)
 fn("eglDestroyImageKHR",I,P,P)(d,image)
 fn("eglDestroySurface",I,P,P)(d,surf)

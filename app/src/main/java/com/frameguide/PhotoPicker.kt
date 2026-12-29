@@ -22,3 +22,15 @@ internal class PhotoPicker : ActivityResultContract<Unit, Uri?>() {
     override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
         picker.parseResult(resultCode,intent)
 }
+
+/** 系统多选 Photo Picker；无 Photo Picker 时由 AndroidX 退回支持多选的 ACTION_OPEN_DOCUMENT。 */
+internal const val STYLE_PHOTO_LIMIT = 12
+
+internal class StylePhotoPicker : ActivityResultContract<Unit,List<Uri>>() {
+    private val picker = androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(STYLE_PHOTO_LIMIT)
+    override fun createIntent(context: Context, input: Unit): Intent =
+        picker.createIntent(context, PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+
+    override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> =
+        picker.parseResult(resultCode,intent).distinct()
+}

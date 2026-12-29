@@ -1,5 +1,17 @@
 # FrameGuide 发布说明
 
+## v0.3.4 · 实况兼容、高清滤镜与参考细节
+
+[下载与变更](releases/v0.3.4.md) · [GitHub Release](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.4)
+
+修复底部弹窗，增强标准实况 JPEG 和兼容 MP4，实时滤镜小窗提升至 192×192 并限流异步读回，新增单张/多张照片近似色调提取与自动/自定义命名，增加官方离线手脸模型、可见动作及细节轮廓。版本代码 7；沿用自测签名。原厂实况相册识别和实机性能仍待确认。
+
+## v0.3.3 · 实况、录像与相机规格
+
+[下载与变更](releases/v0.3.3.md) · [GitHub Release](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.3)
+
+新增前台预录实况、声音录像、RAW/HDR、高像素与镜头规格、实时滤镜小窗和内置动作模板，版本代码 6。
+
 ## v0.3.2 · 相机变焦、参考配色与静音录像
 
 [下载与变更](releases/v0.3.2.md) · [GitHub Release](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.2)

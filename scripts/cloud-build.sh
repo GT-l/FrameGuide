@@ -9,14 +9,18 @@ bt="$ANDROID_HOME/build-tools/35.0.0"
 [[ -f "$ANDROID_HOME/platforms/android-35/android.jar" && -x "$bt/apksigner" ]] || {
     echo "缺少 SDK 35 或 Build Tools 35.0.0，请先运行 scripts/setup-cloud.sh" >&2; exit 2;
 }
-echo '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a  app/src/main/assets/pose.task' | sha256sum -c -
+sha256sum -c - <<'MODELS'
+59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a  app/src/main/assets/pose.task
+fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1  app/src/main/assets/hand.task
+64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff  app/src/main/assets/face.task
+MODELS
 "${GRADLE_BIN:-./gradlew}" --no-daemon --max-workers=4 --console=plain "$@" :app:testDebugUnitTest :app:assembleRelease
 
 # 发布包（固定自用签名，可覆盖安装升级）
 apk=app/build/outputs/apk/release/app-release.apk
 "$bt/apksigner" verify "$apk"
 "$bt/zipalign" -c -P 16 4 "$apk"
-python3 scripts/check-apk.py "$apk" app/src/main/assets/pose.task
+python3 scripts/check-apk.py "$apk" app/src/main/assets/pose.task app/src/main/assets/hand.task app/src/main/assets/face.task
 unzip -tq "$apk"
 sha256sum "$apk"
 

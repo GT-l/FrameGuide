@@ -45,6 +45,13 @@ internal fun shutterUs(encodedUs: Long, elapsedMs: Long, durationUs: Long): Long
  * 仅在用户开启实况、相机前台打开时预录无声短片。一个在写片段，轮换时不延迟快门。
  * 每段独立持有照片回调，旧段结束、重新绑定甚至退出界面都不会取消照片保存。
  */
+internal data class LiveMedia(val motion: File?, val video: File) {
+    fun delete() {
+        motion?.delete()
+        video.delete()
+    }
+}
+
 internal class LiveBuffer(
     private val app: Context,
     private val recorder: Recorder,
@@ -75,7 +82,7 @@ internal class LiveBuffer(
         }
     }
 
-    fun claim(still: File, publish: (File?) -> Unit, fail: () -> Unit): Segment? =
+    fun claim(still: File, publish: (LiveMedia?) -> Unit, fail: () -> Unit): Segment? =
         current?.takeIf { running && it.claim(still, publish, fail) }
 
     inner class Segment(val clip: File) {
@@ -85,11 +92,11 @@ internal class LiveBuffer(
         private var finalized = false
         private var mediaUs = 0L
         private var sampleMs = 0L
-        private var pts = 0L
+        private var pts = -1L
         private var durationUs = 0L
         private val pair = MotionPair()
         private var still: File? = null
-        private lateinit var publish: (File?) -> Unit
+        private lateinit var publish: (LiveMedia?) -> Unit
         private lateinit var fail: () -> Unit
         private val stopTimer = Runnable { stop() }
         private val timeout = Runnable { finish(false, 0L) }
@@ -107,15 +114,17 @@ internal class LiveBuffer(
                         mediaUs = us
                         sampleMs = SystemClock.elapsedRealtime()
                     }
-                    is VideoRecordEvent.Finalize -> finish(!event.hasError(), us)
+                    is VideoRecordEvent.Finalize -> finish(!event.hasError() ||
+                        event.error == VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED ||
+                        event.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED, us)
                     else -> Unit
                 }
             }
             handler.postDelayed(stopTimer, 3000)
         }
 
-        fun claim(file: File, save: (File?) -> Unit, error: () -> Unit): Boolean {
-            if (!started || mediaUs <= 0 || stopping || finalized || still != null) return false
+        fun claim(file: File, save: (LiveMedia?) -> Unit, error: () -> Unit): Boolean {
+            if (stopping || finalized || still != null) return false
             still = file
             publish = save
             fail = error
@@ -128,7 +137,8 @@ internal class LiveBuffer(
         fun shutter() {
             if (stopping || finalized) return
             val shutterMs = SystemClock.elapsedRealtime()
-            pts = shutterUs(mediaUs, shutterMs - sampleMs, Long.MAX_VALUE)
+            // 编码器启动前也可以抢拍；首帧尚未输出时无法知道真实曝光 PTS，按规范记为未指定。
+            pts = if (started && mediaUs > 0) shutterUs(mediaUs, shutterMs - sampleMs, Long.MAX_VALUE) else -1L
             handler.removeCallbacks(stopTimer)
             handler.postDelayed(stopTimer, 1100)
         }
@@ -172,12 +182,18 @@ internal class LiveBuffer(
                 MotionPair.Result.MOTION -> {
                     val jpeg = checkNotNull(still)
                     Dispatchers.IO.asExecutor().execute {
+                        if (!MotionPhoto.isCompleteMp4(clip)) {
+                            clip.delete()
+                            publish(null)
+                            return@execute
+                        }
                         val motion = try {
                             val dest = File.createTempFile("motion-", ".jpg", app.cacheDir)
-                            dest.takeIf { MotionPhoto.build(jpeg, clip, it, shutterUs(pts, 0, durationUs)) }
+                            if (MotionPhoto.build(jpeg, clip, dest, if (pts < 0L) -1L else shutterUs(pts, 0, durationUs))) dest
+                            else { dest.delete(); null }
                         } catch (_: Exception) { null }
-                        finally { clip.delete() }
-                        publish(motion)
+                        // 即便原厂相册不识别或 JPEG 的容器不宜重写，也保留可直接播放的标准 MP4。
+                        publish(LiveMedia(motion, clip))
                     }
                 }
                 null -> Unit

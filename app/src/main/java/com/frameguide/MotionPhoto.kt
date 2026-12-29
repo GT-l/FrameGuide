@@ -1,31 +1,41 @@
 package com.frameguide
 
+import java.io.BufferedInputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.io.StringReader
+import java.io.StringWriter
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.OutputKeys
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
+import org.w3c.dom.Document
+import org.w3c.dom.Element
+import org.xml.sax.InputSource
 
-/**
- * 按 Google《动态照片格式 1.0》把 JPEG 与短视频合成一个文件。
- * 视频附加在 JPEG 之后，JPEG 内写入 Camera XMP 与 Container XMP 目录。
- * 目录项属性属于 Item 命名空间（http://ns.google.com/photos/1.0/container/item/），
- * 主要图片必须是第一项且长度写 0（由读取方解析），次要项必须写长度。
- * 同时保留旧版 MicroVideo 字段，兼容只识别旧标签的相册；规范要求读取方忽略它们。
- */
+/** Google Motion Photo 1.0，兼顾旧版 MicroVideo 读取器。原始 EXIF、ICC 及 JPEG 扫描数据不重编码。 */
 internal object MotionPhoto {
     const val CAMERA_NS = "http://ns.google.com/photos/1.0/camera/"
     const val CONTAINER_NS = "http://ns.google.com/photos/1.0/container/"
     const val ITEM_NS = "http://ns.google.com/photos/1.0/container/item/"
+    private const val RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
     private const val XMP_NS = "http://ns.adobe.com/xap/1.0/"
+    private const val EXTENDED_XMP_NS = "http://ns.adobe.com/xmp/extension/"
     private const val BOM = "\uFEFF"
+    private val xmpHeader = (XMP_NS + "\u0000").toByteArray(Charsets.US_ASCII)
+    private val extendedHeader = (EXTENDED_XMP_NS + "\u0000").toByteArray(Charsets.US_ASCII)
 
-    /** 附加视频后的文件名必须以 MP 结尾再接扩展名。 */
-    fun displayName(stamp: Long): String = "FrameGuide_${stamp}MP.jpg"
+    /** 同时满足旧相册的 MVIMG_ 前缀和 Motion Photo 1.0 的 MP 后缀要求。 */
+    fun displayName(stamp: Long): String = "MVIMG_FrameGuide_${stamp}MP.jpg"
+    fun videoName(stamp: Long): String = displayName(stamp).substringBeforeLast('.') + ".mp4"
 
-    /**
-     * [presentationTimestampUs] 是主图在视频里的时间位置（微秒）：读取方据此从视频里取出与主图对应的帧。
-     * 0 表示主图对应视频第一帧；写错会让播放位置与静态画面错位。
-     */
     fun xmp(videoLength: Long, presentationTimestampUs: Long = 0L): String = """<?xpacket begin="$BOM" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
- <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+ <rdf:RDF xmlns:rdf="$RDF_NS">
   <rdf:Description rdf:about=""
     xmlns:GCamera="$CAMERA_NS"
     xmlns:Container="$CONTAINER_NS"
@@ -43,7 +53,7 @@ internal object MotionPhoto {
       <Container:Item Item:Mime="image/jpeg" Item:Semantic="Primary" Item:Length="0" Item:Padding="0"/>
      </rdf:li>
      <rdf:li rdf:parseType="Resource">
-      <Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="$videoLength"/>
+      <Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="$videoLength" Item:Padding="0"/>
      </rdf:li>
     </rdf:Seq>
    </Container:Directory>
@@ -52,34 +62,215 @@ internal object MotionPhoto {
 </x:xmpmeta>
 <?xpacket end="w"?>"""
 
-    /**
-     * 合成成功返回 true。still 必须是完整 JPEG，clip 必须是非空 MP4。
-     * [presentationTimestampUs] 是主图在视频里的时间位置（微秒）。
-     * 失败时不留下半成品。
-     */
+    private data class Span(val start: Long, val end: Long)
+    private data class JpegLayout(val insertion: Long, val scan: Long, val oldSpans: List<Span>, val oldXmp: List<ByteArray>)
+
+    private fun ByteArray.startsWith(prefix: ByteArray) =
+        size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
+
+    /** 读取头部 APP 段；把 XMP 写在 JFIF/EXIF 等头部之后、图像数据之前，移除原有标准 XMP 段。 */
+    private fun jpegLayout(file: File): JpegLayout = RandomAccessFile(file, "r").use { input ->
+        require(input.length() >= 4 && input.readUnsignedShort() == 0xffd8)
+        val spans = ArrayList<Span>()
+        val oldXmp = ArrayList<ByteArray>()
+        var insertion: Long? = null
+        while (true) {
+            val start = input.filePointer
+            require(input.readUnsignedByte() == 0xff)
+            var marker = input.readUnsignedByte()
+            while (marker == 0xff) marker = input.readUnsignedByte()
+            require(marker !in 0xd0..0xd9 && marker != 0 && marker != 1)
+            if (marker !in 0xe0..0xef && marker != 0xfe && insertion == null) insertion = start
+            val length = input.readUnsignedShort()
+            require(length >= 2 && input.filePointer + length - 2 <= input.length())
+            val body = input.filePointer
+            val end = body + length - 2
+            if (marker == 0xe1) {
+                val data = ByteArray(length - 2)
+                input.readFully(data)
+                if (data.startsWith(xmpHeader)) {
+                    spans.add(Span(start, end))
+                    oldXmp.add(data.copyOfRange(xmpHeader.size, data.size))
+                }
+                // Extended XMP 可能与现有容器（例如增益图）绑定；避免破坏它，使用普通照片+兼容视频保底。
+                require(!data.startsWith(extendedHeader))
+            } else input.seek(end)
+            if (marker == 0xda) {
+                return@use JpegLayout(insertion ?: start, end, spans, oldXmp)
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("missing JPEG scan")
+    }
+
+    private fun InputStream.skipFully(count: Long) {
+        var left = count
+        while (left > 0) {
+            val n = skip(left)
+            if (n > 0) left -= n else {
+                check(read() >= 0)
+                left--
+            }
+        }
+    }
+
+    /** 不允许把增益图、旧实况视频或未知尾部直接当普通 JPEG 拼接。支持逐行/渐进式 JPEG 的多次扫描。 */
+    private fun endsAtFirstEoi(file: File, scan: Long): Boolean =
+        DataInputStream(BufferedInputStream(file.inputStream())).use { input ->
+            input.skipFully(scan)
+            var inScan = true
+            while (true) {
+                if (inScan) {
+                    var byte = input.read()
+                    while (byte >= 0 && byte != 0xff) byte = input.read()
+                    if (byte < 0) return@use false
+                } else if (input.read() != 0xff) return@use false
+                var marker = input.readUnsignedByte()
+                while (marker == 0xff) marker = input.readUnsignedByte()
+                when {
+                    marker == 0xd9 -> return@use input.read() == -1
+                    marker == 0 || marker in 0xd0..0xd7 -> if (!inScan) return@use false
+                    marker == 0xd8 || marker == 1 -> return@use false
+                    else -> {
+                        val length = input.readUnsignedShort()
+                        if (length < 2) return@use false
+                        input.skipFully((length - 2).toLong())
+                        inScan = marker == 0xda
+                    }
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            false
+        }
+
+    fun isCompleteJpeg(file: File): Boolean = runCatching {
+        RandomAccessFile(file, "r").use {
+            if (it.length() < 4 || it.readUnsignedShort() != 0xffd8) return@use false
+            it.seek(it.length() - 2)
+            it.readUnsignedShort() == 0xffd9
+        }
+    }.getOrDefault(false)
+
+    /** CameraX 成功结束的 MP4 还须具有完整的 BMFF 顶层 box，不能把空文件/截断视频标为实况。 */
+    fun isCompleteMp4(file: File): Boolean = runCatching {
+        RandomAccessFile(file, "r").use { input ->
+            val length = input.length()
+            var position = 0L
+            var moov = false
+            var mdat = false
+            while (position < length) {
+                if (length - position < 8) return@use false
+                input.seek(position)
+                val size32 = input.readInt().toLong() and 0xffffffffL
+                val type = input.readInt()
+                if (position == 0L && type != 0x66747970) return@use false // ftyp
+                val header = if (size32 == 1L) 16L else 8L
+                val size = when (size32) {
+                    0L -> length - position
+                    1L -> input.readLong()
+                    else -> size32
+                }
+                if (size < header || size > length - position) return@use false
+                if (position == 0L && size < header + 8) return@use false
+                if (type == 0x6d6f6f76 && size > header) moov = true
+                if (type == 0x6d646174 && size > header) mdat = true
+                position += size
+            }
+            position == length && moov && mdat
+        }
+    }.getOrDefault(false)
+
+    private fun parseXmp(text: String): Document {
+        require(!text.contains("<!DOCTYPE", ignoreCase = true))
+        val factory = DocumentBuilderFactory.newInstance()
+        factory.isNamespaceAware = true
+        factory.isExpandEntityReferences = false
+        runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        runCatching { factory.setFeature("http://xml.org/sax/features/external-general-entities", false) }
+        runCatching { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+        return factory.newDocumentBuilder().parse(InputSource(StringReader(text)))
+    }
+
+    private val motionProperties = setOf("MotionPhoto", "MotionPhotoVersion", "MotionPhotoPresentationTimestampUs",
+        "MicroVideo", "MicroVideoVersion", "MicroVideoOffset", "MicroVideoPresentationTimestampUs")
+
+    /** 将其它标准 XMP 元数据合并进唯一数据包，并让实况描述在最前，兼顾只检查首个 RDF 描述的旧读取器。 */
+    private fun mergedXmp(videoLength: Long, pts: Long, old: List<ByteArray>): ByteArray {
+        val text = xmp(videoLength, pts)
+        if (old.isEmpty()) return xmpHeader + text.toByteArray(Charsets.UTF_8)
+        val doc = parseXmp(text)
+        val rdf = doc.getElementsByTagNameNS(RDF_NS, "RDF").item(0)
+        for (bytes in old) {
+            val source = parseXmp(bytes.toString(Charsets.UTF_8).trimEnd('\u0000'))
+            val descriptions = source.getElementsByTagNameNS(RDF_NS, "Description")
+            for (i in 0 until descriptions.length) {
+                val original = descriptions.item(i) as Element
+                // 原有 XMP 容器目录可能描述另一个文件布局，不能强行覆写。
+                require(original.getElementsByTagNameNS(CONTAINER_NS, "Directory").length == 0)
+                val node = doc.importNode(original, true) as Element
+                for (property in motionProperties) {
+                    node.removeAttributeNS(CAMERA_NS, property)
+                    val children = node.getElementsByTagNameNS(CAMERA_NS, property)
+                    while (children.length > 0) children.item(0).parentNode.removeChild(children.item(0))
+                }
+                rdf.appendChild(node)
+            }
+        }
+        val output = StringWriter()
+        TransformerFactory.newInstance().newTransformer().apply {
+            setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes")
+            setOutputProperty(OutputKeys.ENCODING, "UTF-8")
+        }.transform(DOMSource(doc), StreamResult(output))
+        return xmpHeader + output.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    private fun InputStream.copyExactly(out: DataOutputStream, count: Long) {
+        val buffer = ByteArray(64 * 1024)
+        var left = count
+        while (left > 0) {
+            val n = read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
+            check(n > 0)
+            out.write(buffer, 0, n)
+            left -= n
+        }
+    }
+
+    /** 仅为完整 JPEG + MP4 生成规范实况原件，失败不留下半成品。 */
     fun build(still: File, clip: File, dest: File, presentationTimestampUs: Long = 0L): Boolean {
         if (dest == still || dest == clip) return false
         return try {
+            require(presentationTimestampUs >= -1 && isCompleteMp4(clip))
             val size = clip.length()
-            require(size >= 12 && presentationTimestampUs >= 0)
-            java.io.RandomAccessFile(clip, "r").use {
-                it.seek(4)
-                require(it.readInt() == 0x66747970) // ftyp
-            }
-            java.io.RandomAccessFile(still, "r").use {
-                require(it.length() >= 4 && it.readUnsignedShort() == 0xffd8)
-                it.seek(it.length() - 2)
-                require(it.readUnsignedShort() == 0xffd9)
-            }
-            val packet = (XMP_NS + "\u0000" + xmp(size, presentationTimestampUs)).toByteArray()
+            val layout = jpegLayout(still)
+            require(endsAtFirstEoi(still, layout.scan))
+            val packet = mergedXmp(size, presentationTimestampUs, layout.oldXmp)
             require(packet.size + 2 <= 0xffff)
-            java.io.DataOutputStream(dest.outputStream().buffered()).use { out ->
-                out.writeShort(0xffd8)
-                out.writeShort(0xffe1)
-                out.writeShort(packet.size + 2)
-                out.write(packet)
-                still.inputStream().use {
-                    check(it.skip(2) == 2L && it.copyTo(out) == still.length() - 2)
+            DataOutputStream(dest.outputStream().buffered()).use { out ->
+                still.inputStream().buffered().use { source ->
+                    var cursor = 0L
+                    var inserted = false
+                    fun insert() {
+                        out.writeShort(0xffe1)
+                        out.writeShort(packet.size + 2)
+                        out.write(packet)
+                        inserted = true
+                    }
+                    for (span in layout.oldSpans) {
+                        if (!inserted && layout.insertion <= span.start) {
+                            source.copyExactly(out, layout.insertion - cursor)
+                            cursor = layout.insertion
+                            insert()
+                        }
+                        source.copyExactly(out, span.start - cursor)
+                        source.skipFully(span.end - span.start)
+                        cursor = span.end
+                    }
+                    if (!inserted) {
+                        source.copyExactly(out, layout.insertion - cursor)
+                        cursor = layout.insertion
+                        insert()
+                    }
+                    source.copyExactly(out, still.length() - cursor)
                 }
                 clip.inputStream().use { check(it.copyTo(out) == size) }
             }
@@ -90,29 +281,21 @@ internal object MotionPhoto {
         }
     }
 
-    /** 从合成文件中取出视频的起始偏移，用于自检与测试。 */
-    fun videoOffset(file: File): Long {
-        val bytes = ByteArray(minOf(file.length(), 65536L).toInt())
-        java.io.DataInputStream(file.inputStream()).use { it.readFully(bytes) }
-        val marker = "GCamera:MicroVideoOffset=\"".toByteArray(Charsets.UTF_8)
-        val index = indexOf(bytes, marker)
-        if (index < 0) return -1
-        var end = index + marker.size
-        var value = 0L
-        while (end < bytes.size && bytes[end] >= '0'.code.toByte() && bytes[end] <= '9'.code.toByte()) {
-            value = value * 10 + (bytes[end] - '0'.code.toByte())
-            end++
+    /** 返回从文件末尾计算的视频长度，保留旧调用契约。 */
+    fun videoOffset(file: File): Long = runCatching {
+        val layout = jpegLayout(file)
+        val xml = layout.oldXmp.single().toString(Charsets.UTF_8)
+        val attrs = parseXmp(xml).getElementsByTagNameNS(RDF_NS, "Description")
+        val description = (0 until attrs.length).map { attrs.item(it) as Element }
+            .first { it.getAttributeNS(CAMERA_NS, "MotionPhoto") == "1" }
+        val length = description.getAttributeNS(CAMERA_NS, "MicroVideoOffset").toLong()
+        require(length > 0 && length < file.length())
+        RandomAccessFile(file, "r").use {
+            it.seek(file.length() - length - 2)
+            require(it.readUnsignedShort() == 0xffd9)
+            it.skipBytes(4)
+            require(it.readInt() == 0x66747970)
         }
-        return value
-    }
-
-    private fun indexOf(haystack: ByteArray, needle: ByteArray): Int {
-        if (needle.isEmpty() || haystack.size < needle.size) return -1
-        for (start in 0..haystack.size - needle.size) {
-            var match = true
-            for (i in needle.indices) if (haystack[start+i] != needle[i]) { match = false; break }
-            if (match) return start
-        }
-        return -1
-    }
+        length
+    }.getOrDefault(-1L)
 }

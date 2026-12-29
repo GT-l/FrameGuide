@@ -1,7 +1,6 @@
 package com.frameguide
 
 import android.app.KeyguardManager
-import android.graphics.ImageFormat
 import java.io.File
 import android.os.PowerManager
 import android.os.Handler
@@ -61,7 +60,7 @@ internal class CameraSession(
     private val main = view.context.mainExecutor
     private val handler = Handler(Looper.getMainLooper())
     private val lut = initialGrade?.let { grade ->
-        LutPreview(grade) { main.execute { if (!closed) onPreviewFailure() } }
+        LutPreview(grade, filters = filters, front = front) { main.execute { if (!closed) onPreviewFailure() } }
     }
     fun updatePreview(grade: Grade) { lut?.grade = grade }
     private class Sample(val frame: FrameGeometry, val result: CompletableDeferred<ColorProfile>)
@@ -178,10 +177,10 @@ internal class CameraSession(
         val sampling = Sampling()
         var skipped = 0
         var modelMs = 0L
-        filters.connect(this)
+        filters.connect(lut ?: this)
         val infer: (android.graphics.Bitmap) -> List<Joint> = { image ->
             val start = SystemClock.elapsedRealtime()
-            filters.sample(this) { FilterFrames.center(image, front) }
+            if (lut == null) filters.sample(this) { FilterFrames.center(image, front) }
             reader.readFrame(image, start).also {
                 modelMs = SystemClock.elapsedRealtime() - start
                 if (reader.consumeGpuFallback()) main.execute { if (!closed) message("GPU 推理不可用，已改用 CPU") }
@@ -331,26 +330,57 @@ internal class CameraSession(
         fun fail() {
             if (completed.compareAndSet(false, true)) finish("拍摄失败，请重试")
         }
-        fun publish(motion: File?) {
-            if (!completed.compareAndSet(false, true)) return
+        fun publish(media: LiveMedia?) {
+            if (!completed.compareAndSet(false, true)) {
+                media?.delete()
+                return
+            }
             io.execute {
+                val stamp = System.currentTimeMillis()
                 val output = if (hdrCapture && shot.output == PhotoOutput.CROP)
                     shot.copy(output = PhotoOutput.BOTH) else shot
-                val text = try {
-                    val count = publishPhoto(context.contentResolver, file, output, motion)
-                    when {
-                        motion != null && count == 2 -> "已保存实况照片和成片"
-                        motion != null -> "已保存实况照片"
-                        live -> "实况未就绪，已保存静态照片"
-                        count == 2 -> "已保存原图和成片"
-                        else -> "已保存至相册 FrameGuide"
-                    }
-                } catch (_: Exception) {
+                val motion = media?.motion
+                var saved = false
+                var motionSaved = false
+                var cropFailed = false
+                var count = 0
+                var videoSaved = false
+                try {
                     try {
-                        publishPhoto(context.contentResolver, file, shot.copy(output = PhotoOutput.ORIGINAL))
-                        "处理失败，已保留原图"
-                    } catch (_: Exception) { "保存失败，请检查存储空间" }
-                } finally { motion?.delete() }
+                        count = publishPhoto(context.contentResolver, file, output, motion, stamp)
+                        saved = true
+                        motionSaved = motion != null
+                    } catch (_: Exception) {
+                        cropFailed = true
+                        try {
+                            // 成片处理异常时，优先保留未裁切的实况原件，而不是直接丢弃动态内容。
+                            count = publishPhoto(context.contentResolver, file,
+                                shot.copy(output = PhotoOutput.ORIGINAL), motion, stamp)
+                            saved = true
+                            motionSaved = motion != null
+                        } catch (_: Exception) {
+                            if (motion != null) runCatching {
+                                count = publishPhoto(context.contentResolver, file,
+                                    shot.copy(output = PhotoOutput.ORIGINAL), stamp = stamp)
+                                saved = true
+                            }
+                        }
+                    }
+                    if (media != null) videoSaved = publishLiveVideo(context.contentResolver, media.video, stamp)
+                } finally { media?.delete() }
+                val text = when {
+                    motionSaved && videoSaved && count == 2 -> "已保存实况、成片和兼容短片"
+                    motionSaved && videoSaved -> "已保存实况照片；相册不识别时可播放同名短片"
+                    motionSaved -> "已保存实况照片，兼容短片保存失败"
+                    saved && videoSaved -> "已保存照片和实况短片（兼容模式）"
+                    videoSaved -> "照片保存失败，已保留实况短片"
+                    saved && media != null -> "实况保存失败，已保留静态照片"
+                    saved && live -> "实况未就绪，已保存静态照片"
+                    saved && cropFailed -> "处理失败，已保留原图"
+                    saved && count == 2 -> "已保存原图和成片"
+                    saved -> "已保存至相册 FrameGuide"
+                    else -> "保存失败，请检查存储空间"
+                }
                 finish(text)
             }
         }
@@ -372,22 +402,28 @@ internal class CameraSession(
             raw?.delete()
         }
         val segment = liveBuffer?.claim(file, ::publish, ::fail)
+        fun photoReady() {
+            if (jpegSaved) return
+            jpegSaved = true
+            if (segment != null) segment.photo(true) else publish(null)
+        }
         fun failed() {
             dropRaw()
-            if (jpegSaved) {
-                if (!closed) message("RAW 保存失败")
+            // 两文件中若 RAW 写入失败但 JPEG 已是完整原件，仍应保存照片。
+            if (jpegSaved || (rawCapture && MotionPhoto.isCompleteJpeg(file))) {
+                photoReady()
+                if (!closed) message("RAW 保存失败，已保留 JPEG")
             } else if (segment != null) segment.photo(false) else fail()
         }
-        // CameraX 负责文件写入。主线程只串行推进两路回调，合成和入库均在 IO 线程。
+        // CameraX 1.5.1 同时拍 RAW/JPEG 时待双文件处理完成后报告最终结果；
+        // 不能仅凭回调中最后完成的格式分流，否则会漏掉另一个已经写好的文件。
         try {
             val callback = object : ImageCapture.OnImageSavedCallback {
                 override fun onCaptureStarted() { segment?.shutter() }
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                    if (result.imageFormat == ImageFormat.RAW_SENSOR) saveRaw()
-                    else if (!jpegSaved) {
-                        jpegSaved = true
-                        if (segment != null) segment.photo(true) else publish(null)
-                    }
+                    if (rawCapture) saveRaw()
+                    if (file.length() > 0 && (!rawCapture || MotionPhoto.isCompleteJpeg(file))) photoReady()
+                    else failed()
                 }
                 override fun onError(exception: ImageCaptureException) = failed()
             }
@@ -399,7 +435,7 @@ internal class CameraSession(
     fun close() {
         if (closed) return
         closed = true
-        filters.disconnect(this)
+        filters.disconnect(lut ?: this)
         liveBuffer?.setRunning(false)
         liveBuffer = null
         pending.getAndSet(null)?.result?.completeExceptionally(IllegalStateException("取景已中断"))

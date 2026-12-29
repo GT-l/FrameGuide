@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -45,42 +46,55 @@ import java.util.Locale
     body: @Composable (Modifier) -> Unit
 ) {
     val latestDismiss by rememberUpdatedState(dismiss)
-    Dialog(dismiss,DialogProperties(usePlatformDefaultWidth = false)) {
+    // Dialog 使用完整窗口，由内容统一避开状态栏、导航栏、刘海和输入法。
+    Dialog(dismiss,DialogProperties(usePlatformDefaultWidth = false,decorFitsSystemWindows = false)) {
         val density = LocalDensity.current
         val threshold = with(density) { 75.dp.toPx() }
         var offset by remember { mutableFloatStateOf(0f) }
         var dragging by remember { mutableStateOf(false) }
         val position by animateFloatAsState(offset,if (dragging) snap() else spring(.82f,560f),label = "sheet drag")
-        val enter = remember { Animatable(0f) }
-        LaunchedEffect(Unit) { enter.animateTo(1f,tween(235,easing = FastOutSlowInEasing)) }
-        Box(Modifier.fillMaxSize().imePadding(),contentAlignment = Alignment.BottomCenter) {
+        val motion = LocalMotionEnabled.current
+        val enter = remember { Animatable(if (motion) 0f else 1f) }
+        LaunchedEffect(motion) {
+            if (motion) enter.animateTo(1f,tween(235,easing = FastOutSlowInEasing)) else enter.snapTo(1f)
+        }
+        Box(Modifier.fillMaxSize()) {
             Box(Modifier.matchParentSize().clickable(remember { MutableInteractionSource() },null) {
                 latestDismiss()
             }.clearAndSetSemantics {})
-            Surface(Modifier.widthIn(max = 580.dp).fillMaxWidth().fillMaxHeight(.93f).wrapContentHeight(Alignment.Bottom)
-                .graphicsLayer { translationY = (1-enter.value)*threshold+position; alpha = enter.value },
-                color = MaterialTheme.colorScheme.surface,shape = RoundedCornerShape(topStart = 29.dp,topEnd = 29.dp)) {
-                Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 18.dp)) {
-                    Column(Modifier.fillMaxWidth().pointerInput(threshold) {
-                        detectVerticalDragGestures(
-                            onDragStart = { dragging = true },
-                            onDragEnd = {
-                                dragging = false
-                                if (offset >= threshold) latestDismiss()
-                                offset = 0f
-                            },
-                            onDragCancel = { dragging = false; offset = 0f }
-                        ) { change,dy -> change.consume(); offset = (offset+dy).coerceAtLeast(0f) }
-                    },horizontalAlignment = Alignment.CenterHorizontally) {
-                        Spacer(Modifier.height(9.dp))
-                        Box(Modifier.size(38.dp,5.dp).background(Color(0xff616167),CircleShape))
-                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),verticalAlignment = Alignment.CenterVertically) {
-                            Text(title,Modifier.weight(1f),fontSize = 22.sp,fontWeight = FontWeight.Bold)
-                            secondary()
-                            SymbolButton(Mark.CLOSE,"关闭") { latestDismiss() }
+            BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
+                contentAlignment = Alignment.BottomCenter) {
+                val compact = maxHeight < 360.dp
+                val limit = if (compact) maxHeight else maxHeight * .93f
+                // 先限制可用高度，再让内容自然确定短弹窗高度。滚动区只分配剩下的空间。
+                Surface(Modifier.widthIn(max = 580.dp).fillMaxWidth().heightIn(max = limit)
+                    .graphicsLayer { translationY = (1-enter.value)*threshold+position; alpha = enter.value },
+                    color = MaterialTheme.colorScheme.surface,shape = RoundedCornerShape(topStart = 29.dp,topEnd = 29.dp)) {
+                    Column(Modifier.padding(horizontal = if (compact) 12.dp else 18.dp)
+                        .padding(bottom = if (compact) 6.dp else 12.dp)) {
+                        Column(Modifier.fillMaxWidth().pointerInput(threshold) {
+                            detectVerticalDragGestures(
+                                onDragStart = { dragging = true },
+                                onDragEnd = {
+                                    dragging = false
+                                    if (offset >= threshold) latestDismiss()
+                                    offset = 0f
+                                },
+                                onDragCancel = { dragging = false; offset = 0f }
+                            ) { change,dy -> change.consume(); offset = (offset+dy).coerceAtLeast(0f) }
+                        },horizontalAlignment = Alignment.CenterHorizontally) {
+                            Spacer(Modifier.height(if (compact) 4.dp else 9.dp))
+                            Box(Modifier.size(38.dp,5.dp).background(Color(0xff616167),CircleShape))
+                            Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 2.dp else 6.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(title,Modifier.weight(1f),fontSize = 22.sp,fontWeight = FontWeight.Bold,
+                                    maxLines = if (compact) 1 else 2,overflow = TextOverflow.Ellipsis)
+                                secondary()
+                                SymbolButton(Mark.CLOSE,"关闭") { latestDismiss() }
+                            }
                         }
+                        body(Modifier.weight(1f,fill = false).fillMaxWidth())
                     }
-                    body(Modifier.weight(1f,fill = false).fillMaxWidth())
                 }
             }
         }
@@ -141,7 +155,7 @@ import java.util.Locale
                 catch (_: Exception) { error = true }
                 finally { busy = false }
             }
-        }, Modifier.fillMaxWidth().heightIn(min = 50.dp), enabled = !busy && title.isNotBlank() && (template.joints.isNotEmpty() || template.outline.isNotEmpty() || thumb)) { Text("保存") }
+        }, Modifier.fillMaxWidth().heightIn(min = 50.dp), enabled = !busy && title.isNotBlank() && (template.joints.isNotEmpty() || template.outline.isNotEmpty() || template.details.hasGeometry || thumb)) { Text("保存") }
     }
 }
 

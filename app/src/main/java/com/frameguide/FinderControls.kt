@@ -73,7 +73,8 @@ import androidx.compose.ui.unit.*
                 verticalAlignment = Alignment.CenterVertically) { tools() }
             FinderArea(Modifier.fillMaxWidth().weight(1f),104.dp,finder,hints) {
                 Column(Modifier.fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally) {
-                    tray()
+                    // 先给底部模式/倍率控件分配空间，再约束可滚动托盘，避免展开后末排被压缩。
+                    Box(Modifier.weight(1f,fill = false),contentAlignment = Alignment.Center) { tray() }
                     Row(Modifier.widthIn(max = 440.dp).fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically) { modes() }
                 }

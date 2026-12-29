@@ -98,7 +98,7 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
         val original = editing
         var title by remember(original) { mutableStateOf(original?.title.orEmpty()) }
         val needsTemplate = current.mode == Mode.POSE && current.templateId !in templates
-        val canSave = !needsTemplate || studio.template?.let { it.joints.isNotEmpty() || it.outline.isNotEmpty() } == true
+        val canSave = !needsTemplate || studio.template?.let { it.joints.isNotEmpty() || it.outline.isNotEmpty() || it.details.hasGeometry } == true
         Panel(if (original == null) "新建摄影配方" else "更新摄影配方", { saving = false }) {
             if (original != null) Text("保存后会替换「${original.title}」的名称和拍摄设置。")
             OutlinedTextField(title,{ title = it.take(40) }, Modifier.fillMaxWidth(),

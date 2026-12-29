@@ -19,8 +19,26 @@ class MotionPhotoTest {
         return out.toByteArray()
     }
 
-    private fun clip(): ByteArray =
-        byteArrayOf(0, 0, 0, 0x18) + "ftypmp42".toByteArray() + ByteArray(32)
+    private fun box(type: String, payload: ByteArray): ByteArray =
+        java.io.ByteArrayOutputStream().also { out ->
+            java.io.DataOutputStream(out).use { data ->
+                data.writeInt(8 + payload.size)
+                data.writeBytes(type)
+                data.write(payload)
+            }
+        }.toByteArray()
+
+    private fun clip(): ByteArray = box("ftyp", "isom".toByteArray() + ByteArray(4)) +
+        box("moov", ByteArray(4)) + box("mdat", ByteArray(8))
+
+    private fun app(marker: Int, bytes: ByteArray): ByteArray =
+        java.io.ByteArrayOutputStream().also { out ->
+            java.io.DataOutputStream(out).use { data ->
+                data.writeShort(marker)
+                data.writeShort(bytes.size + 2)
+                data.write(bytes)
+            }
+        }.toByteArray()
 
     private fun files(): Triple<File, File, File> {
         val dir = RuntimeEnvironment.getApplication().cacheDir
@@ -80,7 +98,45 @@ class MotionPhotoTest {
         } finally { still.delete(); video.delete(); dest.delete() }
     }
 
-    @Test fun nameEndsWithMpBeforeExtension() {
+    @Test fun preservesLeadingJfifAndMergesExistingXmpIntoOnePacket() {
+        val (still, video, dest) = files()
+        try {
+            val source = still.readBytes()
+            val jfif = app(0xffe0, "JFIF\u0000".toByteArray() +
+                byteArrayOf(1, 1, 0, 0, 1, 0, 1, 0, 0))
+            val packet = ("http://ns.adobe.com/xap/1.0/\u0000" +
+                """<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="CameraX"/></rdf:RDF></x:xmpmeta>""").toByteArray()
+            still.writeBytes(source.copyOfRange(0, 2) + jfif + app(0xffe1, packet) + source.copyOfRange(2, source.size))
+            assertTrue(MotionPhoto.build(still, video, dest, -1))
+            val bytes = dest.readBytes()
+            assertArrayEquals(jfif, bytes.copyOfRange(2, jfif.size + 2))
+            val text = String(bytes, Charsets.ISO_8859_1)
+            assertEquals(1, Regex("http://ns.adobe.com/xap/1.0/\u0000").findAll(text).count())
+            assertTrue(text.contains("CreatorTool"))
+            assertTrue(text.contains("CameraX"))
+            assertTrue(text.contains("MotionPhotoPresentationTimestampUs=\"-1\""))
+            assertEquals(video.length(), MotionPhoto.videoOffset(dest))
+            val exif = androidx.exifinterface.media.ExifInterface(dest)
+            assertTrue(exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_XMP)?.contains("MotionPhoto") == true)
+        } finally { still.delete(); video.delete(); dest.delete() }
+    }
+
+    @Test fun rejectsTruncatedMovieAndSecondaryImage() {
+        val (still, video, dest) = files()
+        try {
+            video.writeBytes(clip().copyOf(clip().size - 1))
+            assertFalse(MotionPhoto.isCompleteMp4(video))
+            assertFalse(MotionPhoto.build(still, video, dest))
+            video.writeBytes(clip())
+            assertTrue(MotionPhoto.isCompleteMp4(video))
+            still.appendBytes(jpeg())  // 例如 Ultra HDR 增益图已有独立图像尾部
+            assertFalse(MotionPhoto.build(still, video, dest))
+        } finally { still.delete(); video.delete(); dest.delete() }
+    }
+
+    @Test fun nameMatchesBothMotionPhotoConventions() {
+        assertTrue(MotionPhoto.displayName(42).startsWith("MVIMG_"))
         assertTrue(MotionPhoto.displayName(42).endsWith("MP.jpg"))
+        assertEquals(MotionPhoto.displayName(42).substringBeforeLast('.'), MotionPhoto.videoName(42).substringBeforeLast('.'))
     }
 }
