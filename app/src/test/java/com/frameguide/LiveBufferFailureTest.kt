@@ -81,6 +81,8 @@ class LiveBufferFailureTest {
         // Simulate Start and a positive Status before the shutter can claim a segment.
         segment.javaClass.getDeclaredField("started").apply { isAccessible = true }.setBoolean(segment, true)
         segment.javaClass.getDeclaredField("mediaUs").apply { isAccessible = true }.setLong(segment, 40000L)
+        segment.javaClass.getDeclaredField("sampleMs").apply { isAccessible = true }
+            .setLong(segment, android.os.SystemClock.elapsedRealtime())
         assertTrue(segment.claim(still, publish, fail))
         segment.photo(true)
         LiveBuffer.Segment::class.java
@@ -111,6 +113,73 @@ class LiveBufferFailureTest {
 
     private fun restoreIoDispatcher(old: CoroutineDispatcher) {
         putObjectStatic(Dispatchers::class.java.getDeclaredField("IO"), old)
+    }
+
+    private fun rolling(queue: MutableList<LiveBuffer.Segment>, status: (String) -> Unit = {}): LiveBuffer {
+        return LiveBuffer(RuntimeEnvironment.getApplication(),allocate(Recorder::class.java) as Recorder,
+            launchSegment = { segment ->
+                segment.clip.writeBytes(clip())
+                segment.javaClass.getDeclaredField("started").apply { isAccessible = true }.setBoolean(segment,true)
+                queue.add(segment)
+            },status = status).also { it.setRunning(true) }
+    }
+
+    @Test fun shutterBeforeProgressDuringStopAndAfterFinalizeCanAllSaveExactlyOnce() {
+        for (phase in 0..2) {
+            val queue = mutableListOf<LiveBuffer.Segment>()
+            val status = mutableListOf<String>()
+            val buffer = rolling(queue) { status.add(it) }
+            val segment = queue.single()
+            assertFalse(status.contains("实况预录中"))
+            if (phase > 0) {
+                segment.progress(900000)
+                assertTrue(segment.readyForShot())
+                segment.stop()
+            }
+            if (phase == 2) segment.finish(true,1000000)
+            val still = File.createTempFile("still-", ".jpg", segment.clip.parentFile).apply { writeBytes(jpeg()) }
+            val delivered = CountDownLatch(1)
+            val count = AtomicInteger()
+            var result: LiveMedia? = null
+            val owner = buffer.claim(still, { result = it; count.incrementAndGet(); delivered.countDown() },
+                { fail("unexpected failure") },GoogleMotion)
+            assertSame(segment,owner)
+            if (phase == 0) segment.progress(100000)
+            segment.photo(true)
+            segment.finish(true,1000000)
+            segment.finish(false,0)
+            assertTrue(delivered.await(5,TimeUnit.SECONDS))
+            assertEquals(1,count.get())
+            assertNotNull(result?.motion)
+            assertTrue(MotionPhoto.videoOffset(result!!.motion!!) > 0)
+            result!!.delete()
+            still.delete()
+            val next = queue.last()
+            assertNotSame(segment,next)
+            next.progress(300000)
+            assertTrue(next.readyForShot())
+            buffer.setRunning(false)
+            next.finish(true,400000)
+            assertFalse(next.clip.exists())
+        }
+    }
+
+    @Test fun failedSegmentRetriesOnceAndBackgroundDropsUnclaimedHistory() {
+        val queue = mutableListOf<LiveBuffer.Segment>()
+        val buffer = rolling(queue)
+        val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        queue.single().finish(false,0)
+        looper.idleFor(550,TimeUnit.MILLISECONDS)
+        assertEquals(2,queue.size)
+        val good = queue.last()
+        good.progress(500000)
+        good.stop()
+        good.finish(true,0)
+        assertTrue(good.clip.exists())
+        buffer.setRunning(false)
+        assertFalse(good.clip.exists())
+        queue.last().finish(true,800000)
+        assertEquals(3,queue.size)
     }
 
     @Test fun oomDuringTempFileCreationSettlesOnceAndResetsSaving() {

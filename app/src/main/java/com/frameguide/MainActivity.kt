@@ -114,7 +114,12 @@ class MainActivity : ComponentActivity() {
             clipSpec = clipSpec.copy(audio = granted)
             if (!granted) message("未授予麦克风权限，录像保持静音")
         }
-        val rig = remember { CameraRig(message = ::message) }
+        val prefs = remember { getSharedPreferences("optics", MODE_PRIVATE) }
+        val rig = remember {
+            CameraRig(message = ::message).apply {
+                motionFormat = MotionFormat.restore(prefs.getString(MotionFormat.KEY, null))
+            }
+        }
         var livePhoto by remember { mutableStateOf(false) }
         var photoSpec by remember { mutableStateOf(PhotoSpec()) }
         val photoInfo = remember { PhotoInfo() }
@@ -165,7 +170,6 @@ class MainActivity : ComponentActivity() {
             onDispose { s.disconnect() }
         }
 
-        val prefs = remember { getSharedPreferences("optics", MODE_PRIVATE) }
         var profiles by remember {
             mutableStateOf(runCatching {
                 Json.decodeFromString<List<Gear>>(prefs.getString("gears", null)!!).ifEmpty { listOf(Gear()) }
@@ -296,12 +300,16 @@ class MainActivity : ComponentActivity() {
         }
 
         CameraLayout(horizontal,tools = {
-            FinderTools(s,color,settingsFrame,quickFrame,::open,ratio = {
+            FinderTools(s,livePhoto,settingsFrame,quickFrame,::open,ratio = {
                 val show = !quickFrame
                 finishTools(); s.cancel(); quickFrame = show
-            },palette = {
-                val show = !color.opened
-                finishTools(); s.cancel(); color.opened = show
+            },toggleLive = {
+                finishTools()
+                s.cancel()
+                if (!livePhoto && photoSpec.hdr) photoSpec = photoSpec.copy(hdr = false)
+                livePhoto = !livePhoto
+                if (!livePhoto) rig.companionVideo = false
+                message(if (livePhoto) "实况已开 · 保留完整原图和无声动态" else "实况已关")
             },camera = cameraTray,rig = rig,toggleCamera = {
                 val show = !cameraTray
                 finishTools(); s.cancel(); cameraTray = show
@@ -351,7 +359,7 @@ class MainActivity : ComponentActivity() {
                     val hint = if (s.box == s.viewport) "选择下方比例" else "拖动画面调整位置"
                     Text("${settingsFrame.ratio.label} · $hint",Modifier.align(Alignment.TopCenter).padding(8.dp)
                         .background(card,CircleShape).padding(14.dp,8.dp),color = Color.White)
-                } else if (s.seconds != 0 || !cameraTray || !s.ready || s.error.isNotEmpty()) Guidance(s,label)
+                } else if (s.seconds != 0 || (tray is Mode && s.menu == null) || !s.ready || s.error.isNotEmpty()) Guidance(s,label)
                 if (!allowed && !s.loading && !quickFrame) Button(permissionRequest,bottom) {
                     Text(if (settings) "前往设置授权" else "开启相机")
                 } else if (s.error.isNotEmpty()) Button({ binding = Any() },bottom) { Text("重试") }
@@ -370,7 +378,10 @@ class MainActivity : ComponentActivity() {
                     },::finishTools)
                     ToolTray.ADJUST -> PoseAdjustments(s,::finishTools)
                     ToolTray.CAMERA -> CameraTray(rig,livePhoto,{ livePhoto = it },
-                        photoSpec,{ photoSpec = it.normalized() },photoInfo,::finishTools)
+                        photoSpec,{ photoSpec = it.normalized() },photoInfo,{ format ->
+                            rig.motionFormat = format
+                            prefs.edit().putString(MotionFormat.KEY, format.name).apply()
+                        },::finishTools)
                     is Mode -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         if (s.ready && s.zoom.available) {
                             if (unlocked && s.seconds == 0) ZoomBar(s.zoom)
@@ -382,7 +393,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         },modes = {
-            for (mode in listOf(Mode.SCENE,Mode.POSE,Mode.FRAME,Mode.LENS)) {
+            for (mode in listOf(Mode.FRAME,Mode.POSE)) {
                 ModeKey(mode.label,s.mode == mode,unlocked) {
                     finishTools()
                     if (mode == Mode.POSE && s.template == null) open(Menu.LIBRARY)
@@ -400,7 +411,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             CaptureButton(s.ready && !s.zoom.pending && unlocked && !color.comparing,"拍照",s.canShootNow,s.saving) {
-                s.cancel(); s.session?.takePicture(s.shot)
+                s.manualShot { s.session?.takePicture(it) }
             }
             DockShortcut(if (s.front) "切后置" else "切前置",Mark.FLIP,unlocked,s.front) {
                 s.disconnect(); s.front = !s.front
@@ -412,7 +423,7 @@ class MainActivity : ComponentActivity() {
                 Text("选择配色照片")
             }
             s.photo?.let { image ->
-                OutlinedButton({ color.reference(image) }, enabled = !color.busy) { Text("使用当前跟拍参考图") }
+                OutlinedButton({ color.reference(image) }, enabled = !color.busy) { Text("使用当前参考照片") }
             }
         }
         if (color.managing && !color.importing) LutManager(color, ::importLut)
@@ -458,7 +469,7 @@ class MainActivity : ComponentActivity() {
                 key(file) { RecoveryPanel(file, ::close, ::message) }
             }
             Menu.TOOLS -> Panel("相机设置",::close) {
-                SectionLabel("照片")
+                SectionLabel("照片工具")
                 Group {
                     if (pending.isNotEmpty()) {
                         LinkRow(Mark.SAVE,"待恢复照片","${pending.size} 张") { open(Menu.RECOVERY) }
@@ -467,6 +478,37 @@ class MainActivity : ComponentActivity() {
                     LinkRow(Mark.FRAME,"画幅与保存",settingsFrame.ratio.label) { open(Menu.FRAME) }
                     HorizontalDivider()
                     LinkRow(Mark.POSE,"模板库",enabled = unlocked) { open(Menu.LIBRARY) }
+                    HorizontalDivider()
+                    LinkRow(Mark.PALETTE,"色彩",color.name,enabled = unlocked) {
+                        finishTools()
+                        color.opened = true
+                    }
+                    HorizontalDivider()
+                    LinkRow(Mark.STACK,"摄影配方",enabled = unlocked) { open(Menu.RECIPES) }
+                }
+                SectionLabel("照片指导")
+                Strip {
+                    for (choice in GuideChoice.entries) {
+                        val selected = if (s.framing == Framing.FREE) GuideChoice.OFF else s.guide
+                        Segment(choice.label, selected == choice) {
+                            s.chooseGuide(choice)
+                        }
+                    }
+                }
+                SectionLabel("构图网格")
+                Strip {
+                    for (f in Framing.entries) Segment(f.label,s.framing == f) {
+                        s.cancel()
+                        s.framing = f
+                        if (f != Framing.FREE && s.guide == GuideChoice.OFF) s.chooseGuide(GuideChoice.AUTO)
+                        s.resetHint()
+                    }
+                }
+                SectionLabel("专业工具")
+                Group {
+                    LinkRow(Mark.LOCK,"锁定背景","固定机位，换人拍摄",enabled = unlocked) { s.select(Mode.SCENE) }
+                    HorizontalDivider()
+                    LinkRow(Mark.LENS,"镜头模拟","器材与视场标定",enabled = unlocked) { s.select(Mode.LENS) }
                 }
                 SectionLabel("取景辅助")
                 Group {

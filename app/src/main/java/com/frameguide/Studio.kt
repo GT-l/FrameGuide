@@ -7,7 +7,7 @@ import androidx.compose.ui.unit.IntSize
 
 internal sealed interface Tray
 internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST, CAMERA }
-internal enum class Mode(val label: String) : Tray { FRAME("构图"), POSE("跟拍"), SCENE("复刻"), LENS("镜头") }
+internal enum class Mode(val label: String) : Tray { FRAME("照片"), POSE("参考拍摄"), SCENE("锁定背景"), LENS("镜头模拟") }
 internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, RECIPES, GEAR, ABOUT, FRAME, EDIT, DIAGNOSTICS, RECOVERY }
 
 internal class Studio(private val message: (String) -> Unit = {}) {
@@ -25,6 +25,27 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     val zoom get() = if (front) selfieZoom else rearZoom
 
     var mode by mutableStateOf(Mode.FRAME)
+    var guide by mutableStateOf(GuideChoice.AUTO)
+        private set
+    private var detector = SubjectGuide()
+    var subject by mutableStateOf(Subject.UNCERTAIN)
+        private set
+    val portrait get() = seconds > 0 || guide == GuideChoice.PORTRAIT ||
+        (guide == GuideChoice.AUTO && subject == Subject.PERSON)
+
+    fun chooseGuide(choice: GuideChoice) {
+        guide = choice
+        if (framing == Framing.FREE && choice != GuideChoice.OFF) framing = Framing.THIRD
+        cancel()
+        resetHint()
+    }
+
+    fun manualShot(capture: (Shot) -> Unit) {
+        if (!ready || saving || loading || zoom.pending) return
+        cancel()
+        capture(shot)
+    }
+
     var framing by mutableStateOf(Framing.THIRD)
     var menu by mutableStateOf<Menu?>(null)
     var template by mutableStateOf<Template?>(null)
@@ -58,7 +79,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     var showReferenceDetails by mutableStateOf(true)
     var showLevel by mutableStateOf(true)
     var level by mutableStateOf<Float?>(null)
-    var tip by mutableStateOf(Tip("请让人物进入画面"))
+    var tip by mutableStateOf(Tip(""))
     var countdown by mutableStateOf<Int?>(null)
     var seconds by mutableIntStateOf(0)
     var voice by mutableStateOf(false)
@@ -72,7 +93,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     var progress by mutableFloatStateOf(0f)
         private set
 
-    val free get() = mode == Mode.FRAME && framing == Framing.FREE
+    val free get() = mode == Mode.FRAME && (framing == Framing.FREE || guide == GuideChoice.OFF)
     val selfieHint get() = if (seconds == 0) null else missingForSelfie(current,
         if (mode == Mode.POSE) mapped?.first else null)
     val canShootNow get() = (mode != Mode.SCENE || (locked && scene?.matched == true)) &&
@@ -102,8 +123,10 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     }
     fun resetHint() {
         clearReadiness()
+        detector = SubjectGuide()
+        subject = Subject.UNCERTAIN
         filter = TipFilter()
-        tip = Tip("请让人物进入画面")
+        tip = Tip("")
     }
 
     fun load(value: Template?, image: Bitmap?, sourceId: Long? = null) {
@@ -188,8 +211,11 @@ internal class Studio(private val message: (String) -> Unit = {}) {
         }
         lastFrameMs = now
         val level = level.takeIf { showLevel }
+        if (mode == Mode.FRAME && !free && guide == GuideChoice.AUTO) {
+            subject = detector.observe(pose, now)
+        }
         val raw = when (mode) {
-            Mode.FRAME -> composeTip(pose, framing, level)
+            Mode.FRAME -> if (free || !portrait) Tip("") else composeTip(pose, framing, level)
             Mode.POSE -> {
                 val target = mapped?.first.orEmpty()
                 if (target.isEmpty()) Tip("拖动参考图 · 点微调缩放") else coach(target, pose, aspect, level)
@@ -197,7 +223,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
             Mode.SCENE -> Tip("", aligned = locked && scene?.matched == true)
             Mode.LENS -> Tip("")
         }
-        tip = filter.update(raw, now)
+        tip = filter.update(raw, now, quiet = mode == Mode.FRAME && seconds == 0)
         val aligned = selfieHint == null && ready && !saving && error.isEmpty() && menu == null && !loading && raw.aligned
         val anchors = when (mode) {
             Mode.FRAME -> pose.take(1)

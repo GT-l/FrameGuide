@@ -31,10 +31,11 @@ internal fun savePhoto(
         count == 0 -> recoverMessage(recover())
         fallback && embedded -> "已保存实况原图，成片处理失败"
         fallback -> "已保留原图，其他输出失败"
-        embedded && count == 2 -> "已保存实况原图和成片"
-        embedded -> "已保存实况照片"
+        embedded && count == 2 -> "实况请打开 MP.jpg，裁切或调色成片为静态"
+        embedded -> "已保存实况原图 MP.jpg"
+        live && media != null -> "实况封装失败，照片已按设置静态保存"
         live && count == 2 -> "实况未就绪，已保存原图和成片"
-        live -> "实况未就绪，已保存静态照片"
+        live -> "未取得有效预录，已保存静态照片"
         count == 2 -> "已保存原图和成片"
         else -> "已保存至相册 FrameGuide"
     }

@@ -121,11 +121,11 @@ import androidx.compose.ui.unit.*
 }
 
 @Composable internal fun FinderTools(
-    s: Studio, color: ColorState, frame: FrameSettings, quick: Boolean,
-    open: (Menu) -> Unit, ratio: () -> Unit, palette: () -> Unit,
+    s: Studio, live: Boolean, frame: FrameSettings, quick: Boolean,
+    open: (Menu) -> Unit, ratio: () -> Unit, toggleLive: () -> Unit,
     camera: Boolean = false, rig: CameraRig? = null, toggleCamera: () -> Unit = {}
 ) {
-    val canTime = (s.mode == Mode.FRAME && !s.free) || (s.mode == Mode.POSE && !s.template?.joints.isNullOrEmpty())
+    val canTime = (s.mode == Mode.FRAME && !s.free && s.guide != GuideChoice.SCENERY) || (s.mode == Mode.POSE && !s.template?.joints.isNullOrEmpty())
     SymbolButton(Mark.TIMER,"自拍",s.seconds > 0,enabled = canTime && !s.saving && !s.loading) {
         if (s.seconds > 0) s.cancel() else open(Menu.SELFIE)
     }
@@ -137,26 +137,19 @@ import androidx.compose.ui.unit.*
                 fontWeight = FontWeight.SemiBold,color = if (quick) gold else Color.White)
         }
     }
-    SymbolButton(Mark.PALETTE,"色彩",color.opened || color.selected != null,action = palette)
+    if (rig != null && rig.limits.hasFlash) {
+        SymbolButton(Mark.FLASH,"闪光灯 · ${rig.flash.label}",rig.flash != FlashChoice.OFF,enabled = !s.saving) {
+            rig.chooseFlash(if (rig.flash == FlashChoice.OFF) FlashChoice.ON else FlashChoice.OFF)
+        }
+    }
+    SymbolButton(Mark.LIVE,"实况",live,enabled = !s.saving && !s.loading,action = toggleLive)
     SymbolButton(Mark.CAMERA,"相机",camera || rig?.adjusted == true,action = toggleCamera)
-    SymbolButton(Mark.STACK,"摄影配方",enabled = !s.loading && !s.saving && !color.busy) { open(Menu.RECIPES) }
     SymbolButton(Mark.SETTINGS,"更多") { open(Menu.TOOLS) }
 }
 
 @Composable internal fun ContextBar(s: Studio, mode: Mode, camera: String, open: (Menu) -> Unit) {
     when (mode) {
-        Mode.FRAME -> {
-            val large = LocalConfiguration.current.fontScale > 1.3f
-            Row(Modifier.background(Color(0xff1c1d20),CircleShape)
-                .horizontalScroll(rememberScrollState()).padding(horizontal = if (large) 6.dp else 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Framing.entries.forEach { f ->
-                    Segment(f.label,s.framing == f) {
-                        if (s.framing != f) { s.cancel(); s.framing = f; s.resetHint() }
-                    }
-                }
-            }
-        }
+        Mode.FRAME -> Unit
         Mode.POSE -> EditBar(s,open)
         Mode.SCENE, Mode.LENS -> {
             val scene = mode == Mode.SCENE
@@ -200,7 +193,7 @@ import androidx.compose.ui.unit.*
 
 @Composable private fun TrayBody(name: Tray, content: @Composable (Tray) -> Unit) {
     if (name is Mode || name == VideoTray.NONE)
-        Box(Modifier.heightIn(min = 54.dp).verticalScroll(rememberScrollState()),
+        Box(Modifier.heightIn(min = if (name == Mode.FRAME) 0.dp else 54.dp).verticalScroll(rememberScrollState()),
             contentAlignment = Alignment.Center) { content(name) }
     else Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()
         .heightIn(max = if (LocalConfiguration.current.screenHeightDp < 450) 176.dp else 248.dp)

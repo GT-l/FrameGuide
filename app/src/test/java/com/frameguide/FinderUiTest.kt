@@ -76,6 +76,12 @@ abstract class FinderFixture {
 
     protected fun label(text: String) = hasText(text) or hasContentDescription(text)
     protected fun button(text: String) = ui.onNode(label(text))
+    protected fun moreAction(name: String) {
+        waitForEnabled("更多")
+        button("更多").performClick()
+        waitForEnabled(name)
+        button(name).performScrollTo().assertIsDisplayed().performClick()
+    }
     protected fun waitForEnabled(text: String) {
         try {
             ui.waitUntil(10000) {
@@ -98,7 +104,7 @@ class FinderModesTest : FinderFixture() {
     @Test fun noPermissionStillAllowsTemplates() = launch {
         button("拍照").assertIsNotEnabled()
         button("开启相机").assertIsDisplayed()
-        button("跟拍").performClick()
+        button("参考拍摄").performClick()
         waitForEnabled("套用模板「自然站姿」")
         button("自然站姿").performClick()
         waitForEnabled("镜像")
@@ -114,10 +120,9 @@ class FinderModesTest : FinderFixture() {
     }
 
     @Test fun cameraModesAndCalibrationOpen() = launch {
-        button("复刻").performClick()
+        moreAction("锁定背景")
         button("锁定无人背景").assertIsNotEnabled()
-        waitForEnabled("镜头")
-        button("镜头").assertIsDisplayed().performClick()
+        moreAction("镜头模拟")
         waitForEnabled("器材与标定 · 后置")
         button("器材与标定 · 后置").performClick()
         button("镜头与标定").assertExists()
@@ -146,12 +151,35 @@ class FinderModesTest : FinderFixture() {
         } finally { RuntimeEnvironment.setFontScale(1f) }
     }
 
+    @Test @Config(qualifiers = "w360dp-h792dp-port")
+    fun portraitLastActionsClearBottomEdge() = launch {
+        fun checkLast(label: String) {
+            val item = button(label).performScrollTo().assertIsDisplayed()
+            val node = item.fetchSemanticsNode()
+            val bounds = node.boundsInRoot
+            val root = generateSequence(node) { it.parent }.last().boundsInRoot
+            org.junit.Assert.assertTrue("clipped: $label", bounds.height >= node.size.height - 1f)
+            org.junit.Assert.assertTrue("unsafe bottom: $label", root.bottom - bounds.bottom >= 40f * ui.density.density)
+            item.performClick()
+        }
+        button("更多").performClick()
+        checkLast("关于与更新")
+        button("检查更新").assertExists()
+        button("关闭").performClick()
+        button("画幅与保存").performScrollTo().performClick()
+        button("铺满").performScrollTo().performClick()
+        checkLast("恢复默认画幅")
+        button("4:3").assertIsSelected()
+    }
+
     @Test fun quickRatioAndFreeShootingAreReachable() = launch {
         button("画幅").performClick()
         button("1:1").performScrollTo().performClick().assertIsSelected()
         button("完成").performClick()
+        button("更多").performClick()
         button("黄金分割").performScrollTo().performClick().assertIsSelected()
         button("自由拍").performScrollTo().performClick().assertIsSelected()
+        button("关闭").performClick()
         button("自拍").assertIsNotEnabled()
         button("画幅").performClick()
         button("全部比例").performClick()
@@ -178,7 +206,7 @@ class FinderModesTest : FinderFixture() {
 
 class FinderZoomTest : FinderFixture() {
     @Test fun visibleReadyCueRetractsOnLoss() {
-        val s = Studio().apply { ready = true; framing = Framing.CENTER }
+        val s = Studio().apply { ready = true; chooseGuide(GuideChoice.PORTRAIT); framing = Framing.CENTER }
         val pose = preset(false).joints
         isolated { activity ->
             ui.runOnUiThread {
@@ -324,18 +352,18 @@ class FinderColorVideoTest : FinderFixture() {
     }
 
     @Test fun matchExplainsLocalStorageBeforeOpeningPicker() = launch {
-        button("色彩").performClick()
+        moreAction("色彩")
         button("参考配色").performScrollTo().performClick()
         button("参考照片配色").assertExists()
         button("选择配色照片").assertIsEnabled()
-        button("使用当前跟拍参考图").assertDoesNotExist()
+        button("使用当前参考照片").assertDoesNotExist()
         button("关闭").performClick()
         button("完成").performClick()
         button("拍照").assertIsNotEnabled()
     }
 
     @Test fun colorToolbarAppliesAndClearsWithoutCameraPermission() = launch {
-        button("色彩").performClick()
+        moreAction("色彩")
         ui.waitUntil(5000) { ui.onAllNodesWithText("清透").fetchSemanticsNodes().isNotEmpty() }
         ui.onNode(hasScrollToIndexAction()).performScrollToIndex(1 + LutEntry.defaults.keys.indexOf("mono"))
         button("黑白").performScrollTo().performClick()
@@ -385,14 +413,16 @@ class FinderColorVideoTest : FinderFixture() {
 
 class FinderRecipeTest : FinderFixture() {
     @Test fun sampleThenSaveAndReuseRecipe() = launch {
-        button("摄影配方").performClick()
+        moreAction("摄影配方")
         waitForEnabled("保存当前设置为配方")
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("清透人像"))
         waitForEnabled("清透人像")
         button("清透人像").performClick()
         waitForEnabled("镜像")
+        button("更多").performClick()
         button("色彩").assertIsEnabled()
-        button("摄影配方").performClick()
+        button("关闭").performClick()
+        moreAction("摄影配方")
         waitForEnabled("保存当前设置为配方")
         button("保存当前设置为配方").performClick()
         ui.onNode(hasSetTextAction()).performTextInput("旅行人像")
@@ -403,9 +433,9 @@ class FinderRecipeTest : FinderFixture() {
         button("旅行人像").assertIsDisplayed()
         ui.onNode(hasText("1×",substring = true) and !hasClickAction()).assertIsDisplayed()
         button("关闭").performClick()
-        button("构图").performClick()
-        waitForEnabled("摄影配方")
-        button("摄影配方").performClick()
+        button("照片").performClick()
+        waitForEnabled("更多")
+        moreAction("摄影配方")
         applyNamedRecipe("旅行人像")
         waitForEnabled("镜像")
         button("拍照").assertIsNotEnabled()
@@ -418,8 +448,8 @@ class FinderRecipeTest : FinderFixture() {
         }
         launch {
             repeat(4) {
-                waitForEnabled("摄影配方")
-                button("摄影配方").performClick()
+                waitForEnabled("更多")
+                moreAction("摄影配方")
                 waitForEnabled("套用配方「反复打开」")
                 button("反复打开").assertIsDisplayed()
                 button("关闭").performClick()
@@ -436,7 +466,7 @@ class FinderRecipeTest : FinderFixture() {
             store.library().remove(row.templateId!!)
         }
         launch {
-            button("摄影配方").performClick()
+            moreAction("摄影配方")
             applyNamedRecipe("待修复")
             waitForEnabled("改用构图")
             button("保存替换并套用").assertIsNotEnabled()
@@ -444,6 +474,7 @@ class FinderRecipeTest : FinderFixture() {
             button("原色").performClick()
             button("保存替换并套用").performClick()
             waitForEnabled("更多")
+            button("更多").performClick()
             button("色彩").assertExists()
             button("三分").assertIsSelected()
         }
@@ -452,9 +483,21 @@ class FinderRecipeTest : FinderFixture() {
 }
 
 class FinderToolsTest : FinderFixture() {
+    @Test fun motionFormatSelectionIsIndependentFromCompanionVideo() = launch {
+        button("相机").performClick()
+        button("实况照片").performScrollTo().performClick()
+        button("自动").performScrollTo().assertIsSelected()
+        button("OPlus 兼容").performScrollTo().performClick().assertIsSelected()
+        button("Google 标准").performScrollTo().performClick().assertIsSelected()
+        button("另存兼容短片").performScrollTo().assertIsOff()
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("optics",0)
+        ui.runOnIdle {
+            org.junit.Assert.assertEquals("STANDARD",prefs.getString(MotionFormat.KEY,null))
+        }
+    }
+
     @Test fun sensorChoicesPopulateEditableFields() = launch {
-        waitForEnabled("镜头")
-        button("镜头").assertIsDisplayed().performClick()
+        moreAction("镜头模拟")
         waitForEnabled("器材与标定 · 后置")
         button("器材与标定 · 后置").performClick()
         button("XPan").performScrollTo().performClick().assertIsSelected()
@@ -466,17 +509,18 @@ class FinderToolsTest : FinderFixture() {
     }
 
     @Test fun toolsSwitchInPlaceAndDismiss() = launch {
-        button("色彩").performClick()
+        moreAction("色彩")
         button("导入 LUT").assertIsDisplayed()
         button("画幅").performClick()
         button("导入 LUT").assertDoesNotExist()
         button("全部比例").assertIsDisplayed()
         button("完成").performClick()
+        button("更多").performClick()
         button("三分").assertIsSelected()
     }
 
     @Test fun poseAdjustmentAllowsRepeatedMovesWithoutReopening() = launch {
-        button("跟拍").performClick()
+        button("参考拍摄").performClick()
         waitForEnabled("套用模板「放松坐姿」")
         button("放松坐姿").performClick()
         waitForEnabled("微调")
@@ -506,8 +550,7 @@ class FinderToolsTest : FinderFixture() {
 class FinderUiTest : FinderFixture() {
     @Test fun phoneCalibrationSurvivesCinemaRecipeAndCameraSwitch() = launch {
         fun openCalibration(camera: String) {
-            waitForEnabled("镜头")
-            button("镜头").assertIsDisplayed().performClick()
+            moreAction("镜头模拟")
             waitForEnabled("器材与标定 · $camera")
             button("器材与标定 · $camera").performClick()
             button("标定").performClick()
@@ -516,7 +559,7 @@ class FinderUiTest : FinderFixture() {
         openCalibration("后置")
         angle().performTextReplacement("65")
         button("保存并预览").assertIsDisplayed().performClick()
-        button("摄影配方").performClick()
+        moreAction("摄影配方")
         waitForEnabled("保存当前设置为配方")
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("电影宽幅"))
         button("电影宽幅").performClick()
@@ -538,8 +581,7 @@ class FinderUiTest : FinderFixture() {
     }
 
     @Test fun gearFieldsSurviveChangingSections() = launch {
-        waitForEnabled("镜头")
-        button("镜头").assertIsDisplayed().performClick()
+        moreAction("镜头模拟")
         waitForEnabled("器材与标定 · 后置")
         button("器材与标定 · 后置").performClick()
         button("标定").performClick()

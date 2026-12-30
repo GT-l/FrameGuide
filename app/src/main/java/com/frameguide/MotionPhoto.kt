@@ -35,13 +35,14 @@ internal object MotionPhoto {
     fun displayName(stamp: Long): String = "MVIMG_FrameGuide_${stamp}MP.jpg"
     fun videoName(stamp: Long): String = displayName(stamp).substringBeforeLast('.') + ".mp4"
 
-    fun xmp(videoLength: Long, presentationTimestampUs: Long = 0L): String = """<?xpacket begin="$BOM" id="W5M0MpCehiHzreSzNTczkc9d"?>
+    fun xmp(videoLength: Long, presentationTimestampUs: Long = 0L, attributes: String = ""): String {
+        return """<?xpacket begin="$BOM" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="$RDF_NS">
   <rdf:Description rdf:about=""
     xmlns:GCamera="$CAMERA_NS"
     xmlns:Container="$CONTAINER_NS"
-    xmlns:Item="$ITEM_NS"
+    xmlns:Item="$ITEM_NS"$attributes
     GCamera:MotionPhoto="1"
     GCamera:MotionPhotoVersion="1"
     GCamera:MotionPhotoPresentationTimestampUs="$presentationTimestampUs"
@@ -63,6 +64,7 @@ internal object MotionPhoto {
  </rdf:RDF>
 </x:xmpmeta>
 <?xpacket end="w"?>"""
+    }
 
     private data class Span(val start: Long, val end: Long)
     private data class JpegLayout(val insertion: Long, val scan: Long, val oldSpans: List<Span>, val oldXmp: List<ByteArray>)
@@ -224,8 +226,8 @@ internal object MotionPhoto {
         "MicroVideo", "MicroVideoVersion", "MicroVideoOffset", "MicroVideoPresentationTimestampUs")
 
     /** 将其它标准 XMP 元数据合并进唯一数据包，并让实况描述在最前，兼顾只检查首个 RDF 描述的旧读取器。 */
-    private fun mergedXmp(videoLength: Long, pts: Long, old: List<ByteArray>): ByteArray {
-        val text = xmp(videoLength, pts)
+    private fun mergedXmp(videoLength: Long, pts: Long, old: List<ByteArray>, attributes: String): ByteArray {
+        val text = xmp(videoLength, pts, attributes)
         if (old.isEmpty()) return xmpHeader + text.toByteArray(Charsets.UTF_8)
         val doc = parseXmp(text)
         val rdf = doc.getElementsByTagNameNS(RDF_NS, "RDF").item(0)
@@ -268,14 +270,25 @@ internal object MotionPhoto {
     }
 
     /** 仅为完整 JPEG + MP4 生成规范实况原件，失败不留下半成品。 */
-    fun build(still: File, clip: File, dest: File, presentationTimestampUs: Long = 0L): Boolean {
+    fun build(still: File, clip: File, dest: File, presentationTimestampUs: Long = 0L, profile: MotionProfile = GoogleMotion): Boolean {
         if (dest.isDirectory || dest == still || dest == clip) return false
         return try {
             require(presentationTimestampUs >= -1 && isCompleteMp4(clip))
             val size = clip.length()
             val layout = jpegLayout(still)
             require(endsAtFirstEoi(still, layout.scan))
-            val packet = mergedXmp(size, presentationTimestampUs, layout.oldXmp)
+            // Only use the prefix if the matching XMP packet also fits the JPEG segment.
+            val enhanced = try {
+                profile.prepare(clip, presentationTimestampUs, layout.oldXmp)?.let { extension ->
+                    require(extension.prefix.size <= size)
+                    val xml = mergedXmp(size, presentationTimestampUs, layout.oldXmp, extension.attributes)
+                    if (xml.size + 2 <= 0xffff) xml to extension.prefix else null
+                }
+            } catch (failure: Exception) {
+                failure.checkRecoverable()
+                null
+            }
+            val packet = enhanced?.first ?: mergedXmp(size, presentationTimestampUs, layout.oldXmp, "")
             require(packet.size + 2 <= 0xffff)
             DataOutputStream(dest.outputStream().buffered()).use { out ->
                 still.inputStream().buffered().use { source ->
@@ -304,7 +317,14 @@ internal object MotionPhoto {
                     }
                     source.copyExactly(out, still.length() - cursor)
                 }
-                clip.inputStream().use { check(it.copyTo(out) == size) }
+                clip.inputStream().use { input ->
+                    val prefix = enhanced?.second
+                    if (prefix != null) {
+                        input.skipFully(prefix.size.toLong())
+                        out.write(prefix)
+                    }
+                    check(input.copyTo(out) + (prefix?.size ?: 0) == size)
+                }
             }
             true
         } catch (_: Exception) {

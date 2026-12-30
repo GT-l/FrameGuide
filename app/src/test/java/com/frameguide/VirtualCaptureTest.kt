@@ -24,7 +24,7 @@ import org.robolectric.annotation.GraphicsMode
 class VirtualCaptureTest {
     private fun camera() = Studio().apply {
         viewport = IntSize(1080,1440)
-        framing = Framing.CENTER
+        chooseGuide(GuideChoice.PORTRAIT); framing = Framing.CENTER
         ready = true
     }
 
@@ -93,6 +93,32 @@ class VirtualCaptureTest {
             source.outputStream().use { check(image.compress(Bitmap.CompressFormat.JPEG,98,it)) }
             block(source)
         } finally { image.recycle(); source.delete() }
+    }
+
+    @Config(shadows = [PixelRegionDecoder::class])
+    @Test fun sceneryAndReferenceCanBothReachJpegThroughManualShutter() = chart { source ->
+        val studio = Studio().apply { viewport = IntSize(480,320); ready = true }
+        studio.configure(Shot(FrameGeometry(1f),PhotoOutput.CROP))
+        var captured = 0
+        fun take() = studio.manualShot { shot ->
+            withPhotos(source,shot) { outputs ->
+                val image = BitmapFactory.decodeFile(outputs.single().path)
+                assertEquals(320,image.width)
+                assertEquals(320,image.height)
+                image.recycle()
+                captured++
+            }
+        }
+        studio.updateAt(emptyList(),0)
+        assertTrue(studio.tip.text.isEmpty())
+        take()
+        studio.load(preset(false),null)
+        for (time in 100L..1100L step 100L) studio.updateAt(studio.mapped!!.first,time)
+        assertEquals(Mode.POSE,studio.mode)
+        take()
+        studio.saving = true
+        take()
+        assertEquals(2,captured)
     }
 
     @Config(shadows = [PixelRegionDecoder::class])

@@ -368,7 +368,7 @@ internal class CameraSession(
             rawSettled = true
             raw?.delete()
         }
-        val segment = liveBuffer?.claim(file, ::publish, ::fail)
+        val segment = liveBuffer?.claim(file, ::publish, ::fail, rig.motionFormat.resolve())
         fun photoReady() {
             if (jpegSaved) return
             jpegSaved = true
