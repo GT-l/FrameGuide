@@ -45,12 +45,14 @@ internal class CameraSession(
     private val zoom: CameraZoom,
     private val rig: CameraRig,
     private val live: Boolean,
+    private val audio: Boolean,
     private val photo: PhotoSpec,
     private val photoInfo: PhotoInfo,
     private val filters: FilterFrames,
     initialGrade: Grade?,
     private val onPreviewFailure: () -> Unit,
     private val onShutter: () -> Unit,
+    private val onPublished: (android.net.Uri) -> Unit,
     private val onSaving: (Boolean) -> Unit,
     private val onAlignment: (Alignment?) -> Unit,
     private val onTiming: (Long, Boolean, AnalysisCost) -> Unit,
@@ -58,6 +60,7 @@ internal class CameraSession(
     private val onStatus: (ready: Boolean, error: String) -> Unit,
     private val message: (String) -> Unit
 ) {
+    @Volatile var needsPose = true
     private val main = view.context.mainExecutor
     private val handler = Handler(Looper.getMainLooper())
     private val lut = initialGrade?.let { grade ->
@@ -182,7 +185,10 @@ internal class CameraSession(
         val infer: (android.graphics.Bitmap) -> List<Joint> = { image ->
             val start = SystemClock.elapsedRealtime()
             if (lut == null) filters.sample(this) { FilterFrames.center(image, front) }
-            reader.readFrame(image, start).also {
+            if (!needsPose && tracker == null) {
+                modelMs = 0L
+                emptyList()
+            } else reader.readFrame(image, start).also {
                 modelMs = SystemClock.elapsedRealtime() - start
                 if (reader.consumeGpuFallback()) main.execute { if (!closed) message("GPU 推理不可用，已改用 CPU") }
             }
@@ -215,6 +221,8 @@ internal class CameraSession(
                 main.execute { deliver(frame, result, cost) }
             },
             accept = { now ->
+                if (!needsPose && tracker == null && pending.get() == null &&
+                    (lut != null || filters.frame.subscriptionCount.value == 0)) return@PoseAnalyzer false
                 if (now-lastCheck >= 2000) {
                     thermal = power.currentThermalStatus
                     lastCheck = now
@@ -253,9 +261,13 @@ internal class CameraSession(
                 val lens = if (candidate.lens.isEmpty()) base else selector
                 bound = cameraProvider.bindToLifecycle(owner, lens, group)
                 capture = cap
-                liveBuffer = rec?.let { LiveBuffer(view.context.applicationContext, it) { state ->
-                    if (!closed) photoInfo.liveStatus = state
-                } }
+                liveBuffer = rec?.let {
+                    val mic = audio && view.context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    LiveBuffer(view.context.applicationContext, it, audio = mic) { state ->
+                        if (!closed) photoInfo.liveStatus = state
+                    }
+                }
                 video = vid
                 rawCapture = candidate.raw
                 hdrCapture = candidate.hdr
@@ -340,7 +352,9 @@ internal class CameraSession(
             io.execute {
                 var text = "保存失败，请检查存储空间"
                 try {
-                    text = publishCapture(context, file, shot, hdrCapture, live, media, companion)
+                    text = publishCapture(context, file, shot, hdrCapture, live, media, companion) { uri ->
+                        main.execute { if (!closed) onPublished(uri) }
+                    }
                 } catch (failure: Throwable) {
                     failure.checkRecoverable()
                     if (file.isFile && runCatching { PendingPhotos.keep(context.noBackupFilesDir, file, shot) }.getOrDefault(false)) {
@@ -368,7 +382,7 @@ internal class CameraSession(
             rawSettled = true
             raw?.delete()
         }
-        val segment = liveBuffer?.claim(file, ::publish, ::fail)
+        val segment = liveBuffer?.claim(file, ::publish, ::fail, rig.motionFormat.resolve())
         fun photoReady() {
             if (jpegSaved) return
             jpegSaved = true

@@ -36,6 +36,13 @@ class ReviewRegressionTest {
         }
     }
 
+    @Test fun distinguishMissingSegmentFromFailedContainer() {
+        fun result(media: LiveMedia?) = savePhoto(crop,false,true,media,false,
+            publish = { _, _ -> 1 }, saveVideo = { error("unexpected MP4") }, recover = { false })
+        assertTrue(result(null).contains("预录"))
+        assertTrue(result(LiveMedia(null, File("clip.mp4"))).contains("封装失败"))
+    }
+
     @Test fun independentVideoRequiresExplicitSelection() {
         val media = LiveMedia(File("live.jpg"),File("live.mp4"))
         for (allow in listOf(true,false)) {
@@ -46,6 +53,7 @@ class ReviewRegressionTest {
                     assertEquals(media.motion,motion)
                     2
                 },saveVideo = { videos++; true }, recover = { error("unexpected recovery") })
+            assertTrue(result.contains("MP.jpg") && result.contains("静态"))
             assertEquals(if (allow) 1 else 0,videos)
             assertEquals(allow,result.contains("另存短片"))
         }

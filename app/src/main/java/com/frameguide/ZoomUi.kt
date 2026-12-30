@@ -3,6 +3,7 @@ package com.frameguide
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,8 +67,11 @@ private val glass = Color(0xd917171a)
                 val label = remember(stop) { stop.zoomLabel() }
                 val width = with(density) { maxOf(48.dp,((label.length+1)*10).sp.toDp()+10.dp) }
                 val tag = "fg_zoom_" + label.replace('.','_') + if (active) "_on" else ""
-                Box(Modifier.size(width,height).clip(CircleShape).testTag(tag)
-                    .combinedClickable(role = Role.Button,onLongClickLabel = "展开变焦拨盘",
+                val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                val pressed by source.collectIsPressedAsState()
+                Box(Modifier.size(width,height).testTag(tag)
+                    .combinedClickable(interactionSource = source, indication = null, role = Role.Button,
+                        onLongClickLabel = "展开变焦拨盘",
                         onLongClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             expanded = true
@@ -76,16 +80,23 @@ private val glass = Color(0xd917171a)
                             zoom.switchTo(scope,stop)
                         }).semantics { contentDescription = "切换到 $label 倍"; selected = active },
                     contentAlignment = Alignment.Center) {
+                    // 按压只点亮可见的胶囊，不再在 48dp 触控盒里露出方形/椭圆形按压块。
+                    val tint = when {
+                        active -> Color.White.copy(.16f)
+                        pressed -> Color.White.copy(.10f)
+                        else -> Color.Transparent
+                    }
                     Text(if (active) "$label×" else label,
-                        Modifier.background(if (active) Color.White.copy(.16f) else Color.Transparent,CircleShape)
-                            .padding(horizontal = 5.dp,vertical = 7.dp),
+                        Modifier.background(tint,CircleShape).padding(horizontal = 5.dp,vertical = 7.dp),
                         color = if (active) gold else Color.White,fontSize = 14.sp,lineHeight = 18.sp,
                         fontWeight = FontWeight.SemiBold,maxLines = 1)
                 }
             }
             val between = bounds.presets.none { abs(it-value) < .005f }
             Box(Modifier.width(1.dp).height(17.dp).background(Color.White.copy(.3f)))
-            Column(Modifier.size(readoutWidth,height).clickable(role = Role.Button) { expanded = true }
+            val readSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+            Column(Modifier.size(readoutWidth,height)
+                .clickable(readSource,null,role = Role.Button) { expanded = true }
                 .semantics { contentDescription = "展开变焦拨盘"; stateDescription = listOfNotNull(reading,mm).joinToString() }
                 .padding(horizontal = 4.dp),horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center) {
@@ -115,7 +126,8 @@ private val glass = Color(0xd917171a)
                 snapped = zoom.ratio
             }) { change, delta ->
                 change.consume()
-                position = (position+delta/size.width).coerceIn(0f,1f)
+                // 刻度盘像尺子一样跟手：向左拖把右侧的高倍刻度拉进中心（放大），向右拖把左侧低倍刻度拉回中心（缩小）。
+                position = (position-delta/size.width).coerceIn(0f,1f)
                 val stop = when (position) {
                     0f -> bounds.min
                     1f -> bounds.max
@@ -131,6 +143,7 @@ private val glass = Color(0xd917171a)
         val radius = size.width*.88f
         val pivot = Offset(center.x,radius+12.dp.toPx())
         fun tick(p: Float, length: Dp, color: Color, width: Dp) {
+            // 左小右大；刻度随手指同向滑动，中心金线下的刻度就是当前倍率。
             val angle = (p-position)*2.4f
             if (abs(angle) > .64f) return
             val direction = Offset(sin(angle),-cos(angle))

@@ -129,7 +129,7 @@ internal fun Modifier.insideFrame(geometry: FrameGeometry) = layout { measurable
                 val axis = if (b.width < viewport.width) "左 → 右" else "上 → 下"
                 Text("裁切位置 · $axis",style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Slider(settings.offset,{ change(settings.copy(offset = it)) },
+                    RoundSlider(settings.offset,{ change(settings.copy(offset = it)) },
                         Modifier.weight(1f).semantics { contentDescription = "裁切位置" })
                     TextButton({ change(settings.copy(offset = .5f)) }) { Text("居中") }
                 }
@@ -149,7 +149,7 @@ internal fun Modifier.insideFrame(geometry: FrameGeometry) = layout { measurable
         }
     }
     when {
-        live -> Note("实况开启时还会保存包含框外内容的实况原图。" +
+        live -> Note("实况原图以 MP.jpg 结尾，包含框外内容。另存的裁切或调色成片是静态照片。" +
             if (companion) "另存的短片需要单独删除。" else "未开启独立短片。")
         spec.hdr -> Note("HDR 开启时保留包含框外内容的 HDR 原图。")
         settings.output != PhotoOutput.CROP -> Note("原图包含框外内容。无裁切且未调色时只保存一张。")

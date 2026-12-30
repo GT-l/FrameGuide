@@ -22,9 +22,32 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35])
 class VirtualCaptureTest {
+    @Test fun analysisFollowsConsumersAndReviewGrantsSingleImageOnly() {
+        val studio = Studio()
+        assertTrue(studio.needsPose)
+        studio.chooseGuide(GuideChoice.SCENERY)
+        assertFalse(studio.needsPose)
+        studio.chooseGuide(GuideChoice.OFF)
+        assertFalse(studio.needsPose)
+        studio.load(preset(false),null)
+        assertTrue(studio.needsPose)
+        studio.select(Mode.LENS)
+        assertFalse(studio.needsPose)
+        studio.select(Mode.FRAME)
+        studio.chooseGuide(GuideChoice.AUTO)
+        assertTrue(studio.needsPose)
+        val uri = android.net.Uri.parse("content://media/external/images/media/41")
+        val intent = reviewMediaIntent(uri)
+        assertEquals("video/mp4", reviewMediaIntent(uri, true).type)
+        assertEquals(android.content.Intent.ACTION_VIEW,intent.action)
+        assertEquals(uri,intent.data)
+        assertEquals("image/jpeg",intent.type)
+        assertEquals(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,intent.flags)
+    }
+
     private fun camera() = Studio().apply {
         viewport = IntSize(1080,1440)
-        framing = Framing.CENTER
+        chooseGuide(GuideChoice.PORTRAIT); framing = Framing.CENTER
         ready = true
     }
 
@@ -93,6 +116,32 @@ class VirtualCaptureTest {
             source.outputStream().use { check(image.compress(Bitmap.CompressFormat.JPEG,98,it)) }
             block(source)
         } finally { image.recycle(); source.delete() }
+    }
+
+    @Config(shadows = [PixelRegionDecoder::class])
+    @Test fun sceneryAndReferenceCanBothReachJpegThroughManualShutter() = chart { source ->
+        val studio = Studio().apply { viewport = IntSize(480,320); ready = true }
+        studio.configure(Shot(FrameGeometry(1f),PhotoOutput.CROP))
+        var captured = 0
+        fun take() = studio.manualShot { shot ->
+            withPhotos(source,shot) { outputs ->
+                val image = BitmapFactory.decodeFile(outputs.single().path)
+                assertEquals(320,image.width)
+                assertEquals(320,image.height)
+                image.recycle()
+                captured++
+            }
+        }
+        studio.updateAt(emptyList(),0)
+        assertTrue(studio.tip.text.isEmpty())
+        take()
+        studio.load(preset(false),null)
+        for (time in 100L..1100L step 100L) studio.updateAt(studio.mapped!!.first,time)
+        assertEquals(Mode.POSE,studio.mode)
+        take()
+        studio.saving = true
+        take()
+        assertEquals(2,captured)
     }
 
     @Config(shadows = [PixelRegionDecoder::class])

@@ -102,9 +102,14 @@ import androidx.compose.ui.unit.*
     val textColor by animateColorAsState(if (active) gold else if (enabled) Color.White else secondaryText.copy(.6f),
         if (motion) Motion.color else snap(),label = "mode")
     val w by animateDpAsState(if (active) 20.dp else 0.dp,if (motion) Motion.size else snap(),label = "mode bar")
-    Box(Modifier.sizeIn(minWidth = 50.dp,minHeight = 48.dp).namedAction(name).selectable(active,enabled,Role.Tab,action),
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    // 模式标签没有独立底板，关掉默认方形波纹，只保留下划线与文字变色。
+    Box(Modifier.sizeIn(minWidth = 50.dp,minHeight = 48.dp).namedAction(name)
+        .selectable(selected = active, interactionSource = source, indication = null,
+            enabled = enabled, role = Role.Tab, onClick = action),
         contentAlignment = Alignment.Center) {
-        Text(name,color = textColor,fontSize = 15.sp,maxLines = 1,
+        val narrow = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        Text(if (narrow && name == "参考拍摄") "参考" else name,color = textColor,fontSize = 15.sp,maxLines = 1,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp).size(w,3.dp).background(gold,CircleShape))
     }
@@ -120,16 +125,30 @@ import androidx.compose.ui.unit.*
     }
 }
 
+@Composable internal fun ReviewButton(label: String, enabled: Boolean, action: (() -> Unit)?) {
+    if (action == null) return
+    val motion = LocalMotionEnabled.current
+    val reveal = remember { Animatable(if (motion) 0f else 1f) }
+    LaunchedEffect(motion) {
+        if (motion) reveal.animateTo(1f, tween(Motion.base)) else reveal.snapTo(1f)
+    }
+    Box(Modifier.graphicsLayer {
+        alpha = reveal.value
+        scaleX = .86f + .14f * reveal.value
+        scaleY = scaleX
+    }) { SymbolButton(Mark.PHOTO,label,enabled = enabled,action = action) }
+}
+
 @Composable internal fun FinderTools(
-    s: Studio, color: ColorState, frame: FrameSettings, quick: Boolean,
-    open: (Menu) -> Unit, ratio: () -> Unit, palette: () -> Unit,
-    camera: Boolean = false, rig: CameraRig? = null, toggleCamera: () -> Unit = {}
+    s: Studio, live: Boolean, frame: FrameSettings, quick: Boolean,
+    open: (Menu) -> Unit, ratio: () -> Unit, toggleLive: () -> Unit,
+    rig: CameraRig? = null, closeCamera: (() -> Unit)? = null, review: (() -> Unit)? = null
 ) {
-    val canTime = (s.mode == Mode.FRAME && !s.free) || (s.mode == Mode.POSE && !s.template?.joints.isNullOrEmpty())
+    val canTime = (s.mode == Mode.FRAME && !s.free && s.guide != GuideChoice.SCENERY) || (s.mode == Mode.POSE && !s.template?.joints.isNullOrEmpty())
     SymbolButton(Mark.TIMER,"自拍",s.seconds > 0,enabled = canTime && !s.saving && !s.loading) {
         if (s.seconds > 0) s.cancel() else open(Menu.SELFIE)
     }
-    Press("画幅",selected = quick,action = ratio) {
+    Press("画幅",selected = quick,action = ratio,round = false) {
         val format = if (frame.ratio == PhotoRatio.CUSTOM) "自定" else frame.ratio.label
         Box(Modifier.border(1.5.dp,if (quick) gold else Color.White,RoundedCornerShape(6.dp))
             .padding(horizontal = 5.dp,vertical = 2.dp)) {
@@ -137,26 +156,20 @@ import androidx.compose.ui.unit.*
                 fontWeight = FontWeight.SemiBold,color = if (quick) gold else Color.White)
         }
     }
-    SymbolButton(Mark.PALETTE,"色彩",color.opened || color.selected != null,action = palette)
-    SymbolButton(Mark.CAMERA,"相机",camera || rig?.adjusted == true,action = toggleCamera)
-    SymbolButton(Mark.STACK,"摄影配方",enabled = !s.loading && !s.saving && !color.busy) { open(Menu.RECIPES) }
-    SymbolButton(Mark.SETTINGS,"更多") { open(Menu.TOOLS) }
+    if (rig != null && rig.limits.hasFlash) {
+        SymbolButton(Mark.FLASH,"闪光灯 · ${rig.flash.label}",rig.flash != FlashChoice.OFF,enabled = !s.saving) {
+            rig.chooseFlash(if (rig.flash == FlashChoice.OFF) FlashChoice.ON else FlashChoice.OFF)
+        }
+    }
+    SymbolButton(Mark.LIVE,"实况",live,enabled = !s.saving && !s.loading,action = toggleLive)
+    ReviewButton("查看刚拍的照片", !s.saving && !s.loading, review)
+    if (closeCamera != null) SymbolButton(Mark.CLOSE,"收起专业相机",action = closeCamera)
+    else SymbolButton(Mark.SETTINGS,"更多",active = rig?.adjusted == true) { open(Menu.TOOLS) }
 }
 
 @Composable internal fun ContextBar(s: Studio, mode: Mode, camera: String, open: (Menu) -> Unit) {
     when (mode) {
-        Mode.FRAME -> {
-            val large = LocalConfiguration.current.fontScale > 1.3f
-            Row(Modifier.background(Color(0xff1c1d20),CircleShape)
-                .horizontalScroll(rememberScrollState()).padding(horizontal = if (large) 6.dp else 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Framing.entries.forEach { f ->
-                    Segment(f.label,s.framing == f) {
-                        if (s.framing != f) { s.cancel(); s.framing = f; s.resetHint() }
-                    }
-                }
-            }
-        }
+        Mode.FRAME -> Unit
         Mode.POSE -> EditBar(s,open)
         Mode.SCENE, Mode.LENS -> {
             val scene = mode == Mode.SCENE
@@ -200,7 +213,7 @@ import androidx.compose.ui.unit.*
 
 @Composable private fun TrayBody(name: Tray, content: @Composable (Tray) -> Unit) {
     if (name is Mode || name == VideoTray.NONE)
-        Box(Modifier.heightIn(min = 54.dp).verticalScroll(rememberScrollState()),
+        Box(Modifier.heightIn(min = if (name == Mode.FRAME) 0.dp else 54.dp).verticalScroll(rememberScrollState()),
             contentAlignment = Alignment.Center) { content(name) }
     else Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()
         .heightIn(max = if (LocalConfiguration.current.screenHeightDp < 450) 176.dp else 248.dp)

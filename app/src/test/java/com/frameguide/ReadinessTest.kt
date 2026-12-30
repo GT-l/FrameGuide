@@ -8,7 +8,7 @@ class ReadinessTest {
     private val person = preset(false).joints
     private fun finder() = Studio().apply {
         ready = true
-        framing = Framing.CENTER
+        chooseGuide(GuideChoice.PORTRAIT); framing = Framing.CENTER
         viewport = IntSize(300,400)
     }
     private fun settle(s: Studio) {

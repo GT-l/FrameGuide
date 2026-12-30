@@ -12,6 +12,22 @@ internal fun sampleCube(n: Int = 17, swap: Boolean = false, header: String = "")
 }
 
 class CubeLutTest {
+    @Test fun exportMatchesScalarForRepeatedColorsNoiseAlphaAndShortFinalStripe() {
+        val lut = CubeLut.preset("film")
+        for (strength in listOf(0f, .73f, 1f)) {
+            val export = ExportColors(lut, strength)
+            val random = java.util.Random(617)
+            for (block in 0..5) {
+                val pixels = IntArray(49152) { if (block < 2) it % 31 else random.nextInt() }
+                val expected = pixels.copyOf()
+                val count = if (block == 5) 129 else pixels.size
+                for (i in 0 until count) expected[i] = lut.color(expected[i],strength)
+                export.map(pixels,count)
+                assertArrayEquals(expected,pixels)
+            }
+        }
+    }
+
     private fun parse(text: String) = text.byteInputStream().use(CubeLut::parse)
 
     @Test fun identityAllSizesInclBounds() {

@@ -122,8 +122,8 @@ internal class TipFilter {
     private var since = 0L
     private var shown = ""
     private var changed = -1000L
-    fun update(tip: Tip, now: Long): Tip {
-        if (tip.score == null && tip.arrow == null && !tip.aligned) {
+    fun update(tip: Tip, now: Long, quiet: Boolean = false): Tip {
+        if (tip.text.isEmpty() || (!quiet && tip.score == null && tip.arrow == null && !tip.aligned)) {
             candidate = ""; shown = ""; changed = -1000L
             return tip
         }
@@ -132,7 +132,7 @@ internal class TipFilter {
             shown = candidate
             changed = now
         }
-        return if (shown == candidate) tip else Tip("正在判断构图与姿势…")
+        return if (shown == candidate) tip else if (quiet) Tip("") else Tip("正在判断构图与姿势…")
     }
 }
 

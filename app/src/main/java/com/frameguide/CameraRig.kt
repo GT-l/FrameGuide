@@ -42,6 +42,7 @@ internal class CameraRig(
     private val changed: () -> Unit = {},
     private val message: (String) -> Unit = {}
 ) {
+    var motionFormat by mutableStateOf(MotionFormat.AUTO)
     var companionVideo by mutableStateOf(false)
     var flash by mutableStateOf(FlashChoice.OFF)
         private set
@@ -64,7 +65,8 @@ internal class CameraRig(
     val evSupported get() = limits.evStep > 0f && limits.evRange.last > limits.evRange.first
     val evLabel: String get() = if (!evSupported) "自动曝光"
         else String.format(Locale.ROOT, "%+.1f EV", ev * limits.evStep)
-    val adjusted get() = flash != FlashChoice.OFF || torch || ev != 0
+    // 闪光灯按钮自己会亮，不再让“更多”跟着亮；只有补光或曝光补偿这类藏在面板里的设置才提示。
+    val adjusted get() = torch || ev != 0
 
     fun attach(
         limits: RigLimits,
@@ -189,7 +191,7 @@ internal fun CameraRig.bindTo(
 
 @Composable internal fun CameraTray(
     rig: CameraRig, live: Boolean, onLive: (Boolean) -> Unit,
-    photo: PhotoSpec, onPhoto: (PhotoSpec) -> Unit, info: PhotoInfo, done: () -> Unit
+    photo: PhotoSpec, onPhoto: (PhotoSpec) -> Unit, info: PhotoInfo, onFormat: (MotionFormat) -> Unit, done: () -> Unit
 ) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (rig.limits.hasFlash) {
@@ -202,7 +204,7 @@ internal fun CameraRig.bindTo(
         if (rig.evSupported) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(rig.evLabel, color = gold, fontSize = 14.sp)
-                Slider(
+                RoundSlider(
                     rig.ev.toFloat(), { rig.adjustEv(it.roundToInt()) },
                     Modifier.weight(1f).padding(horizontal = 8.dp)
                         .semantics { contentDescription = "曝光补偿" },
@@ -218,9 +220,18 @@ internal fun CameraRig.bindTo(
             if (!it) rig.companionVideo = false
             onLive(it)
         }
-        Note(if (live) "前台循环预录无声画面，快门后再录约 1 秒，保留未裁切的实况原图。准备中可拍静态照片。"
-            else "开启后在取景时预录无声短片，会保留未裁切的实况原图，同时关闭 HDR。")
+        Note(if (live) "前台循环预录画面与环境声，快门后再录约 1 秒，保留未裁切的实况原图。准备中可拍静态照片。"
+            else "开启后在取景时预录带声音的短片，会保留未裁切的实况原图，同时关闭 HDR。")
         if (live) {
+            val profile = rig.motionFormat.resolve()
+            SectionLabel("实况格式")
+            Strip {
+                for (format in MotionFormat.entries) Segment(format.label, rig.motionFormat == format) {
+                    onFormat(format)
+                }
+            }
+            Note(if (profile === GoogleMotion) "使用 Google 标准。能否播放取决于相册支持。"
+                else "尝试 OPlus 增强，保留 Google 标准。未逐机型验证，不适用时自动回退。")
             Choice("另存兼容短片", rig.companionVideo) { rig.companionVideo = it }
             Note(if (rig.companionVideo) "另存独立 MP4，删除照片后短片仍会保留。裁切或调色时可能生成三份文件。"
                 else "只保存实况照片和所选成片。相册不支持实况播放时可开启另存。")

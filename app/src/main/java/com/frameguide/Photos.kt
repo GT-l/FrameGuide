@@ -71,11 +71,14 @@ internal fun <T> withPhotos(photo: File, shot: Shot, use: (List<File>) -> T): T 
     } finally { dest.delete() }
 }
 
-internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, live: File? = null, stamp: Long = System.currentTimeMillis()): Int =
+internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, live: File? = null, stamp: Long = System.currentTimeMillis(),
+                          onPublished: (Uri) -> Unit = {}): Int =
     withPhotos(photo, shot) { files ->
         val pending = mutableListOf<Uri>()
         try {
-            for (file in files.map { if (live != null && it == photo) live else it }) {
+            // 相册按入库顺序倒排时，优先展示带视频段的原件。
+            val ordered = if (live != null) files.sortedBy { it == photo } else files
+            for (file in ordered.map { if (live != null && it == photo) live else it }) {
                 val name = when {
                     file === live -> MotionPhoto.displayName(stamp)
                     file == photo -> "FrameGuide_${stamp}_original.jpg"
@@ -96,6 +99,9 @@ internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, li
             }
             val done = ContentValues().apply { put(Media.IS_PENDING, 0) }
             for (uri in pending) check(resolver.update(uri, done, null, null) == 1)
+            // Last is the graded/cropped copy, or MP.jpg when a live photo was published.
+            // A UI notification failure must never roll back committed media.
+            try { onPublished(pending.last()) } catch (_: Exception) { }
             pending.size
         } catch (e: Throwable) {
             for (uri in pending) runCatching { resolver.delete(uri, null, null) }
@@ -171,12 +177,13 @@ internal fun applyGrade(image: Bitmap, grade: Grade): Bitmap {
         val target = if (image.isMutable && image.config == Bitmap.Config.ARGB_8888) image
             else image.copy(Bitmap.Config.ARGB_8888, true)
         val w = target.width
-        val rows = (65536 / w).coerceIn(1, target.height)
+        val rows = (49152 / w).coerceIn(1, target.height)
         val pixels = IntArray(rows*w)
+        val colors = ExportColors(grade.lut, grade.strength)
         for (y in 0 until target.height step rows) {
             val h = minOf(rows, target.height-y)
             target.getPixels(pixels, 0, w, 0, y, w, h)
-            for (i in 0 until w*h) pixels[i] = grade.lut.color(pixels[i], grade.strength)
+            colors.map(pixels, w*h)
             target.setPixels(pixels, 0, w, 0, y, w, h)
         }
         delegate = "cpu"

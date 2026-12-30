@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -95,6 +96,13 @@ import java.util.Locale
                 if (maxHeight <= 0.dp || maxWidth <= 0.dp) return@BoxWithConstraints
                 val compact = maxHeight < 360.dp || maxWidth < 360.dp
                 val short = maxHeight < 155.dp || maxHeight < 112.dp * density.fontScale
+                // Some gesture-navigation ROMs report zero bottom inset in a full-window dialog.
+                // Reserve space inside the measured surface, outside the scroll viewport.
+                val bottomGuard = when {
+                    maxHeight >= 520.dp -> 48.dp
+                    maxHeight >= 360.dp -> 24.dp
+                    else -> 6.dp
+                }
                 val limit = (if (compact) maxHeight else minOf(860.dp, maxHeight * .93f)).coerceAtLeast(1.dp)
                 // 先限制可用高度，再让内容自然确定短弹窗高度。滚动区只分配剩下的空间。
                 Surface(Modifier.widthIn(max = 600.dp).fillMaxWidth().heightIn(max = limit)
@@ -105,7 +113,7 @@ import java.util.Locale
                     .graphicsLayer { translationY = (1-enter.value)*threshold+position; alpha = enter.value },
                     color = MaterialTheme.colorScheme.surface,shape = RoundedCornerShape(topStart = 24.dp,topEnd = 24.dp)) {
                     Column(Modifier.padding(horizontal = if (compact) 12.dp else 20.dp)
-                        .padding(bottom = if (compact) 6.dp else 12.dp)) {
+                        .padding(bottom = bottomGuard)) {
                         Column(Modifier.fillMaxWidth().pointerInput(threshold,motion) {
                             detectVerticalDragGestures(
                                 onDragStart = { dragging = true },
@@ -148,12 +156,28 @@ import java.util.Locale
         BoxWithConstraints(modifier) {
             // Keep one scroll owner on very short windows. Never pin an action over a field.
             val pinned = footer != null && maxHeight >= (148 * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
+            val addTail = !pinned && maxHeight >= 240.dp
             val scroll = rememberScrollState()
             Column(Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll)
+                Column(Modifier.weight(1f, fill = false).fillMaxWidth()
+                    .drawWithContent {
+                        drawContent()
+                        // The thumb sits in the sheet gutter, outside the tappable rows.
+                        val range = scroll.maxValue
+                        if (range > 0 && range < Int.MAX_VALUE && size.height > 0f) {
+                            val h = (size.height * size.height / (size.height + range))
+                                .coerceIn(minOf(22.dp.toPx(), size.height), size.height)
+                            val y = (size.height - h) * scroll.value / range
+                            drawRoundRect(Color.White.copy(.42f),
+                                androidx.compose.ui.geometry.Offset(size.width + 4.dp.toPx(), y),
+                                androidx.compose.ui.geometry.Size(3.dp.toPx(), h),
+                                androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
+                        }
+                    }.verticalScroll(scroll)
                     .padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     content()
                     if (!pinned) footer?.invoke()
+                    if (addTail) Spacer(Modifier.height(4.dp))
                 }
                 if (pinned) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

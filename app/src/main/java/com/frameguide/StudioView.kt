@@ -136,7 +136,7 @@ internal fun Modifier.finderGesture(
                 features(details.face, lime.copy(currentPlace.opacity), 1.35f)
             }
         }
-        if (frameMode || poseMode) {
+        if ((frameMode && s.portrait) || poseMode) {
             for (i in listOf(0,15,16,27,28)) s.current.getOrNull(i)?.let {
                 if (it.confidence >= .6f && (!frameMode || i == 0))
                     drawCircle(Color.Cyan, 4.dp.toPx(), point(it), style = Stroke(2.dp.toPx()))
@@ -192,6 +192,7 @@ internal fun Modifier.finderGesture(
         SelfieGuidance(s,text)
         return
     }
+    if (text.isBlank()) return
     val edge by animateColorAsState(if (ready) mint else Color.Transparent,
         if (motion) tween(140) else snap(), label = "ready")
     val progress by animateFloatAsState(if (s.phase == CapturePhase.HOLD) s.progress else 0f,
@@ -289,7 +290,7 @@ internal fun Modifier.finderGesture(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("透明度",fontSize = 14.sp)
-            Slider(t.place.opacity,{ value ->
+            RoundSlider(t.place.opacity,{ value ->
                 if (!dragging) s.checkpoint()
                 dragging = true
                 s.edit { it.copy(opacity = value) }
