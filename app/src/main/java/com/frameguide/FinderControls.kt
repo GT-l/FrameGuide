@@ -104,7 +104,8 @@ import androidx.compose.ui.unit.*
     val w by animateDpAsState(if (active) 20.dp else 0.dp,if (motion) Motion.size else snap(),label = "mode bar")
     Box(Modifier.sizeIn(minWidth = 50.dp,minHeight = 48.dp).namedAction(name).selectable(active,enabled,Role.Tab,action),
         contentAlignment = Alignment.Center) {
-        Text(name,color = textColor,fontSize = 15.sp,maxLines = 1,
+        val narrow = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        Text(if (narrow && name == "参考拍摄") "参考" else name,color = textColor,fontSize = 15.sp,maxLines = 1,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp).size(w,3.dp).background(gold,CircleShape))
     }
@@ -120,10 +121,24 @@ import androidx.compose.ui.unit.*
     }
 }
 
+@Composable internal fun ReviewButton(label: String, enabled: Boolean, action: (() -> Unit)?) {
+    if (action == null) return
+    val motion = LocalMotionEnabled.current
+    val reveal = remember { Animatable(if (motion) 0f else 1f) }
+    LaunchedEffect(motion) {
+        if (motion) reveal.animateTo(1f, tween(Motion.base)) else reveal.snapTo(1f)
+    }
+    Box(Modifier.graphicsLayer {
+        alpha = reveal.value
+        scaleX = .86f + .14f * reveal.value
+        scaleY = scaleX
+    }) { SymbolButton(Mark.PHOTO,label,enabled = enabled,action = action) }
+}
+
 @Composable internal fun FinderTools(
     s: Studio, live: Boolean, frame: FrameSettings, quick: Boolean,
     open: (Menu) -> Unit, ratio: () -> Unit, toggleLive: () -> Unit,
-    camera: Boolean = false, rig: CameraRig? = null, toggleCamera: () -> Unit = {}
+    rig: CameraRig? = null, closeCamera: (() -> Unit)? = null, review: (() -> Unit)? = null
 ) {
     val canTime = (s.mode == Mode.FRAME && !s.free && s.guide != GuideChoice.SCENERY) || (s.mode == Mode.POSE && !s.template?.joints.isNullOrEmpty())
     SymbolButton(Mark.TIMER,"自拍",s.seconds > 0,enabled = canTime && !s.saving && !s.loading) {
@@ -143,8 +158,9 @@ import androidx.compose.ui.unit.*
         }
     }
     SymbolButton(Mark.LIVE,"实况",live,enabled = !s.saving && !s.loading,action = toggleLive)
-    SymbolButton(Mark.CAMERA,"相机",camera || rig?.adjusted == true,action = toggleCamera)
-    SymbolButton(Mark.SETTINGS,"更多") { open(Menu.TOOLS) }
+    ReviewButton("查看刚拍的照片", !s.saving && !s.loading, review)
+    if (closeCamera != null) SymbolButton(Mark.CLOSE,"收起专业相机",action = closeCamera)
+    else SymbolButton(Mark.SETTINGS,"更多",active = rig?.adjusted == true) { open(Menu.TOOLS) }
 }
 
 @Composable internal fun ContextBar(s: Studio, mode: Mode, camera: String, open: (Menu) -> Unit) {

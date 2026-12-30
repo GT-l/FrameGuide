@@ -82,7 +82,6 @@ class MainActivity : ComponentActivity() {
         val videoView = remember { PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
         val scope = rememberCoroutineScope()
         val color = remember { ColorState(applicationContext, scope, ::message) }
-        LaunchedEffect(color) { color.initialize() }
         val pickLut = rememberLauncherForActivityResult(OpenDocument()) { uri ->
             if (uri != null) color.importFile(uri)
         }
@@ -106,6 +105,11 @@ class MainActivity : ComponentActivity() {
         }
         var binding by remember { mutableStateOf<Any?>(null) }
         var video by remember { mutableStateOf(false) }
+        // Loading the style library used to mark the shutter busy on every cold start.
+        val usesLibrary = s.menu == Menu.RECIPES || color.opened
+        LaunchedEffect(usesLibrary) {
+            if (usesLibrary && color.entries.isEmpty()) color.initialize()
+        }
         var clipSpec by remember { mutableStateOf(ClipSpec()) }
         var audioGranted by remember { mutableStateOf(permitted(RECORD_AUDIO)) }
         val askAudio = rememberLauncherForActivityResult(RequestPermission()) { granted ->
@@ -120,6 +124,7 @@ class MainActivity : ComponentActivity() {
                 motionFormat = MotionFormat.restore(prefs.getString(MotionFormat.KEY, null))
             }
         }
+        var lastPhoto by remember { mutableStateOf<Uri?>(null) }
         var livePhoto by remember { mutableStateOf(false) }
         var photoSpec by remember { mutableStateOf(PhotoSpec()) }
         val photoInfo = remember { PhotoInfo() }
@@ -144,8 +149,9 @@ class MainActivity : ComponentActivity() {
             lifecycle.addObserver(observer)
             onDispose { lifecycle.removeObserver(observer) }
         }
-        val transparentGrade = remember { Grade(CubeLut.preset("clear"),0f) }
-        val renderPhotoGrade = color.preview ?: transparentGrade.takeIf { color.opened }
+        val neutral = remember { lazy { Grade(CubeLut.preset("clear"),0f) } }
+        val transparentGrade = if (color.opened) neutral.value else null
+        val renderPhotoGrade = color.preview ?: transparentGrade
         DisposableEffect(allowed, binding, s.viewport, s.front, rotation, renderPhotoGrade != null, video, livePhoto, photoSpec) {
             s.error = ""
             if (!video && allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
@@ -156,6 +162,7 @@ class MainActivity : ComponentActivity() {
                         color.reset()
                         message("此设备暂时无法预览调色，已恢复原色拍摄")
                     },
+                    onPublished = { lastPhoto = it },
                     onShutter = { shutterEvent++ },
                     onSaving = { s.saving = it },
                     onAlignment = { s.scene = it }, onPose = s::update,
@@ -165,10 +172,13 @@ class MainActivity : ComponentActivity() {
                         s.error = reason
                         if (!ready || reason.isNotEmpty()) s.cancel()
                     }, message = ::message)
+                s.session?.needsPose = s.needsPose
                 s.session?.start()
             }
             onDispose { s.disconnect() }
         }
+
+        SideEffect { s.session?.needsPose = s.needsPose }
 
         var profiles by remember {
             mutableStateOf(runCatching {
@@ -186,7 +196,7 @@ class MainActivity : ComponentActivity() {
         val output = settingsFrame.output
         BindGrade(color) { photo, preview ->
             s.configure(Shot(geometry, output, photo))
-            (preview ?: transparentGrade.takeIf { color.opened })?.let { s.session?.updatePreview(it) }
+            (preview ?: transparentGrade)?.let { s.session?.updatePreview(it) }
         }
         fun setFrame(value: FrameSettings) {
             settingsFrame = value
@@ -257,7 +267,15 @@ class MainActivity : ComponentActivity() {
         fun close() { openCustom = false; s.menu = null }
         fun finishTools() { closeColor(); quickFrame = false; cameraTray = false; close() }
         fun open(menu: Menu) { finishTools(); s.cancel(); s.menu = menu }
-        fun importPose() { finishTools(); s.cancel(); pick.launch(Unit) }
+        fun importPose() {
+            finishTools()
+            s.cancel()
+            try { pick.launch(Unit) }
+            catch (_: android.content.ActivityNotFoundException) {
+                message("无法打开相册，请从模板库选择参考姿势")
+                open(Menu.LIBRARY)
+            }
+        }
         val tray: Tray = when {
             color.opened -> ToolTray.COLOR
             quickFrame -> ToolTray.RATIO
@@ -310,10 +328,13 @@ class MainActivity : ComponentActivity() {
                 livePhoto = !livePhoto
                 if (!livePhoto) rig.companionVideo = false
                 message(if (livePhoto) "实况已开 · 保留完整原图和无声动态" else "实况已关")
-            },camera = cameraTray,rig = rig,toggleCamera = {
-                val show = !cameraTray
-                finishTools(); s.cancel(); cameraTray = show
-            })
+            },rig = rig,closeCamera = if (cameraTray) ::finishTools else null,
+                review = lastPhoto?.let { uri ->
+                    {
+                        s.cancel()
+                        reviewMedia(uri) { lastPhoto = null }
+                    }
+                })
         },finder = {
             val base = if (settingsFrame.ratio == PhotoRatio.FILL) null else PhotoRatio.STANDARD.aspect(horizontal)
             val size = base?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()
@@ -475,6 +496,11 @@ class MainActivity : ComponentActivity() {
                         LinkRow(Mark.SAVE,"待恢复照片","${pending.size} 张") { open(Menu.RECOVERY) }
                         HorizontalDivider()
                     }
+                    LinkRow(Mark.CAMERA,"专业相机","镜头、曝光、画质与实况格式",enabled = unlocked) {
+                        finishTools()
+                        cameraTray = true
+                    }
+                    HorizontalDivider()
                     LinkRow(Mark.FRAME,"画幅与保存",settingsFrame.ratio.label) { open(Menu.FRAME) }
                     HorizontalDivider()
                     LinkRow(Mark.POSE,"模板库",enabled = unlocked) { open(Menu.LIBRARY) }

@@ -122,6 +122,7 @@ internal class VideoSession(
     private val spec: ClipSpec,
     private val audioGranted: Boolean,
     private val filters: FilterFrames?,
+    private val onPublished: (Uri) -> Unit,
     private val message: (String) -> Unit
 ) {
     private var detachZoom: (() -> Unit)? = null
@@ -333,6 +334,7 @@ internal class VideoSession(
                             Dispatchers.IO.asExecutor().execute { runCatching { app.contentResolver.delete(uri,null,null) } }
                         }
                         if (uri != Uri.EMPTY && event.error == VideoRecordEvent.Finalize.ERROR_NONE) {
+                            if (!closed && id == sequence) onPublished(uri)
                             verify(uri, id, effective.audio, audioWarning)
                         }
                         Toast.makeText(app,videoResult(event.error,uri != Uri.EMPTY),Toast.LENGTH_SHORT).show()

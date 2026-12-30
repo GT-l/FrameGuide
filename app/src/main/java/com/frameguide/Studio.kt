@@ -33,6 +33,14 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     val portrait get() = seconds > 0 || guide == GuideChoice.PORTRAIT ||
         (guide == GuideChoice.AUTO && subject == Subject.PERSON)
 
+    // No landmark consumer in manual scenery, free shooting or lens simulation.
+    val needsPose get() = when (mode) {
+        Mode.FRAME -> seconds > 0 || (!free && guide != GuideChoice.SCENERY)
+        Mode.POSE -> !template?.joints.isNullOrEmpty()
+        Mode.SCENE -> locked
+        Mode.LENS -> false
+    }
+
     fun chooseGuide(choice: GuideChoice) {
         guide = choice
         if (framing == Framing.FREE && choice != GuideChoice.OFF) framing = Framing.THIRD

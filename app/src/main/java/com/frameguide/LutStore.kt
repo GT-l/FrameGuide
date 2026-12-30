@@ -33,7 +33,13 @@ internal data class LutEntry(
 }
 
 internal class LutStore(context: Context) {
-    private companion object { val nameLock = Any() }
+    private companion object {
+        val nameLock = Any()
+        // Only cache the tiny immutable swatches, never the LUTs or user edits.
+        val swatches by lazy {
+            LutEntry.defaults.map { (id, name) -> LutEntry.make(id,name,"内置",CubeLut.preset(id)) }
+        }
+    }
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("lut-library",Context.MODE_PRIVATE)
     private val folder = File(app.filesDir,"lut-library")
@@ -48,9 +54,8 @@ internal class LutStore(context: Context) {
 
     fun list(): List<LutEntry> {
         val stored = storedEntries()
-        val builtins = LutEntry.defaults.map { (id,name) ->
-            stored.find { it.id == id } ?: LutEntry.make(id,name,"内置",CubeLut.preset(id))
-        }
+        val metadata = stored.associateBy { it.id }
+        val builtins = swatches.map { metadata[it.id] ?: it }
         return builtins + stored.filterNot { it.builtIn }.sortedBy { it.name }
     }
 

@@ -78,13 +78,17 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     var retry by remember { mutableIntStateOf(0) }
     var tray by remember { mutableStateOf(VideoTray.NONE) }
     // 方向与布局变化不参与会话标识，录制中转屏不会重建绑定。
-    val passthrough = remember { Grade(CubeLut.preset("clear"), 0f) }
+    var lastClip by remember { mutableStateOf<android.net.Uri?>(null) }
+    val passthrough = remember { lazy { Grade(CubeLut.preset("clear"), 0f) } }
+    LaunchedEffect(tray, colors) {
+        if (tray == VideoTray.COLOR && colors != null && colors.entries.isEmpty()) colors.initialize()
+    }
     val recordingLook = remember(binding,front,retry,zoom,spec,audioGranted) { RecordingLook() }
-    val preview = if (tray == VideoTray.COLOR) grade ?: passthrough else grade?.takeIf { it.strength > 0f }
+    val preview = if (tray == VideoTray.COLOR) grade ?: passthrough.value else grade?.takeIf { it.strength > 0f }
     val look = recordingLook.current(VideoLook(preview,name))
     val render = look.render
     val session = remember(binding,front,render != null,retry,zoom,spec,audioGranted) {
-        if (binding == null) null else VideoSession(owner,view,front,render,zoom,spec,audioGranted,filters) {
+        if (binding == null) null else VideoSession(owner,view,front,render,zoom,spec,audioGranted,filters, onPublished = { lastClip = it }) {
             Toast.makeText(view.context,it,Toast.LENGTH_SHORT).show()
         }
     }
@@ -142,6 +146,9 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             SymbolButton(Mark.PALETTE,"色彩",active = tray == VideoTray.COLOR || look.active != null,enabled = !busy) {
                 tray = if (tray == VideoTray.COLOR) VideoTray.NONE else VideoTray.COLOR
             }
+            ReviewButton("查看刚录的视频", !busy, lastClip?.let { uri ->
+                { view.context.reviewMedia(uri, video = true) { lastClip = null } }
+            })
             SymbolButton(Mark.SETTINGS,"录像设置",active = tray == VideoTray.SPEC,enabled = !busy) {
                 tray = if (tray == VideoTray.SPEC) VideoTray.NONE else VideoTray.SPEC
             }

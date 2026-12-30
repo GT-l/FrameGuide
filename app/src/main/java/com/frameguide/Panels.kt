@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -158,7 +159,21 @@ import java.util.Locale
             val addTail = !pinned && maxHeight >= 240.dp
             val scroll = rememberScrollState()
             Column(Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll)
+                Column(Modifier.weight(1f, fill = false).fillMaxWidth()
+                    .drawWithContent {
+                        drawContent()
+                        // The thumb sits in the sheet gutter, outside the tappable rows.
+                        val range = scroll.maxValue
+                        if (range > 0 && range < Int.MAX_VALUE && size.height > 0f) {
+                            val h = (size.height * size.height / (size.height + range))
+                                .coerceIn(minOf(22.dp.toPx(), size.height), size.height)
+                            val y = (size.height - h) * scroll.value / range
+                            drawRoundRect(Color.White.copy(.42f),
+                                androidx.compose.ui.geometry.Offset(size.width + 4.dp.toPx(), y),
+                                androidx.compose.ui.geometry.Size(3.dp.toPx(), h),
+                                androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
+                        }
+                    }.verticalScroll(scroll)
                     .padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     content()
                     if (!pinned) footer?.invoke()

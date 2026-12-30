@@ -22,6 +22,29 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35])
 class VirtualCaptureTest {
+    @Test fun analysisFollowsConsumersAndReviewGrantsSingleImageOnly() {
+        val studio = Studio()
+        assertTrue(studio.needsPose)
+        studio.chooseGuide(GuideChoice.SCENERY)
+        assertFalse(studio.needsPose)
+        studio.chooseGuide(GuideChoice.OFF)
+        assertFalse(studio.needsPose)
+        studio.load(preset(false),null)
+        assertTrue(studio.needsPose)
+        studio.select(Mode.LENS)
+        assertFalse(studio.needsPose)
+        studio.select(Mode.FRAME)
+        studio.chooseGuide(GuideChoice.AUTO)
+        assertTrue(studio.needsPose)
+        val uri = android.net.Uri.parse("content://media/external/images/media/41")
+        val intent = reviewMediaIntent(uri)
+        assertEquals("video/mp4", reviewMediaIntent(uri, true).type)
+        assertEquals(android.content.Intent.ACTION_VIEW,intent.action)
+        assertEquals(uri,intent.data)
+        assertEquals("image/jpeg",intent.type)
+        assertEquals(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,intent.flags)
+    }
+
     private fun camera() = Studio().apply {
         viewport = IntSize(1080,1440)
         chooseGuide(GuideChoice.PORTRAIT); framing = Framing.CENTER

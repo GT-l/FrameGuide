@@ -34,3 +34,21 @@ internal class StylePhotoPicker : ActivityResultContract<Unit,List<Uri>>() {
     override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> =
         picker.parseResult(resultCode,intent).distinct()
 }
+
+/** Only grant access to the published item, never a collection or a file picker. */
+internal fun reviewMediaIntent(uri: Uri, video: Boolean = false): Intent =
+    Intent(Intent.ACTION_VIEW).setDataAndType(uri, if (video) "video/mp4" else "image/jpeg")
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+internal fun Context.reviewMedia(uri: Uri, video: Boolean = false, unavailable: () -> Unit) {
+    val error = try {
+        startActivity(reviewMediaIntent(uri, video))
+        return
+    } catch (_: android.content.ActivityNotFoundException) {
+        "没有可用的查看器，请打开系统相册"
+    } catch (_: SecurityException) {
+        unavailable()
+        "文件已无法访问，请打开系统相册查看"
+    }
+    android.widget.Toast.makeText(this, error, android.widget.Toast.LENGTH_SHORT).show()
+}

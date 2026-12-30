@@ -51,6 +51,7 @@ internal class CameraSession(
     initialGrade: Grade?,
     private val onPreviewFailure: () -> Unit,
     private val onShutter: () -> Unit,
+    private val onPublished: (android.net.Uri) -> Unit,
     private val onSaving: (Boolean) -> Unit,
     private val onAlignment: (Alignment?) -> Unit,
     private val onTiming: (Long, Boolean, AnalysisCost) -> Unit,
@@ -58,6 +59,7 @@ internal class CameraSession(
     private val onStatus: (ready: Boolean, error: String) -> Unit,
     private val message: (String) -> Unit
 ) {
+    @Volatile var needsPose = true
     private val main = view.context.mainExecutor
     private val handler = Handler(Looper.getMainLooper())
     private val lut = initialGrade?.let { grade ->
@@ -182,7 +184,10 @@ internal class CameraSession(
         val infer: (android.graphics.Bitmap) -> List<Joint> = { image ->
             val start = SystemClock.elapsedRealtime()
             if (lut == null) filters.sample(this) { FilterFrames.center(image, front) }
-            reader.readFrame(image, start).also {
+            if (!needsPose && tracker == null) {
+                modelMs = 0L
+                emptyList()
+            } else reader.readFrame(image, start).also {
                 modelMs = SystemClock.elapsedRealtime() - start
                 if (reader.consumeGpuFallback()) main.execute { if (!closed) message("GPU 推理不可用，已改用 CPU") }
             }
@@ -215,6 +220,8 @@ internal class CameraSession(
                 main.execute { deliver(frame, result, cost) }
             },
             accept = { now ->
+                if (!needsPose && tracker == null && pending.get() == null &&
+                    (lut != null || filters.frame.subscriptionCount.value == 0)) return@PoseAnalyzer false
                 if (now-lastCheck >= 2000) {
                     thermal = power.currentThermalStatus
                     lastCheck = now
@@ -340,7 +347,9 @@ internal class CameraSession(
             io.execute {
                 var text = "保存失败，请检查存储空间"
                 try {
-                    text = publishCapture(context, file, shot, hdrCapture, live, media, companion)
+                    text = publishCapture(context, file, shot, hdrCapture, live, media, companion) { uri ->
+                        main.execute { if (!closed) onPublished(uri) }
+                    }
                 } catch (failure: Throwable) {
                     failure.checkRecoverable()
                     if (file.isFile && runCatching { PendingPhotos.keep(context.noBackupFilesDir, file, shot) }.getOrDefault(false)) {

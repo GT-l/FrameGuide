@@ -48,13 +48,13 @@ private fun recoverMessage(kept: Boolean) =
 
 internal fun publishCapture(
     context: Context, file: File, shot: Shot, hdr: Boolean,
-    live: Boolean, media: LiveMedia?, companion: Boolean
+    live: Boolean, media: LiveMedia?, companion: Boolean, onPublished: (android.net.Uri) -> Unit = {}
 ): String {
     val stamp = System.currentTimeMillis()
     val resolver = context.contentResolver
     return try {
         savePhoto(shot, hdr, live, media, companion,
-            publish = { output, motion -> publishPhoto(resolver, file, output, motion, stamp) },
+            publish = { output, motion -> publishPhoto(resolver, file, output, motion, stamp, onPublished) },
             saveVideo = { publishLiveVideo(resolver, it, stamp) },
             recover = { PendingPhotos.keep(context.noBackupFilesDir, file, shot) })
     } finally {

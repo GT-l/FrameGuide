@@ -483,13 +483,66 @@ class FinderRecipeTest : FinderFixture() {
 }
 
 class FinderToolsTest : FinderFixture() {
+    @Test fun reviewOnlyAppearsAfterPublishAndIsDisabledDuringCapture() {
+        var opens = 0
+        val visible = androidx.compose.runtime.mutableStateOf(false)
+        val enabled = androidx.compose.runtime.mutableStateOf(false)
+        isolated { activity ->
+            ui.runOnUiThread {
+                activity.setContent {
+                    ReviewButton("回看", enabled.value, if (visible.value) ({ opens++ }) else null)
+                }
+            }
+            button("回看").assertDoesNotExist()
+            ui.runOnIdle { visible.value = true }
+            button("回看").assertIsNotEnabled()
+            ui.runOnIdle { enabled.value = true }
+            button("回看").assertIsEnabled().assertIsDisplayed().performClick()
+            ui.runOnIdle { org.junit.Assert.assertEquals(1,opens) }
+        }
+    }
+
+    @Test fun switchGuidanceAndLiveWithoutEnteringProfessionalControls() = launch {
+        button("专业相机").assertDoesNotExist()
+        button("查看刚拍的照片").assertDoesNotExist()
+        button("实况").performClick().assertIsSelected()
+        moreAction("景物")
+        button("关闭").performClick()
+        button("自拍").assertIsNotEnabled()
+        moreAction("人像")
+        button("关闭").performClick()
+        button("自拍").assertIsEnabled()
+        button("实况").performClick().assertIsNotSelected()
+        button("参考拍摄").performClick()
+        waitForEnabled("套用模板「自然站姿」")
+        button("自然站姿").performClick()
+        waitForEnabled("照片")
+        button("照片").performClick().assertIsSelected()
+        button("镜像").assertDoesNotExist()
+    }
+
+    @Test @Config(qualifiers = "w568dp-h320dp-land")
+    fun landscapeCanReachLastSettingAndReturnToShutter() = launch {
+        moreAction("关于与更新")
+        val last = button("安装本地 APK").performScrollTo().assertIsDisplayed().fetchSemanticsNode()
+        val footer = button("检查更新").assertIsDisplayed().fetchSemanticsNode()
+        org.junit.Assert.assertTrue(last.boundsInRoot.height >= last.size.height - 1f)
+        org.junit.Assert.assertTrue(footer.boundsInRoot.height >= footer.size.height - 1f)
+        org.junit.Assert.assertTrue(last.boundsInRoot.bottom <= footer.boundsInRoot.top)
+        button("关闭").performClick()
+        button("关闭").performClick()
+        button("拍照").assertIsDisplayed()
+    }
+
     @Test fun motionFormatSelectionIsIndependentFromCompanionVideo() = launch {
-        button("相机").performClick()
+        moreAction("专业相机")
         button("实况照片").performScrollTo().performClick()
         button("自动").performScrollTo().assertIsSelected()
         button("OPlus 兼容").performScrollTo().performClick().assertIsSelected()
         button("Google 标准").performScrollTo().performClick().assertIsSelected()
         button("另存兼容短片").performScrollTo().assertIsOff()
+        button("收起专业相机").assertIsDisplayed().performClick()
+        button("实况").assertIsSelected()
         val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("optics",0)
         ui.runOnIdle {
             org.junit.Assert.assertEquals("STANDARD",prefs.getString(MotionFormat.KEY,null))
