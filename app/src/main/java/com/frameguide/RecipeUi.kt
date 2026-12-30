@@ -31,7 +31,8 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
         "${it.name} ${(strength*100).roundToInt()}%"
     } ?: "缺少色表"
     val direction = if (frame.ratio == PhotoRatio.SQUARE || frame.ratio == PhotoRatio.FILL) "" else " · ${frame.direction.label}"
-    return "$ratio$direction · ${zoomRatio.zoomLabel()}× · $style · $lut\n${gear.name}"
+    val develop = if (tone == Develop()) "" else " · 后期"
+    return "$ratio$direction · ${zoomRatio.zoomLabel()}× · $style · $lut$develop\n${gear.name}"
 }
 
 @Composable internal fun RecipePanel(
@@ -69,11 +70,22 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
                 entry.recipeTemplate()?.let { entry.id to entry.title }
             }.toMap()
         }
-        rows = items
-        templates = poseNames + poses
-        loaded = true
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            rows = items
+            templates = poseNames + poses
+            loaded = true
+        }
     }
-    LaunchedEffect(Unit) { runTask { refresh() } }
+    var retryLoad by remember { mutableIntStateOf(0) }
+    LaunchedEffect(retryLoad) {
+        note = ""
+        try {
+            colors.ensureLibrary()
+            refresh()
+        }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { note = "读取配方失败，请重试" }
+    }
 
     fun activate(name: String, value: Recipe, row: StudioDatabase.RecipeRow? = null, fix: Boolean = false) {
         val available = colors.entries
@@ -95,7 +107,9 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
         }
     }
 
-    val enabled = loaded && !busy && !colors.busy && !studio.loading && !studio.saving
+    val enabled by remember(colors, studio) {
+        derivedStateOf { loaded && !busy && !colors.busy && !studio.loading && !studio.saving }
+    }
     if (saving) {
         val original = editing
         var title by remember(original) { mutableStateOf(original?.title.orEmpty()) }
@@ -140,7 +154,7 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Note("正在读取配方…")
                 } else {
-                    TextButton({ runTask { refresh() } },enabled = !busy) { Text("重试") }
+                    TextButton({ retryLoad++ }) { Text("重试") }
                 }
                 return@Column
             }

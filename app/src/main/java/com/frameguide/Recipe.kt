@@ -22,7 +22,8 @@ internal data class Recipe(
     val templateId: Long? = null,
     val place: Placement = Placement(),
     val layer: Layer = Layer.BONES,
-    val zoomRatio: Float = 1f
+    val zoomRatio: Float = 1f,
+    val tone: Develop = Develop()
 ) {
     init {
         require(zoomRatio.isFinite() && zoomRatio > 0)
@@ -59,7 +60,7 @@ internal data class Recipe(
             val layer = if (pose && studio.layer == Layer.OUTLINE) Layer.OUTLINE else Layer.BONES
             return Recipe(frame.copy(output = PhotoOutput.CROP), studio.mode, studio.framing, gear,
                 colors.selected, if (colors.selected == null) 1f else colors.strength,
-                studio.templateId.takeIf { pose }, studio.template?.place?.takeIf { pose } ?: Placement(), layer, studio.zoom.ratio)
+                studio.templateId.takeIf { pose }, studio.template?.place?.takeIf { pose } ?: Placement(), layer, studio.zoom.ratio, colors.tone)
         }
     }
 }

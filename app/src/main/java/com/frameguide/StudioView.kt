@@ -27,7 +27,7 @@ internal val lime = gold
 internal fun Modifier.finderGesture(
     zoom: CameraZoom, studio: Studio? = null, rig: CameraRig? = null
 ): Modifier {
-    val pose = studio?.mode == Mode.POSE
+    val pose = studio?.mode == Mode.POSE && studio.referenceVisible
     val camera = zoom.available && studio?.menu != Menu.EDIT && studio?.ready != false
     val area = studio?.crop
     val viewWidth = studio?.viewport?.width ?: 0
@@ -69,8 +69,8 @@ internal fun Modifier.finderGesture(
 }
 
 @Composable internal fun BoxScope.Overlay(s: Studio, lens: LensFrame?) {
-    val poseMode = s.mode == Mode.POSE
-    val frameMode = s.mode == Mode.FRAME && !s.free
+    val poseMode = s.mode == Mode.POSE && s.referenceVisible
+    val frameMode = s.mode == Mode.FRAME && s.framing != Framing.FREE
     val place = s.template?.place ?: Placement()
     // 绘制内容只在尺寸或状态变化时重画，镜头框与模板透明度要在绘制里读取。
     val currentLens by rememberUpdatedState(lens)
@@ -136,7 +136,7 @@ internal fun Modifier.finderGesture(
                 features(details.face, lime.copy(currentPlace.opacity), 1.35f)
             }
         }
-        if ((frameMode && s.portrait) || poseMode) {
+        if ((frameMode && !s.free && s.portrait) || poseMode) {
             for (i in listOf(0,15,16,27,28)) s.current.getOrNull(i)?.let {
                 if (it.confidence >= .6f && (!frameMode || i == 0))
                     drawCircle(Color.Cyan, 4.dp.toPx(), point(it), style = Stroke(2.dp.toPx()))
@@ -265,6 +265,13 @@ internal fun Modifier.finderGesture(
     Row(Modifier.widthIn(max = 460.dp).fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically) {
         SymbolButton(Mark.POSE,"模板") { open(Menu.LIBRARY) }
+        SymbolButton(Mark.EYE,if (s.referenceVisible) "隐藏参考" else "显示参考",!s.referenceVisible) {
+            s.toggleReference()
+        }
+        if (!s.referenceVisible) {
+            Text("参考已隐藏",color = secondaryText,fontSize = 13.sp)
+            return@Row
+        }
         if (layers.size > 1) TextButton({
             s.layer = layers[(layers.indexOf(s.layer)+1)%layers.size]
         }) { Text(s.layer.label); Glyph(Mark.STACK,gold,16.dp) }

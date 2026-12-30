@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.frameguide.core.update.GithubUpdateChecker
+import com.frameguide.core.update.DeltaUpdates
 import com.frameguide.core.update.UpdateInfo
 import com.frameguide.core.update.UpdateInstaller
 import kotlinx.coroutines.CoroutineScope
@@ -48,7 +49,7 @@ class UpdateState(private val context: Context) {
     fun checkForUpdate(scope: CoroutineScope) {
         if (checking || downloading) return
         // 每次检查前清掉上次遗留的安装包（安装后会自动删，这里兜底进程被杀的情况）
-        runCatching { UpdateInstaller.cleanupOldApks(context) }
+
         scope.launch {
             checking = true
             downloading = false
@@ -58,6 +59,7 @@ class UpdateState(private val context: Context) {
             messageIsError = false
             message = "正在检查 GitHub 更新…"
             val outcome = withContext(Dispatchers.IO) {
+                UpdateInstaller.cleanupOldApks(context)
                 GithubUpdateChecker.check(BuildConfig.VERSION_NAME)
             }
             if (outcome.error != null) {
@@ -81,10 +83,16 @@ class UpdateState(private val context: Context) {
             message = "发现 v${found.version}（${GithubUpdateChecker.formatSize(found.sizeBytes)}），正在下载…"
             val target = File(File(context.filesDir, "updates"), "frameguide-${found.version}.apk")
             val result = withContext(Dispatchers.IO) {
-                GithubUpdateChecker.download(found, target) { p ->
+                val app = context.applicationInfo
+                val base = if (app.splitSourceDirs.isNullOrEmpty()) app.sourceDir?.let(::File) else null
+                DeltaUpdates.download(found, target, base, BuildConfig.VERSION_NAME, status = {
+                    progress = 0
+                    progressDetail = ""
+                    message = it
+                }, progress = { p ->
                     progress = p.percent
                     progressDetail = p.detailText()
-                }
+                })
             }
             val apk = result.file
             if (apk == null) {
@@ -96,7 +104,7 @@ class UpdateState(private val context: Context) {
                     "也可点下方「浏览器下载」或「安装本地 APK」。代理用户请放行 githubusercontent.com。"
                 return@launch
             }
-            val opened = withContext(Dispatchers.IO) { UpdateInstaller.install(context, apk) }
+            val opened = withContext(Dispatchers.IO) { UpdateInstaller.install(context, apk, found.version) }
             downloading = false
             messageIsError = !opened
             val size = GithubUpdateChecker.formatSize(result.bytes)

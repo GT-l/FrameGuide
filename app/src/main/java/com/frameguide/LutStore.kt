@@ -64,15 +64,31 @@ internal class LutStore(context: Context) {
         check(prefs.edit().putString(entry.id,Json.encodeToString(entry)).commit())
     }
 
-    fun remove(entry: LutEntry) {
+    @Synchronized fun remove(entry: LutEntry) {
+        loaded.remove(entry.id)
         require(!entry.builtIn)
         val source = file(entry.id)
         check(!source.exists() || source.delete())
         check(prefs.edit().remove(entry.id).commit())
     }
 
-    fun load(entry: LutEntry): CubeLut = if (entry.builtIn) CubeLut.preset(entry.id)
-        else file(entry.id).inputStream().use(CubeLut::parse)
+    // Imported files are immutable and get fresh UUIDs. Keep no extra strong reference:
+    // the visible thumbnail or active grade owns the table. Loading is always on IO.
+    private val loaded = linkedMapOf<String,java.lang.ref.WeakReference<CubeLut>>()
+
+    @Synchronized fun load(entry: LutEntry): CubeLut {
+        val source = if (entry.builtIn) null else file(entry.id)
+        if (source != null && !source.isFile) {
+            loaded.remove(entry.id)
+            throw java.io.FileNotFoundException()
+        }
+        loaded[entry.id]?.get()?.let { return it }
+        val lut = source?.inputStream()?.use(CubeLut::parse) ?: CubeLut.preset(entry.id)
+        loaded.entries.removeAll { it.value.get() == null }
+        if (loaded.size >= 16) loaded.remove(loaded.keys.first())
+        loaded[entry.id] = java.lang.ref.WeakReference(lut)
+        return lut
+    }
 
     fun readUri(uri: Uri): Pair<LutEntry,CubeLut> {
         val resolver = app.contentResolver
@@ -244,9 +260,26 @@ internal class ColorState(context: Context, private val scope: CoroutineScope, p
         private set
     var opened by mutableStateOf(false)
     var managing by mutableStateOf(false)
-    val grade get() = cube?.let { Grade(it,strength) }
-    val preview get() = cube?.let { Grade(it,if (comparing) 0f else strength) }
-    val name get() = entries.find { it.id == selected }?.name ?: "原色"
+    var tone by mutableStateOf(Develop())
+    val adjusted get() = tone != Develop()
+    val input get() = DevelopInput(cube?.let { Grade(it,strength) },tone)
+    private var rendered by mutableStateOf<Pair<DevelopInput,Grade?>?>(null)
+    val developing get() = adjusted && rendered?.first != input
+    val grade get() = if (adjusted) rendered?.second else input.source
+    val preview get() = grade?.let { if (comparing) it.copy(strength = 0f) else it }
+    val name get() = (entries.find { it.id == selected }?.name ?: "原色") + if (adjusted) " · 后期" else ""
+
+    suspend fun process(request: DevelopInput) {
+        if (request.tone == Develop()) { rendered = null; return }
+        try {
+            val result = withContext(Dispatchers.Default) { request.render() }
+            if (input == request) rendered = request to result
+        } catch (e: CancellationException) { throw e }
+        catch (_: OutOfMemoryError) {
+            tone = Develop()
+            message("内存不足，已关闭后期调整")
+        }
+    }
 
     private fun launchTask(failure: String, task: suspend () -> Unit) {
         if (busy) return
@@ -263,10 +296,17 @@ internal class ColorState(context: Context, private val scope: CoroutineScope, p
     }
 
     private suspend fun refresh() { entries = withContext(Dispatchers.IO) { store.list() } }
+    // The recipe sheet owns its initial read. It can cancel without holding the editor lock.
+    suspend fun ensureLibrary() {
+        if (entries.isNotEmpty()) return
+        val initial = withContext(Dispatchers.IO) { store.list() }
+        if (entries.isEmpty()) entries = initial
+    }
     fun initialize() = launchTask("色彩库读取失败") { refresh() }
 
-    fun reset() { cube = null; selected = null; comparing = false }
+    fun reset() { tone = Develop(); cube = null; selected = null; comparing = false }
     fun applyRecipe(value: ReadyRecipe) {
+        tone = value.recipe.tone
         cube = value.lut
         selected = value.recipe.lutId
         strength = value.recipe.strength

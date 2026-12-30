@@ -37,6 +37,8 @@ import kotlinx.coroutines.sync.withPermit
 
 // 在组合期间读取强度与按压状态，保证仅滑动或按住也会重新提交参数。
 @Composable internal fun BindGrade(state: ColorState, apply: (photo: Grade?, preview: Grade?) -> Unit) {
+    val input = state.input
+    LaunchedEffect(state,input) { state.process(input) }
     val photo = state.grade
     val preview = state.preview
     SideEffect { apply(photo, preview) }
@@ -117,6 +119,7 @@ import kotlinx.coroutines.sync.withPermit
     if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     StyleStrip(state)
     if (state.selected != null) StrengthRow(state,null)
+    DevelopBar(state)
     Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
         FilledTonalButton(done, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("完成") }
     }
@@ -193,7 +196,7 @@ private val thumbnailWorkers = Semaphore(2)
     }
 }
 
-@Composable internal fun ColorBar(state: ColorState, output: PhotoOutput, studio: Studio, done: () -> Unit) {
+@Composable internal fun ColorBar(state: ColorState, output: PhotoOutput, studio: Studio, saveBoth: (() -> Unit)? = null, done: () -> Unit) {
     DisposableEffect(state) { onDispose { state.comparing = false } }
     if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (state.target != null) {
@@ -206,9 +209,16 @@ private val thumbnailWorkers = Semaphore(2)
         return
     }
     StyleStrip(state)
-    if (state.selected != null) {
-        StrengthRow(state,if (output == PhotoOutput.ORIGINAL) "仅保存原图，调色只用于预览" else null)
+    if (state.selected != null || state.adjusted) {
+        if (output == PhotoOutput.ORIGINAL && saveBoth != null) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+                Text("调色仅预览",Modifier.weight(1f),color = gold,style = MaterialTheme.typography.labelMedium)
+                TextButton(saveBoth, enabled = !studio.saving && !state.busy) { Text("同时保存成片") }
+            }
+        }
+        if (state.selected == null) CompareOriginal(state) else StrengthRow(state,if (output == PhotoOutput.ORIGINAL && saveBoth == null) "仅保存原图，调色只用于预览" else null)
     }
+    DevelopBar(state)
     Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton({ state.choosingReference = true },enabled = !state.busy) { Text("参考配色") }

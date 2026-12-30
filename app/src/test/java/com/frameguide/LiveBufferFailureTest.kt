@@ -130,9 +130,12 @@ class LiveBufferFailureTest {
             val status = mutableListOf<String>()
             val buffer = rolling(queue) { status.add(it) }
             val segment = queue.single()
-            assertFalse(status.contains("实况预录中"))
+            assertFalse(status.any { it.startsWith("实况已就绪") })
             if (phase > 0) {
-                segment.progress(900000)
+                segment.progress(900000,true)
+                assertEquals("实况已就绪 · 有声",status.last())
+                segment.progress(910000,false)
+                assertEquals("实况已就绪 · 静音",status.last())
                 assertTrue(segment.readyForShot())
                 segment.stop()
             }
@@ -272,7 +275,7 @@ class LiveBufferFailureTest {
         }
     }
 
-    @Test fun ioDispatchRejectionCallsFailWithoutHanging() {
+    @Test fun ioDispatchRejectionPreservesCompletedJpeg() {
         val rejected = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) =
                 throw RejectedExecutionException("IO rejected")
@@ -285,10 +288,12 @@ class LiveBufferFailureTest {
         val old = replaceIoDispatcher(rejected)
         try {
             triggerMotion(buffer(), still, clip,
-                publish = { published.incrementAndGet() },
+                publish = { assertNull(it); published.incrementAndGet() },
                 fail = { failed.countDown() })
-            assertTrue("IO 派发被拒时 fail() 未回调", failed.await(5, TimeUnit.SECONDS))
-            assertEquals(0, published.get())
+            assertEquals(1, published.get())
+            assertEquals(1L, failed.count)
+            assertTrue(still.isFile)
+            assertFalse(clip.exists())
         } finally {
             restoreIoDispatcher(old)
             still.delete()

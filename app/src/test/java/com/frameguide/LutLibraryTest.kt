@@ -33,6 +33,15 @@ class LutLibraryTest {
         assertThrows(IllegalArgumentException::class.java) { store.remove(again.list().first()) }
     }
 
+    @Test fun previewAndSelectionShareAnImmutableTableUntilRemoval() {
+        val store = LutStore(context)
+        val entry = store.add(sampleCube().byteInputStream(),"test.cube").first
+        val first = store.load(entry)
+        assertSame(first,store.load(entry.copy(name = "新名称")))
+        store.remove(entry)
+        assertThrows(java.io.FileNotFoundException::class.java) { store.load(entry) }
+    }
+
     @Test fun badImportLeavesNothingBehind() {
         val store = LutStore(context)
         val before = store.list()

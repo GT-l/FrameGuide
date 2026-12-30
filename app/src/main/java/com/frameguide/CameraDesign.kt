@@ -123,6 +123,7 @@ internal enum class Mark(val path: String) {
     TRASH("M3 6H21 M9 6V3H15V6 M6 6L7 21H17L18 6 M10 10V17 M14 10V17"),
     PULSE("M2 12H7L10 4L14 20L17 12H22"),
     INFO("M12 2A10 10 0 1 1 11.99 2 M12 11V17 M12 7V7.4"),
+    MIC("M9 5A3 3 0 0 1 15 5V11A3 3 0 0 1 9 11Z M5 10V11A7 7 0 0 0 19 11V10 M12 18V22 M8 22H16"),
     SOUND_OFF("M3 9H7L12 5V19L7 15H3Z M16 10L21 15 M16 15L21 10"),
     GRID("M8 3V21 M16 3V21 M3 8H21 M3 16H21"),
     EYE("M2 12Q12 -2 22 12Q12 26 2 12Z M12 9A3 3 0 1 1 11.99 9")
@@ -276,6 +277,35 @@ private fun Modifier.circleTouch(enabled: Boolean): Modifier = pointerInput(enab
             if (saving) CircularProgressIndicator(Modifier.size(27.dp),color = Color.Black,strokeWidth = 3.dp)
             else if (ready) Glyph(Mark.CHECK,Color.Black,29.dp,
                 Modifier.graphicsLayer { scaleX = check.value; scaleY = check.value })
+        }
+    }
+}
+
+internal data class ToolAction(val icon: Mark, val label: String, val detail: String,
+                               val enabled: Boolean, val action: () -> Unit)
+
+/** Large type falls back to full width. The surrounding sheet owns the vertical scroll. */
+@Composable internal fun ToolGrid(vararg items: ToolAction) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = if (maxWidth >= 288.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)) 2 else 1
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (line in items.toList().chunked(columns)) {
+                Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (item in line) {
+                        Press(item.label, Modifier.weight(1f).heightIn(min = 76.dp),item.enabled,action = item.action) {
+                            Row(Modifier.fillMaxWidth().background(card,panelShape).padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                Glyph(item.icon,gold,21.dp)
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.label,color = Color.White,fontSize = 15.sp,fontWeight = FontWeight.SemiBold)
+                                    Text(item.detail,style = MaterialTheme.typography.bodySmall,color = secondaryText,
+                                        maxLines = 1,overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

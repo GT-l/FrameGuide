@@ -64,7 +64,7 @@ class RecipeTest {
     @Test fun roundTripPlacementCustomFrameAndPrivacy() {
         val custom = FrameSettings(width=8f,height=3f,mask=FrameMask.LINE).select(PhotoRatio.CUSTOM).copy(offset=.22f)
         val original = sample.copy(frame=custom,place=Placement(.2f,-.1f,1.35f,true,.6f),
-            gear=Gear("自定义",36.0,24.0,40.0),strength=.51f)
+            gear=Gear("自定义",36.0,24.0,40.0),strength=.51f,tone=Develop(tint=.25f,contrast=-.3f))
         val record = row(original)
         assertEquals(original,Recipe.decode(record))
         assertEquals(PhotoOutput.ORIGINAL,original.frameFor(FrameSettings(output=PhotoOutput.ORIGINAL)).output)

@@ -25,7 +25,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: v0.3.6
+  RELEASE_TAG: v0.3.9
+  DELTA_BASES: v0.3.8
 
 jobs:
   build:
@@ -62,6 +63,9 @@ jobs:
           export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           python3 scripts/test-build.py
           python3 scripts/test-performance.py
+          python3 scripts/test-delta.py
+          python3 scripts/test-motion.py
+          python3 scripts/test-device-sample.py
           bash scripts/cloud-build.sh 2>&1 | tee build.log
 
       - name: Summarize unit tests
@@ -132,6 +136,26 @@ jobs:
             echo "Verified existing release $RELEASE_TAG at $GITHUB_SHA. No files replaced." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Generate and verify exact APK deltas
+        if: success() && github.ref == 'refs/heads/main' && steps.tag.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bases"
+          bases=()
+          for tag in $DELTA_BASES; do
+            [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+            base="$RUNNER_TEMP/bases/$tag.apk"
+            hash=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name=="frameguide-release.apk") | .digest')
+            [[ "$hash" =~ ^sha256:[a-f0-9]{64}$ ]]
+            gh release download "$tag" -p frameguide-release.apk -O "$base"
+            echo "${hash#sha256:}  $base" | sha256sum -c -
+            bases+=("${tag#v}=$base")
+          done
+          python3 scripts/make-delta.py release-asset/frameguide-release.apk "${RELEASE_TAG#v}" release-asset "${bases[@]}"
+          (cd release-asset && shopt -s nullglob && sha256sum frameguide-release.apk icon.png frameguide-deltas.json *.fgd > SHA256SUMS)
       - name: Create GitHub Release with APK
         if: success() && github.ref == 'refs/heads/main' && steps.tag.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
@@ -141,9 +165,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           body_path: docs/releases/${{ env.RELEASE_TAG }}.md
           files: |
-            release-asset/frameguide-release.apk
-            release-asset/icon.png
-            release-asset/SHA256SUMS
+            release-asset/*
           overwrite_files: false
           fail_on_unmatched_files: true
         env:

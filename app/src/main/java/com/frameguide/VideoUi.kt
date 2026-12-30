@@ -72,13 +72,14 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     grade: Grade?, name: String, zoom: CameraZoom, spec: ClipSpec, audioGranted: Boolean,
     onSpec: (ClipSpec) -> Unit, onFlip: () -> Unit, onAudio: () -> Unit,
     filters: FilterFrames? = null, colors: ColorState? = null,
+    recent: Recent? = null, onClip: (android.net.Uri) -> Unit = {}, review: () -> Unit = {},
     colorBar: @Composable (() -> Unit) -> Unit, exit: () -> Unit
 ) {
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var retry by remember { mutableIntStateOf(0) }
     var tray by remember { mutableStateOf(VideoTray.NONE) }
     // 方向与布局变化不参与会话标识，录制中转屏不会重建绑定。
-    var lastClip by remember { mutableStateOf<android.net.Uri?>(null) }
+
     val passthrough = remember { lazy { Grade(CubeLut.preset("clear"), 0f) } }
     LaunchedEffect(tray, colors) {
         if (tray == VideoTray.COLOR && colors != null && colors.entries.isEmpty()) colors.initialize()
@@ -88,7 +89,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     val look = recordingLook.current(VideoLook(preview,name))
     val render = look.render
     val session = remember(binding,front,render != null,retry,zoom,spec,audioGranted) {
-        if (binding == null) null else VideoSession(owner,view,front,render,zoom,spec,audioGranted,filters, onPublished = { lastClip = it }) {
+        if (binding == null) null else VideoSession(owner,view,front,render,zoom,spec,audioGranted,filters, onPublished = { onClip(it) }) {
             Toast.makeText(view.context,it,Toast.LENGTH_SHORT).show()
         }
     }
@@ -125,7 +126,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             else -> exit()
         }
     }
-    fun colorWarning() = videoColorWarning(colors?.busy == true,colors?.comparing == true)
+    fun colorWarning() = videoColorWarning(colors?.busy == true || colors?.developing == true,colors?.comparing == true)
     val warning = colorWarning()
     val label = clipLabel(phase,session?.clip?.seconds ?: 0L)
     val hint = when {
@@ -142,13 +143,15 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     CameraLayout(wide,
         tools = {
             SymbolButton(Mark.BACK,"返回拍照",enabled = !busy,action = exit)
-            SymbolButton(Mark.FLIP,if (front) "切后置" else "切前置",enabled = !busy,action = onFlip)
+            val audio = audioGranted && (session?.effective ?: spec).audio
+            SymbolButton(if (audio) Mark.MIC else Mark.SOUND_OFF,
+                if (audio) "关闭录音" else "开启录音", audio, enabled = !busy) {
+                if (!audioGranted) onAudio()
+                else onSpec(spec.copy(audio = !audio))
+            }
             SymbolButton(Mark.PALETTE,"色彩",active = tray == VideoTray.COLOR || look.active != null,enabled = !busy) {
                 tray = if (tray == VideoTray.COLOR) VideoTray.NONE else VideoTray.COLOR
             }
-            ReviewButton("查看刚录的视频", !busy, lastClip?.let { uri ->
-                { view.context.reviewMedia(uri, video = true) { lastClip = null } }
-            })
             SymbolButton(Mark.SETTINGS,"录像设置",active = tray == VideoTray.SPEC,enabled = !busy) {
                 tray = if (tray == VideoTray.SPEC) VideoTray.NONE else VideoTray.SPEC
             }
@@ -193,6 +196,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             }
         },
         dock = {
+            RecentButton(recent,!busy,review)
             CaptureButton(canRecord,label,saving = phase == ClipPhase.FINISHING,video = true,
                 recording = busy,pulse = session?.clip?.seconds?.toInt() ?: 0) {
                 // 两指操作和读屏点击可能早于下一次重组，按下时再次核对实际状态及预览。
@@ -204,6 +208,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
                     if (session.clip.busy) recordingLook.lock(look)
                 }
             }
+            DockShortcut(if (front) "切后置" else "切前置",Mark.FLIP,!busy,front,onFlip)
         })
 }
 
@@ -227,6 +232,9 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             Segment(if (audioGranted) "有声" else "开启声音",spec.audio && audioGranted,enabled = enabled) {
                 if (audioGranted) onSpec(spec.copy(audio = !spec.audio)) else onAudio()
             }
+        }
+        TextButton({ onSpec(ClipSpec(audio = spec.audio && audioGranted)) },enabled = enabled) {
+            Text("恢复默认录像规格")
         }
         Note("这里显示目标规格。保存后在取景顶部查看文件分辨率、平均帧率和音轨。")
     }

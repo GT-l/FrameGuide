@@ -49,7 +49,8 @@ data class UpdateInfo(
     val assetName: String,
     val sizeBytes: Long,
     val pageUrl: String,
-    val digest: String? = null
+    val digest: String? = null,
+    val assets: List<GithubAsset> = emptyList()
 ) {
     /** 浏览器 / 外部打开用：优先真实下载直链，缺失时退回兜底地址。 */
     val browserUrl: String get() = downloadUrl.ifBlank { fallbackUrl }
@@ -120,6 +121,7 @@ object GithubUpdateChecker {
         val release = json.decodeFromString<GithubRelease>(body)
         val latest = release.tagName.trim().removePrefix("v").substringBefore("-")
         if (latest.isBlank()) return CheckOutcome(null, "最新 Release 没有版本号（tag_name 为空）")
+        if (!DeltaUpdates.validVersion(latest)) return CheckOutcome(null, "版本号格式无效")
         if (!isNewer(latest, currentVersion)) return CheckOutcome(null, null)
         val asset = release.assets.firstOrNull { it.name == ASSET_NAME }
             ?: return CheckOutcome(null, "最新版本 v$latest 没有 $ASSET_NAME 附件")
@@ -132,7 +134,7 @@ object GithubUpdateChecker {
                 assetName = asset.name,
                 sizeBytes = asset.size,
                 pageUrl = PAGE_URL,
-                digest = asset.digest
+                digest = asset.digest, assets = release.assets
             ),
             null
         )
@@ -143,15 +145,17 @@ object GithubUpdateChecker {
         val conn = URL(API_URL).openConnection() as HttpURLConnection
         conn.apply {
             requestMethod = "GET"
+            instanceFollowRedirects = false
             connectTimeout = 10_000
             readTimeout = 15_000
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", UA)
         }
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-        conn.disconnect()
+        val (code, body) = try {
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            status to stream?.bufferedReader(Charsets.UTF_8)?.use { it.readBounded() }.orEmpty()
+        } finally { conn.disconnect() }
         if (code !in 200..299) {
             val extra = when (code) {
                 403 -> "（可能是代理或 GitHub 限流）"
@@ -173,16 +177,22 @@ object GithubUpdateChecker {
         update: UpdateInfo,
         target: File,
         onProgress: (DownloadProgress) -> Unit
+    ): DownloadOutcome = downloadUsing(update,target,onProgress) { it.openConnection() as HttpURLConnection }
+
+    internal fun downloadUsing(
+        update: UpdateInfo, target: File, onProgress: (DownloadProgress) -> Unit,
+        connect: (URL) -> HttpURLConnection
     ): DownloadOutcome {
         if (update.digest?.matches(Regex("sha256:[a-fA-F0-9]{64}")) != true) {
             return DownloadOutcome(null, "发布页缺少有效的 SHA-256 摘要，已停止自动下载")
         }
+        if (update.sizeBytes !in 1..DeltaUpdates.MAX_APK) return DownloadOutcome(null,"文件大小超出限制")
         val startedAt = System.currentTimeMillis()
         val part = partOf(target)
 
         // 上次已经下完、只是没来得及装：验证大小和 GitHub 提供的摘要后复用。
-        if (target.exists() && target.length() > 1024L && looksLikeApk(target) &&
-            (update.sizeBytes <= 0L || target.length() == update.sizeBytes) && matchesDigest(target, update.digest)
+        if (target.exists() && target.length() == update.sizeBytes && validHeader(target,target) &&
+            matchesDigest(target, update.digest)
         ) {
             onProgress(
                 DownloadProgress(100, target.length(), maxOf(update.sizeBytes, target.length()), 0L, 0L)
@@ -207,7 +217,7 @@ object GithubUpdateChecker {
 
         val failures = mutableListOf<String>()
         candidates.forEachIndexed { index, url ->
-            val result = downloadOne(url, target, resumeFrom, update.sizeBytes, onProgress)
+            val result = downloadOne(url, target, resumeFrom, update.sizeBytes, onProgress, connect)
             if (result.ok && !matchesDigest(target, update.digest)) {
                 target.delete()
                 failures += "通道${index + 1} 的安装包 SHA-256 校验失败"
@@ -233,14 +243,18 @@ object GithubUpdateChecker {
         target: File,
         initialResume: Long,
         expectedSize: Long,
-        onProgress: (DownloadProgress) -> Unit
+        onProgress: (DownloadProgress) -> Unit,
+        connect: (URL) -> HttpURLConnection
     ): DownloadOutcome {
         var current = startUrl
         var resumeFrom = initialResume
         var rangeRejected = false
         try {
             for (hop in 0..MAX_REDIRECTS) {
-                val conn = URL(current).openConnection() as HttpURLConnection
+                val url = URL(current)
+                require(url.protocol == "https" && (url.host in setOf("github.com","api.github.com") ||
+                    url.host.endsWith(".githubusercontent.com")))
+                val conn = connect(url)
                 try {
                     // GitHub asset API 只有在 Accept 精确为 application/octet-stream 时才 302 到 CDN，
                     // 写成 "application/octet-stream, */*" 会退化成 JSON 元数据。
@@ -264,9 +278,9 @@ object GithubUpdateChecker {
                         in 200..299 -> {
                             // 如果拿到的仍是 JSON 元数据（Accept 被代理改写等），解析出直链再下一跳
                             val contentType = conn.contentType.orEmpty()
-                            if (contentType.contains("json", ignoreCase = true)) {
+                            if (target.extension != "json" && contentType.contains("json", ignoreCase = true)) {
                                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8)
-                                    .use { it.readText() }
+                                    .use { it.readBounded() }
                                 val asset = runCatching {
                                     json.decodeFromString<GithubAsset>(body)
                                 }.getOrNull()
@@ -282,6 +296,10 @@ object GithubUpdateChecker {
                             }
                             // 206 = 服务器认可 Range，接着断点写；200 = 忽略 Range，必须从头写
                             val append = code == 206 && resumeFrom > 0L
+                            if (code == 206 && !validRange(conn.getHeaderField("Content-Range"),resumeFrom,expectedSize)) {
+                                partOf(target).delete()
+                                return DownloadOutcome(null,"断点范围无效")
+                            }
                             val remaining = runCatching { conn.contentLengthLong }.getOrDefault(-1L)
                             val total = when {
                                 append && remaining > 0L -> resumeFrom + remaining
@@ -301,9 +319,7 @@ object GithubUpdateChecker {
                         // 断点文件已经和远端一样大（上次只差最后一步落盘）：直接收尾，不再重下
                         416 -> {
                             val part = partOf(target)
-                            if (part.length() > 1024L && looksLikeApk(part) &&
-                                (expectedSize <= 0L || part.length() >= expectedSize)
-                            ) {
+                            if (part.length() == expectedSize && validHeader(part,target)) {
                                 return finishApk(part, target, part.length(), onProgress)
                             }
                             runCatching { part.delete() }
@@ -329,7 +345,7 @@ object GithubUpdateChecker {
                         }
                         else -> {
                             val body = runCatching {
-                                conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                                conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readBounded() }
                                     ?.take(160)
                             }.getOrNull().orEmpty()
                             return DownloadOutcome(
@@ -394,6 +410,7 @@ object GithubUpdateChecker {
                     while (true) {
                         val n = input.read(buffer)
                         if (n < 0) break
+                        if (n > expectedSize - done) return DownloadOutcome(null,"文件超过声明大小")
                         out.write(buffer, 0, n)
                         done += n
                         emitter.emit(done, total)
@@ -405,12 +422,12 @@ object GithubUpdateChecker {
             }
             completed = true
         } catch (e: IOException) {
-            keepPart = done > from
+            keepPart = done > 0L
             throw e
         } finally {
             if (!completed && !keepPart) runCatching { if (part.exists()) part.delete() }
         }
-        if (done < 1024L || !looksLikeApk(part)) {
+        if (!validHeader(part,target)) {
             runCatching { part.delete() }
             return DownloadOutcome(
                 null,
@@ -462,6 +479,29 @@ object GithubUpdateChecker {
             val hex = sha.digest().joinToString("") { "%02x".format(it) }
             expected.equals("sha256:$hex", ignoreCase = true)
         }.getOrDefault(false)
+    }
+
+    internal fun validRange(header: String?, start: Long, total: Long): Boolean {
+        val match = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(header.orEmpty()) ?: return false
+        val (first,last,length) = match.destructured
+        return first.toLongOrNull() == start && length.toLongOrNull() == total &&
+            (last.toLongOrNull() ?: return false) in start until total
+    }
+
+    private fun java.io.Reader.readBounded(): String {
+        val text = StringBuilder()
+        val buffer = CharArray(4096)
+        while (true) {
+            val n = read(buffer)
+            if (n < 0) return text.toString()
+            require(text.length + n <= 1024 * 1024)
+            text.append(buffer,0,n)
+        }
+    }
+
+    private fun validHeader(file: File,target: File) = when (target.extension) {
+        "json", "fgd" -> file.length() > 0
+        else -> file.length() >= 1024 && looksLikeApk(file)
     }
 
     private fun looksLikeApk(file: File): Boolean = runCatching {

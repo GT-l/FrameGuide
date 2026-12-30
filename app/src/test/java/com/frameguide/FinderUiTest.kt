@@ -82,9 +82,18 @@ abstract class FinderFixture {
         waitForEnabled(name)
         button(name).performScrollTo().assertIsDisplayed().performClick()
     }
+    // Compose's virtual frame clock alone does not run all callbacks posted by IO to
+    // Robolectric's paused Android main Looper. Drain due work without advancing timeouts.
+    protected fun waitForUi(timeout: Long, condition: () -> Boolean) {
+        ui.waitUntil(timeout) {
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            condition()
+        }
+    }
+
     protected fun waitForEnabled(text: String) {
         try {
-            ui.waitUntil(10000) {
+            waitForUi(10000) {
                 ui.onAllNodes(label(text) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
             }
         } catch (timeout: ComposeTimeoutException) {
@@ -94,13 +103,26 @@ abstract class FinderFixture {
 
     protected fun applyNamedRecipe(title: String) {
         val target = hasContentDescription("套用配方「$title」") and isEnabled()
-        ui.waitUntil(10000) { ui.onAllNodes(target).fetchSemanticsNodes().isNotEmpty() }
+        waitForUi(10000) { ui.onAllNodes(target).fetchSemanticsNodes().isNotEmpty() }
         ui.onNode(target).performClick()
     }
 
 }
 
 class FinderModesTest : FinderFixture() {
+    @Test fun sceneryProfessionalAndPhotoRemainReachable() = launch {
+        button("景物").performScrollTo().performClick().assertIsSelected()
+        button("美食辅助").performClick().assertIsSelected()
+        button("自拍").assertIsNotEnabled()
+        button("专业").performScrollTo().performClick().assertIsSelected()
+        waitForEnabled("收起")
+        button("收起").performClick()
+        button("自拍").assertIsNotEnabled()
+        button("照片").performScrollTo().performClick().assertIsSelected()
+        button("自拍").assertIsEnabled()
+        button("暂无拍摄记录").assertIsNotEnabled()
+    }
+
     @Test fun noPermissionStillAllowsTemplates() = launch {
         button("拍照").assertIsNotEnabled()
         button("开启相机").assertIsDisplayed()
@@ -109,9 +131,14 @@ class FinderModesTest : FinderFixture() {
         button("自然站姿").performClick()
         waitForEnabled("镜像")
         button("镜像").performClick()
+        button("隐藏参考").performClick()
+        button("镜像").assertDoesNotExist()
+        button("自拍").assertIsNotEnabled()
+        button("显示参考").performClick()
+        button("镜像").assertIsSelected()
         button("撤销").assertIsEnabled().performClick()
         button("撤销").assertIsNotEnabled()
-        button("保存模板").assertIsDisplayed().performClick()
+        button("保存模板").performScrollTo().assertIsDisplayed().performClick()
         button("保存到模板库").assertExists()
         button("关闭").performClick()
         button("导入参考照").assertIsEnabled()
@@ -313,6 +340,23 @@ class FinderZoomTest : FinderFixture() {
 }
 
 class FinderColorVideoTest : FinderFixture() {
+    @Test fun originalOnlyRequiresExplicitOptInForGradedCopy() = launch {
+        moreAction("画幅与保存")
+        button("仅原图").performScrollTo().performClick()
+        button("关闭").performClick()
+        button("滤镜").performClick()
+        waitForEnabled("清透")
+        button("清透").performClick()
+        waitForEnabled("同时保存成片")
+        button("滤镜仅预览").assertExists()
+        button("同时保存成片").performScrollTo().performClick()
+        button("滤镜仅预览").assertDoesNotExist()
+        button("完成").performScrollTo().performClick()
+        moreAction("画幅与保存")
+        button("原图和成片").performScrollTo().assertIsSelected()
+    }
+
+
     @Test fun offlineVideoScreenOffersSpecColorAndExitButNeverStarts() {
         val grade = Grade(CubeLut.preset("film"),.75f)
         var exited = false
@@ -329,6 +373,8 @@ class FinderColorVideoTest : FinderFixture() {
             }
             button("开始录像").assertIsNotEnabled()
             ui.onNodeWithText("胶片 · 75% · 1080p · 30fps · 静音").assertExists()
+            button("开启录音").performClick()
+            ui.runOnIdle { org.junit.Assert.assertTrue(spec.audio) }
             button("录像设置").performClick()
             ui.waitForIdle()
             button("4K").performClick()
@@ -364,10 +410,10 @@ class FinderColorVideoTest : FinderFixture() {
 
     @Test fun colorToolbarAppliesAndClearsWithoutCameraPermission() = launch {
         moreAction("色彩")
-        ui.waitUntil(5000) { ui.onAllNodesWithText("清透").fetchSemanticsNodes().isNotEmpty() }
+        waitForUi(5000) { ui.onAllNodesWithText("清透").fetchSemanticsNodes().isNotEmpty() }
         ui.onNode(hasScrollToIndexAction()).performScrollToIndex(1 + LutEntry.defaults.keys.indexOf("mono"))
         button("黑白").performScrollTo().performClick()
-        ui.waitUntil(5000) { ui.onAllNodesWithText("按住对比").fetchSemanticsNodes().isNotEmpty() }
+        waitForUi(5000) { ui.onAllNodesWithText("按住对比").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("调色强度").assertExists()
         button("管理").performScrollTo().performClick()
         button("色彩库").assertExists()
@@ -394,7 +440,7 @@ class FinderColorVideoTest : FinderFixture() {
                 }
             }
             ui.runOnIdle { state.select(LutEntry.make("mono","黑白","内置",CubeLut.preset("mono"))) }
-            ui.waitUntil(5000) { preview != null }
+            waitForUi(5000) { preview != null }
             ui.runOnIdle { state.strength = .42f }
             ui.runOnIdle {
                 org.junit.Assert.assertEquals(.42f,preview!!.strength)
@@ -405,7 +451,16 @@ class FinderColorVideoTest : FinderFixture() {
                 org.junit.Assert.assertEquals(.42f,photo!!.strength)
                 state.comparing = false
             }
-            ui.runOnIdle { org.junit.Assert.assertEquals(.42f,preview!!.strength) }
+            ui.runOnIdle {
+                org.junit.Assert.assertEquals(.42f,preview!!.strength)
+                state.tone = Develop(brightness = .3f)
+            }
+            waitForUi(5000) { !state.developing && preview?.strength == 1f }
+            ui.runOnIdle {
+                org.junit.Assert.assertSame(photo!!.lut,preview!!.lut)
+                state.reset()
+            }
+            ui.runOnIdle { org.junit.Assert.assertNull(photo); org.junit.Assert.assertNull(preview) }
         }
     }
 
@@ -506,7 +561,7 @@ class FinderToolsTest : FinderFixture() {
         button("专业相机").assertDoesNotExist()
         button("查看刚拍的照片").assertDoesNotExist()
         button("实况").performClick().assertIsSelected()
-        moreAction("景物")
+        moreAction("景物指导")
         button("关闭").performClick()
         button("自拍").assertIsNotEnabled()
         moreAction("人像")
@@ -616,7 +671,7 @@ class FinderUiTest : FinderFixture() {
         waitForEnabled("保存当前设置为配方")
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("电影宽幅"))
         button("电影宽幅").performClick()
-        ui.waitUntil(10000) { ui.onAllNodesWithText("保存当前设置为配方").fetchSemanticsNodes().isEmpty() }
+        waitForUi(10000) { ui.onAllNodesWithText("保存当前设置为配方").fetchSemanticsNodes().isEmpty() }
         openCalibration("后置")
         angle().assertTextContains("65.00")
         button("关闭").performClick()
@@ -647,7 +702,7 @@ class FinderUiTest : FinderFixture() {
         ui.onAllNodes(hasSetTextAction())[2].assertTextContains("33.40")
     }
 
-    @Test fun toolsKeepCameraSizeAndLeaveTheWholeFrameVisible() {
+    @Test fun toolsOverlayWithoutChangingViewCoordinates() {
         val measurements = mutableListOf<androidx.compose.ui.unit.IntSize>()
         val height = androidx.compose.runtime.mutableStateOf(54.dp)
         isolated { activity ->
@@ -660,11 +715,13 @@ class FinderUiTest : FinderFixture() {
                     })
                 }
             }
+            val original = ui.onNodeWithTag("view").fetchSemanticsNode().boundsInRoot
             for (h in listOf(160,200,54)) {
                 ui.runOnIdle { height.value = h.dp }
                 val camera = ui.onNodeWithTag("view").fetchSemanticsNode().boundsInRoot
                 val tools = ui.onNodeWithTag("tools").fetchSemanticsNode().boundsInRoot
-                org.junit.Assert.assertEquals(tools.top,camera.bottom,1f)
+                org.junit.Assert.assertEquals(original,camera)
+                org.junit.Assert.assertTrue(tools.top <= camera.bottom + 1f)
                 org.junit.Assert.assertTrue(camera.width > 0)
             }
             org.junit.Assert.assertEquals(1,measurements.distinct().size)

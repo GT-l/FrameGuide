@@ -75,7 +75,16 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable private fun Finder() {
-        val s = remember { Studio(::message) }
+        val guidePrefs = remember { getSharedPreferences("finderControls", MODE_PRIVATE) }
+        val s = remember { Studio(::message).apply {
+            chooseGuide(GuideChoice.entries.firstOrNull { it.name == guidePrefs.getString("guide",null) } ?: GuideChoice.AUTO)
+            framing = Framing.entries.firstOrNull { it.name == guidePrefs.getString("grid",null) } ?: Framing.THIRD
+            showLevel = guidePrefs.getBoolean("level",true)
+            showScore = guidePrefs.getBoolean("score",false)
+        } }
+        fun rememberGuide() {
+            guidePrefs.edit().putString("guide",s.guide.name).putString("grid",s.framing.name).apply()
+        }
         // 照片页与视频页各用一个取景视图。同一个视图不能同时挂在两个 AndroidViewHolder 下，
         // 切换页面时新节点先插入、旧节点后移除，会抛「child already has a parent」。
         val photoView = remember { PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
@@ -92,10 +101,15 @@ class MainActivity : ComponentActivity() {
         val pickColor = rememberLauncherForActivityResult(PhotoPicker()) { uri ->
             if (uri != null) color.reference(uri)
         }
-        fun importLut() { pickLut.launch(arrayOf("*/*")) }
+        fun chooseFile(block: () -> Unit) {
+            try { block() }
+            catch (_: android.content.ActivityNotFoundException) { message("找不到可用的文件或照片选择器") }
+            catch (_: SecurityException) { message("无法访问所选文件，请更换来源后重试") }
+        }
+        fun importLut() { chooseFile { pickLut.launch(arrayOf("*/*")) } }
         fun extractLut(name: String) {
             pendingStyleName = name
-            pickStyle.launch(Unit)
+            chooseFile { pickStyle.launch(Unit) }
         }
         var allowed by remember { mutableStateOf(permitted()) }
         var settings by rememberSaveable { mutableStateOf(false) }
@@ -106,16 +120,18 @@ class MainActivity : ComponentActivity() {
         var binding by remember { mutableStateOf<Any?>(null) }
         var video by remember { mutableStateOf(false) }
         // Loading the style library used to mark the shutter busy on every cold start.
-        val usesLibrary = s.menu == Menu.RECIPES || color.opened
+        val usesLibrary = color.opened
         LaunchedEffect(usesLibrary) {
             if (usesLibrary && color.entries.isEmpty()) color.initialize()
         }
         var clipSpec by remember { mutableStateOf(ClipSpec()) }
         var audioGranted by remember { mutableStateOf(permitted(RECORD_AUDIO)) }
+        var microphoneBlocked by rememberSaveable { mutableStateOf(false) }
         val askAudio = rememberLauncherForActivityResult(RequestPermission()) { granted ->
+            microphoneBlocked = !granted && !shouldShowRequestPermissionRationale(RECORD_AUDIO)
             audioGranted = granted
             // 授权后直接打开声音，省掉再点一次；拒绝时保持静音并说明原因。
-            clipSpec = clipSpec.copy(audio = granted)
+            if (video || !granted) clipSpec = clipSpec.copy(audio = granted)
             if (!granted) message("未授予麦克风权限，实况和录像保持静音")
         }
         val prefs = remember { getSharedPreferences("optics", MODE_PRIVATE) }
@@ -124,10 +140,26 @@ class MainActivity : ComponentActivity() {
                 motionFormat = MotionFormat.restore(prefs.getString(MotionFormat.KEY, null))
             }
         }
-        var lastPhoto by remember { mutableStateOf<Uri?>(null) }
+        val recentStore = remember { getSharedPreferences("recentCapture",MODE_PRIVATE) }
+        var recent by remember { mutableStateOf(recentStore.getString("uri",null)?.let {
+            Recent(Uri.parse(it),recentStore.getBoolean("video",false))
+        }) }
+        fun rememberRecent(item: Recent?) {
+            recent = item
+            recentStore.edit().putString("uri",item?.uri?.toString()).putBoolean("video",item?.video == true).apply()
+        }
+        fun reviewRecent() {
+            recent?.let { reviewMedia(it.uri,it.video) { rememberRecent(null) } }
+        }
         var livePhoto by remember { mutableStateOf(false) }
+        fun requestLiveAudio() {
+            if (audioGranted) return
+            if (microphoneBlocked) message("实况保持静音，可在系统设置中允许麦克风")
+            else askAudio.launch(RECORD_AUDIO)
+        }
         var photoSpec by remember { mutableStateOf(PhotoSpec()) }
         val photoInfo = remember { PhotoInfo() }
+        val captureLog = remember { CaptureLog() }
         val rotation = observeRotation(window.decorView, binding != null, s)
         var shutterEvent by remember { mutableLongStateOf(0L) }
         SpeakCountdown(this, s, binding != null)
@@ -149,9 +181,7 @@ class MainActivity : ComponentActivity() {
             lifecycle.addObserver(observer)
             onDispose { lifecycle.removeObserver(observer) }
         }
-        val neutral = remember { lazy { Grade(CubeLut.preset("clear"),0f) } }
-        val transparentGrade = if (color.opened) neutral.value else null
-        val renderPhotoGrade = color.preview ?: transparentGrade
+        val renderPhotoGrade = color.preview
         DisposableEffect(allowed, binding, s.viewport, s.front, rotation, renderPhotoGrade != null, video, livePhoto, audioGranted, photoSpec) {
             s.error = ""
             if (!video && allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
@@ -162,7 +192,8 @@ class MainActivity : ComponentActivity() {
                         color.reset()
                         message("此设备暂时无法预览调色，已恢复原色拍摄")
                     },
-                    onPublished = { lastPhoto = it },
+                    onPublished = { rememberRecent(Recent(it,false)) },
+                    onCaptureTiming = captureLog::record,
                     onShutter = { shutterEvent++ },
                     onSaving = { s.saving = it },
                     onAlignment = { s.scene = it }, onPose = s::update,
@@ -178,7 +209,10 @@ class MainActivity : ComponentActivity() {
             onDispose { s.disconnect() }
         }
 
-        SideEffect { s.session?.needsPose = s.needsPose }
+        SideEffect {
+            s.session?.needsPose = s.needsPose
+            s.session?.metering = s.professional
+        }
 
         var profiles by remember {
             mutableStateOf(runCatching {
@@ -190,13 +224,23 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(FrameSettings.restore(prefs.getString("frameSettings", null), prefs.getString("ratio", null)))
         }
         var quickFrame by remember { mutableStateOf(false) }
+        var proTray by remember { mutableStateOf(false) }
         var cameraTray by remember { mutableStateOf(false) }
         var openCustom by remember { mutableStateOf(false) }
         val geometry = settingsFrame.geometry(horizontal)
         val output = settingsFrame.output
+        SideEffect {
+            s.session?.landscape = if (s.scenery)
+                SceneRequest(geometry,s.framing,s.food,s.front,s.zoom.ratio,s.zoom.range?.max ?: 1f) else null
+        }
+        DisposableEffect(s.professional) {
+            val active = s.professional
+            onDispose { if (active) rig.pro.reset() }
+        }
         BindGrade(color) { photo, preview ->
+            if (color.developing && s.seconds > 0) s.cancel()
             s.configure(Shot(geometry, output, photo))
-            (preview ?: transparentGrade)?.let { s.session?.updatePreview(it) }
+            preview?.let { s.session?.updatePreview(it) }
         }
         fun setFrame(value: FrameSettings) {
             settingsFrame = value
@@ -211,10 +255,14 @@ class MainActivity : ComponentActivity() {
         val scale = if (lens != null && s.viewport.width > 0 && s.viewport.height > 0)
             lens.widthScale(s.viewport,s.crop,horizontal,s.zoom.ratio) else 1.0
         val frame = lens?.let { gear.frame(it.degrees, s.aspect.toDouble(), scale) }
-        var exportGrade by rememberSaveable { mutableStateOf(false) }
+        var exportKind by rememberSaveable { mutableStateOf("preview") }
         val export = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
             if (uri != null) {
-                val data = if (exportGrade) GradeProbe.csv() else s.samples.csv()
+                val data = when (exportKind) {
+                    "grade" -> GradeProbe.csv()
+                    "capture" -> captureLog.csv()
+                    else -> s.samples.csv()
+                }
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
@@ -265,7 +313,7 @@ class MainActivity : ComponentActivity() {
             if (!color.busy) color.cancelMatch()
         }
         fun close() { openCustom = false; s.menu = null }
-        fun finishTools() { closeColor(); quickFrame = false; cameraTray = false; close() }
+        fun finishTools() { closeColor(); quickFrame = false; cameraTray = false; proTray = false; close() }
         fun open(menu: Menu) { finishTools(); s.cancel(); s.menu = menu }
         fun importPose() {
             finishTools()
@@ -274,11 +322,12 @@ class MainActivity : ComponentActivity() {
             catch (_: android.content.ActivityNotFoundException) {
                 message("无法打开相册，请从模板库选择参考姿势")
                 open(Menu.LIBRARY)
-            }
+            } catch (_: SecurityException) { message("相册不可用，已保留当前参考") }
         }
         val tray: Tray = when {
             color.opened -> ToolTray.COLOR
             quickFrame -> ToolTray.RATIO
+            proTray && s.professional -> ToolTray.PRO
             cameraTray -> ToolTray.CAMERA
             s.menu == Menu.EDIT -> ToolTray.ADJUST
             else -> s.mode
@@ -305,6 +354,9 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(s.menu, pending) {
             if (s.menu == Menu.RECOVERY && pending.isEmpty()) close()
         }
+        BackHandler(!video && s.menu == null && tray is Mode && s.mode != Mode.FRAME) {
+            s.select(Mode.FRAME)
+        }
         BackHandler(!video && tray !is Mode) { finishTools() }
         BackHandler(s.seconds != 0) { s.cancel() }
 
@@ -312,7 +364,15 @@ class MainActivity : ComponentActivity() {
             VideoFinder(this@MainActivity,videoView,binding,rotation,s.front,color.preview,color.name,s.zoom,
                 clipSpec,audioGranted,onSpec = { clipSpec = it },
                 onFlip = { s.disconnect(); s.front = !s.front },
-                onAudio = { askAudio.launch(RECORD_AUDIO) },
+                onAudio = {
+                    if (!microphoneBlocked) askAudio.launch(RECORD_AUDIO)
+                    else {
+                        message("请在权限设置中允许麦克风，返回后点录音按钮开启声音")
+                        chooseFile { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package",packageName,null))) }
+                    }
+                },
+                recent = recent, onClip = { rememberRecent(Recent(it,true)) }, review = ::reviewRecent,
                 filters = color.filters, colors = color, colorBar = { done -> VideoColorBar(color, done) }) { video = false }
             return
         }
@@ -328,19 +388,14 @@ class MainActivity : ComponentActivity() {
                 livePhoto = !livePhoto
                 if (!livePhoto) rig.companionVideo = false
                 // 开实况时顺便要麦克风，实况短片才带环境声；拒绝授权仍保留无声实况。
-                if (livePhoto && !audioGranted) askAudio.launch(RECORD_AUDIO)
+                if (livePhoto) requestLiveAudio()
                 message(when {
                     !livePhoto -> "实况已关"
-                    audioGranted -> "实况已开 · 保留完整原图和有声动态"
+                    audioGranted -> "实况已开 · 保留完整原图，声音以预录状态为准"
                     else -> "实况已开 · 允许麦克风后录下声音"
                 })
-            },rig = rig,closeCamera = if (cameraTray) ::finishTools else null,
-                review = lastPhoto?.let { uri ->
-                    {
-                        s.cancel()
-                        reviewMedia(uri) { lastPhoto = null }
-                    }
-                })
+            },rig = rig,closeCamera = if (cameraTray) ::finishTools else null)
+            SymbolButton(Mark.PHOTO,"导入参考照",enabled = unlocked) { finishTools(); importPose() }
         },finder = {
             val base = if (settingsFrame.ratio == PhotoRatio.FILL) null else PhotoRatio.STANDARD.aspect(horizontal)
             val size = base?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()
@@ -369,6 +424,8 @@ class MainActivity : ComponentActivity() {
                     else -> "${gear.name} · 当前水平视场 ${lens.effectiveDegrees(scale).pretty()}°"
                 }
                 s.mode == Mode.SCENE -> if (s.locked) s.scene?.label ?: "正在锁定无人背景…" else "固定机位，让人物离开画面"
+                s.professional -> ""
+                s.scenery -> if (s.showLevel && kotlin.math.abs(s.level ?: 0f) > 5f) "调平手机" else s.session?.advice.orEmpty()
                 else -> s.tip.text
             }
             val bottom = Modifier.align(Alignment.BottomCenter).padding(6.dp)
@@ -391,7 +448,7 @@ class MainActivity : ComponentActivity() {
                     Text(if (settings) "前往设置授权" else "开启相机")
                 } else if (s.error.isNotEmpty()) Button({ binding = Any() },bottom) { Text("重试") }
                 else if (s.seconds == 0 && livePhoto && s.ready && !quickFrame && !cameraTray && photoInfo.liveStatus.isNotBlank())
-                    Text(photoInfo.liveStatus, bottom.background(Color.Black.copy(.65f),CircleShape).padding(10.dp,5.dp),
+                    Text(photoInfo.liveStatus + if (color.grade != null) " · 动态保留原色" else "", bottom.background(Color.Black.copy(.65f),CircleShape).padding(10.dp,5.dp),
                         color = gold, style = MaterialTheme.typography.labelSmall)
                 else if (s.seconds == 0 && metrics.isNotEmpty()) Text(metrics,bottom.background(Color.Black.copy(.75f)).padding(5.dp),
                     style = MaterialTheme.typography.labelSmall)
@@ -399,12 +456,16 @@ class MainActivity : ComponentActivity() {
         },tray = {
             AnimatedTray(tray) { current ->
                 when (current) {
-                    ToolTray.COLOR -> ColorBar(color,output,s,::finishTools)
+                    ToolTray.COLOR -> ColorBar(color,output,s,saveBoth = {
+                        setFrame(settingsFrame.copy(output = PhotoOutput.BOTH))
+                        message("已切换为原图和成片")
+                    },done = ::finishTools)
                     ToolTray.RATIO -> FrameTray(settingsFrame,::setFrame,{ custom ->
                         open(Menu.FRAME); openCustom = custom
                     },::finishTools)
                     ToolTray.ADJUST -> PoseAdjustments(s,::finishTools)
-                    ToolTray.CAMERA -> CameraTray(rig,livePhoto,{ livePhoto = it },
+                    ToolTray.PRO -> ProTray(rig,photoInfo,{ photoSpec = photoSpec.copy(lens = it) },::finishTools)
+                    ToolTray.CAMERA -> CameraTray(rig,livePhoto,{ livePhoto = it; if (it) requestLiveAudio() },
                         photoSpec,{ photoSpec = it.normalized() },photoInfo,{ format ->
                             rig.motionFormat = format
                             prefs.edit().putString(MotionFormat.KEY, format.name).apply()
@@ -414,30 +475,54 @@ class MainActivity : ComponentActivity() {
                             if (unlocked && s.seconds == 0) ZoomBar(s.zoom)
                             else Spacer(Modifier.height(48.dp))
                         }
+                        if (s.scenery) Segment("美食辅助",s.food) { s.food = !s.food }
+                        if (s.professional) TextButton({ proTray = true }) { Text("专业参数 · " + rig.pro.observed.measuredLabel().ifBlank { rig.evLabel }) }
                         ContextBar(s,current,camera,::open)
                     }
                     else -> Unit
                 }
             }
         },modes = {
-            for (mode in listOf(Mode.FRAME,Mode.POSE)) {
-                ModeKey(mode.label,s.mode == mode,unlocked) {
+            val previewOnly = output == PhotoOutput.ORIGINAL && (color.adjusted || color.selected != null && color.strength > 0f)
+            Press(if (previewOnly) "滤镜仅预览" else "滤镜",
+                enabled = unlocked, selected = color.opened || color.adjusted || color.selected != null, action = {
+                    val show = !color.opened
                     finishTools()
-                    if (mode == Mode.POSE && s.template == null) open(Menu.LIBRARY)
-                    else if (s.mode != mode) s.select(mode)
+                    s.cancel()
+                    color.opened = show
+                }) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Glyph(Mark.PALETTE,if (color.opened || color.adjusted || color.selected != null) gold else Color.White,20.dp)
+                    if (previewOnly) Text("仅预览",fontSize = 11.sp,color = gold,maxLines = 1)
                 }
+            }
+            for (mode in listOf(Mode.FRAME,Mode.POSE)) {
+                ModeKey(mode.label,s.mode == mode && !s.professional && !s.scenery,unlocked) {
+                    finishTools()
+                    if (mode == Mode.POSE && (s.template == null || s.mode == Mode.POSE)) open(Menu.LIBRARY)
+                    else {
+                        if (mode == Mode.FRAME && s.guide == GuideChoice.SCENERY) s.chooseGuide(GuideChoice.AUTO)
+                        s.select(mode)
+                    }
+                }
+            }
+            ModeKey("景物",s.scenery,unlocked) {
+                finishTools()
+                s.select(Mode.FRAME)
+                s.chooseGuide(GuideChoice.SCENERY)
+            }
+            ModeKey("专业",s.professional,unlocked) {
+                finishTools()
+                s.select(Mode.FRAME)
+                s.professional = true
+                proTray = true
             }
             ModeKey("视频",false,unlocked && allowed) {
-                finishTools(); s.disconnect(); video = true
+                finishTools(); s.professional = false; s.disconnect(); video = true
             }
         },dock = {
-            Press("导入参考照", Modifier.size(64.dp), unlocked, action = ::importPose) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Glyph(Mark.PHOTO, Color.White, 22.dp)
-                    Text("参考照", fontSize = 12.sp, maxLines = 1)
-                }
-            }
-            CaptureButton(s.ready && !s.zoom.pending && unlocked && !color.comparing,"拍照",s.canShootNow,s.saving) {
+            RecentButton(recent,unlocked) { s.cancel(); reviewRecent() }
+            CaptureButton(s.ready && !s.zoom.pending && unlocked && !rig.pro.applying && !color.developing && !color.comparing,"拍照",s.canShootNow,s.saving) {
                 s.manualShot { s.session?.takePicture(it) }
             }
             DockShortcut(if (s.front) "切后置" else "切前置",Mark.FLIP,unlocked,s.front) {
@@ -446,7 +531,7 @@ class MainActivity : ComponentActivity() {
         })
         if (color.choosingReference) Panel("参考照片配色", { color.choosingReference = false }) {
             Text("选一张有权使用的照片，再对准要拍的场景。匹配后只在本机保存色表，不保存参考照片。相似光线下效果更好。")
-            Button({ color.choosingReference = false; pickColor.launch(Unit) }, enabled = !color.busy) {
+            Button({ chooseFile { pickColor.launch(Unit); color.choosingReference = false } }, enabled = !color.busy) {
                 Text("选择配色照片")
             }
             s.photo?.let { image ->
@@ -496,34 +581,31 @@ class MainActivity : ComponentActivity() {
                 key(file) { RecoveryPanel(file, ::close, ::message) }
             }
             Menu.TOOLS -> Panel("相机设置",::close) {
-                SectionLabel("照片工具")
-                Group {
-                    if (pending.isNotEmpty()) {
-                        LinkRow(Mark.SAVE,"待恢复照片","${pending.size} 张") { open(Menu.RECOVERY) }
-                        HorizontalDivider()
-                    }
-                    LinkRow(Mark.CAMERA,"专业相机","镜头、曝光、画质与实况格式",enabled = unlocked) {
-                        finishTools()
-                        cameraTray = true
-                    }
-                    HorizontalDivider()
-                    LinkRow(Mark.FRAME,"画幅与保存",settingsFrame.ratio.label) { open(Menu.FRAME) }
-                    HorizontalDivider()
-                    LinkRow(Mark.POSE,"模板库",enabled = unlocked) { open(Menu.LIBRARY) }
-                    HorizontalDivider()
-                    LinkRow(Mark.PALETTE,"色彩",color.name,enabled = unlocked) {
+                if (pending.isNotEmpty()) Group {
+                    LinkRow(Mark.SAVE,"待恢复照片","${pending.size} 张") { open(Menu.RECOVERY) }
+                }
+                ToolGrid(
+                    ToolAction(Mark.PALETTE,"色彩",color.name,unlocked) {
                         finishTools()
                         color.opened = true
-                    }
-                    HorizontalDivider()
-                    LinkRow(Mark.STACK,"摄影配方",enabled = unlocked) { open(Menu.RECIPES) }
+                    },
+                    ToolAction(Mark.CAMERA,"专业相机",photoInfo.actual.ifBlank { "镜头与画质" },unlocked) {
+                        finishTools()
+                        cameraTray = true
+                    },
+                    ToolAction(Mark.POSE,"模板库","选择姿势",unlocked) { open(Menu.LIBRARY) },
+                    ToolAction(Mark.STACK,"摄影配方","复用拍摄设置",unlocked) { open(Menu.RECIPES) }
+                )
+                Group {
+                    LinkRow(Mark.FRAME,"画幅与保存","${settingsFrame.ratio.label} · ${output.label}") { open(Menu.FRAME) }
                 }
                 SectionLabel("照片指导")
                 Strip {
                     for (choice in GuideChoice.entries) {
                         val selected = if (s.framing == Framing.FREE) GuideChoice.OFF else s.guide
-                        Segment(choice.label, selected == choice) {
+                        Segment(if (choice == GuideChoice.SCENERY) "景物指导" else choice.label, selected == choice) {
                             s.chooseGuide(choice)
+                            rememberGuide()
                         }
                     }
                 }
@@ -532,7 +614,7 @@ class MainActivity : ComponentActivity() {
                     for (f in Framing.entries) Segment(f.label,s.framing == f) {
                         s.cancel()
                         s.framing = f
-                        if (f != Framing.FREE && s.guide == GuideChoice.OFF) s.chooseGuide(GuideChoice.AUTO)
+                        rememberGuide()
                         s.resetHint()
                     }
                 }
@@ -544,9 +626,9 @@ class MainActivity : ComponentActivity() {
                 }
                 SectionLabel("取景辅助")
                 Group {
-                    Choice("水平参考线",s.showLevel) { s.showLevel = it }
+                    Choice("水平参考线",s.showLevel) { s.showLevel = it; guidePrefs.edit().putBoolean("level",it).apply() }
                     HorizontalDivider()
-                    Choice("显示姿势分项",s.showScore) { s.showScore = it }
+                    Choice("显示姿势分项",s.showScore) { s.showScore = it; guidePrefs.edit().putBoolean("score",it).apply() }
                 }
                 SectionLabel("应用")
                 Group {
@@ -557,19 +639,25 @@ class MainActivity : ComponentActivity() {
             }
             Menu.DIAGNOSTICS -> Panel("性能与诊断",{ open(Menu.TOOLS) }) {
                 Group { Choice("显示性能采样",s.diagnostics) { s.diagnostics = it } }
-                Note("仅记录最近 600 组性能数据，不包含照片或关节坐标。")
+                Note("取景保留最近 600 组，快门耗时保留本次打开的最近 100 次。记录不包含照片或关节坐标。")
                 Group {
                     LinkRow(Mark.PULSE,"导出 CSV","${s.samples.count} 组",s.samples.count > 0) {
-                        exportGrade = false
-                        export.launch("FrameGuide-performance.csv")
+                        exportKind = "preview"
+                        chooseFile { export.launch("FrameGuide-performance.csv") }
                     }
                     HorizontalDivider()
                     LinkRow(Mark.PULSE,"导出调色耗时与峰值 PSS","${GradeProbe.count} 组",GradeProbe.count > 0) {
-                        exportGrade = true
-                        export.launch("FrameGuide-grade.csv")
+                        exportKind = "grade"
+                        chooseFile { export.launch("FrameGuide-grade.csv") }
                     }
                     HorizontalDivider()
-                    LinkRow(Mark.TRASH,"清空记录",enabled = s.samples.count > 0 || GradeProbe.count > 0) {
+                    LinkRow(Mark.CAMERA,"导出快门与保存耗时","${captureLog.count} 组",captureLog.count > 0) {
+                        exportKind = "capture"
+                        chooseFile { export.launch("FrameGuide-capture.csv") }
+                    }
+                    HorizontalDivider()
+                    LinkRow(Mark.TRASH,"清空记录",enabled = s.samples.count > 0 || GradeProbe.count > 0 || captureLog.count > 0) {
+                        captureLog.clear()
                         s.samples.clear()
                         GradeProbe.clear()
                     }
@@ -578,7 +666,7 @@ class MainActivity : ComponentActivity() {
             Menu.EDIT -> Unit
             Menu.ABOUT -> AboutDialog(state = about, onCheck = { about.checkForUpdate(scope) },
                 onBrowser = { about.openInBrowser() },
-                onPickLocal = { pickApk.launch(arrayOf("application/vnd.android.package-archive","application/octet-stream")) },
+                onPickLocal = { chooseFile { pickApk.launch(arrayOf("application/vnd.android.package-archive","application/octet-stream")) } },
                 onDismiss = { open(Menu.TOOLS) })
             null -> Unit
         }

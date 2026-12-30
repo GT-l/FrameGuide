@@ -115,8 +115,11 @@ internal object PhotoCapability {
         return builder.build()
     }
 
-    fun capture(spec: PhotoSpec): ImageCapture {
+    fun capture(spec: PhotoSpec, live: Boolean = false): ImageCapture {
         val builder = ImageCapture.Builder()
+        if (spec.highRes && !live && !spec.raw && !spec.hdr) {
+            builder.setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).setJpegQuality(98)
+        }
         if (spec.highRes) builder.setResolutionSelector(
             ResolutionSelector.Builder()
                 .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)

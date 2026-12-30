@@ -6,7 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.unit.IntSize
 
 internal sealed interface Tray
-internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST, CAMERA }
+internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST, CAMERA, PRO }
 internal enum class Mode(val label: String) : Tray { FRAME("照片"), POSE("参考拍摄"), SCENE("锁定背景"), LENS("镜头模拟") }
 internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, RECIPES, GEAR, ABOUT, FRAME, EDIT, DIAGNOSTICS, RECOVERY }
 
@@ -25,23 +25,28 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     val zoom get() = if (front) selfieZoom else rearZoom
 
     var mode by mutableStateOf(Mode.FRAME)
+    var professional by mutableStateOf(false)
+    var food by mutableStateOf(false)
+    val scenery get() = mode == Mode.FRAME && !professional && guide == GuideChoice.SCENERY
     var guide by mutableStateOf(GuideChoice.AUTO)
         private set
     private var detector = SubjectGuide()
     var subject by mutableStateOf(Subject.UNCERTAIN)
         private set
-    val portrait get() = seconds > 0 || guide == GuideChoice.PORTRAIT ||
-        (guide == GuideChoice.AUTO && subject == Subject.PERSON)
+    val portrait get() = !professional && (seconds > 0 || guide == GuideChoice.PORTRAIT ||
+        (guide == GuideChoice.AUTO && subject == Subject.PERSON))
 
     // No landmark consumer in manual scenery, free shooting or lens simulation.
     val needsPose get() = when (mode) {
-        Mode.FRAME -> seconds > 0 || (!free && guide != GuideChoice.SCENERY)
-        Mode.POSE -> !template?.joints.isNullOrEmpty()
+        Mode.FRAME -> !professional && (seconds > 0 || (!free && guide != GuideChoice.SCENERY))
+        Mode.POSE -> referenceVisible && !template?.joints.isNullOrEmpty()
         Mode.SCENE -> locked
         Mode.LENS -> false
     }
 
     fun chooseGuide(choice: GuideChoice) {
+        professional = false
+        food = false
         guide = choice
         if (framing == Framing.FREE && choice != GuideChoice.OFF) framing = Framing.THIRD
         cancel()
@@ -83,6 +88,16 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     var current by mutableStateOf(emptyList<Joint>())
     var scene by mutableStateOf<Alignment?>(null)
     var locked by mutableStateOf(false)
+    var referenceVisible by mutableStateOf(true)
+        private set
+    fun toggleReference() {
+        if (mode != Mode.POSE || template == null) return
+        cancel()
+        referenceVisible = !referenceVisible
+        current = emptyList()
+        resetHint()
+    }
+
     var showScore by mutableStateOf(false)
     var showReferenceDetails by mutableStateOf(true)
     var showLevel by mutableStateOf(true)
@@ -125,6 +140,9 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     fun select(mode: Mode) {
         cancel()
         if (locked) lock(false)
+        referenceVisible = true
+        professional = false
+        food = false
         this.mode = mode
         menu = null
         resetHint()
@@ -212,6 +230,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     }
 
     internal fun updateAt(pose: List<Joint>, now: Long) {
+        if (mode == Mode.POSE && !referenceVisible) return
         current = pose
         if (lastFrameMs?.let { now-it >= FRAME_LIFETIME_MS } == true) {
             shutter.cancel()

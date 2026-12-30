@@ -13,6 +13,8 @@ def inspect(path, orientation, audio=False, size=None, fps=None, minimum=0, moti
     raw = subprocess.check_output(probe + ["-show_streams", "-of", "json", str(path)])
     streams = json.loads(raw)["streams"]
     tracks = [s for s in streams if s["codec_type"] == "audio"]
+    if audio is None and motion:
+        audio = bool(tracks)
     if audio and len(tracks) != 1:
         raise ValueError("expected one audio track")
     if not audio and tracks:

@@ -13,7 +13,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
@@ -21,7 +20,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 
-/** 工具区展开时只变换取景图层。相机、裁切框、手势共享稳定坐标，提示文字保留系统字号。 */
+/** 托盘覆盖取景区，不移动或缩放预览。相机、裁切框、手势共享稳定坐标，提示文字保留系统字号。 */
 @Composable internal fun FinderArea(
     modifier: Modifier, reserve: Dp, finder: @Composable BoxScope.() -> Unit,
     hints: @Composable BoxScope.() -> Unit, controls: @Composable () -> Unit,
@@ -46,13 +45,8 @@ import androidx.compose.ui.unit.*
         val room = (height-tools.height).coerceAtLeast(0)
         val view = children[0].measure(Constraints.fixed(width,fixed))
         val labels = children[1].measure(Constraints.fixed(width,room))
-        val scale = (room.toFloat()/fixed).coerceAtMost(1f)
         layout(width,height) {
-            view.placeWithLayer(0,(room-fixed).coerceAtLeast(0)/2) {
-                transformOrigin = TransformOrigin(.5f,0f)
-                scaleX = scale
-                scaleY = scale
-            }
+            view.place(0,0)
             labels.place(0,0)
             tools.place(0,room)
         }
@@ -144,7 +138,7 @@ import androidx.compose.ui.unit.*
     open: (Menu) -> Unit, ratio: () -> Unit, toggleLive: () -> Unit,
     rig: CameraRig? = null, closeCamera: (() -> Unit)? = null, review: (() -> Unit)? = null
 ) {
-    val canTime = (s.mode == Mode.FRAME && !s.free && s.guide != GuideChoice.SCENERY) || (s.mode == Mode.POSE && !s.template?.joints.isNullOrEmpty())
+    val canTime = !s.professional && (s.mode == Mode.FRAME && !s.free && s.guide != GuideChoice.SCENERY) || (s.mode == Mode.POSE && s.referenceVisible && !s.template?.joints.isNullOrEmpty())
     SymbolButton(Mark.TIMER,"自拍",s.seconds > 0,enabled = canTime && !s.saving && !s.loading) {
         if (s.seconds > 0) s.cancel() else open(Menu.SELFIE)
     }

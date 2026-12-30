@@ -17,7 +17,7 @@ import java.io.FileOutputStream
  */
 object UpdateInstaller {
 
-    fun install(context: Context, apk: File): Boolean = runCatching {
+    fun install(context: Context, apk: File, targetVersion: String? = null): Boolean = runCatching {
         val packages = context.packageManager
         val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
         val archive = packages.getPackageArchiveInfo(apk.absolutePath, flags) ?: return@runCatching false
@@ -25,7 +25,8 @@ object UpdateInstaller {
         val installed = packages.getPackageInfo(context.packageName, flags)
         val expected = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
         val actual = archive.signingInfo?.apkContentsSigners?.toSet().orEmpty()
-        if (expected.isEmpty() || expected != actual || archive.longVersionCode < installed.longVersionCode)
+        if (!acceptsArchive(expected, actual, installed.longVersionCode, archive.longVersionCode,
+                archive.versionName, targetVersion))
             return@runCatching false
         val uri: Uri = FileProvider.getUriForFile(
             context, "${context.packageName}.fileprovider", apk
@@ -42,6 +43,11 @@ object UpdateInstaller {
         if (ok) scheduleCleanup(apk)
     }
 
+    internal fun <T> acceptsArchive(expected: Set<T>, actual: Set<T>, installed: Long, incoming: Long,
+                                      name: String?, target: String?) =
+        expected.isNotEmpty() && expected == actual &&
+            if (target == null) incoming >= installed else incoming > installed && name == target
+
     /** 延迟删除已交给安装器的 APK。 */
     fun scheduleCleanup(apk: File, delayMs: Long = 120_000L) {
         Handler(Looper.getMainLooper()).postDelayed({
@@ -51,7 +57,7 @@ object UpdateInstaller {
 
     /**
      * 清理上次更新遗留的安装包（App 被杀 / 用户没点安装）。
-     * 只动 `filesDir/updates` 下超过 30 分钟的 APK，不会误删正在下载的文件。
+     * 仅清理更新目录中的旧安装包和差分暂存，断点保留七天。
      */
     fun cleanupOldApks(context: Context, keep: File? = null) {
         runCatching {
@@ -59,9 +65,11 @@ object UpdateInstaller {
             val cutoff = System.currentTimeMillis() - 30L * 60L * 1000L
             dir.listFiles()?.forEach { file ->
                 if (keep != null && file.absolutePath == keep.absolutePath) return@forEach
-                if (file.isFile && file.name.endsWith(".apk") && file.lastModified() < cutoff) {
-                    file.delete()
-                }
+                if (!file.isFile) return@forEach
+                val partial = file.name.endsWith(".part")
+                val stale = if (partial) System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000 else cutoff
+                if ((file.name.endsWith(".apk") || partial || file.name.startsWith("delta-")) &&
+                    file.lastModified() < stale) file.delete()
             }
         }
     }

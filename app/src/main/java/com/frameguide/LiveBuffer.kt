@@ -182,13 +182,22 @@ internal class LiveBuffer(
                 .setDurationLimitMillis(6000).setFileSizeLimit(16L * 1024 * 1024).build()
             val pending = recorder.prepareRecording(app, options)
             // 麦克风被占用或权限在绑定后被收回时只静音本段，不让实况整体失败。
-            if (audio) runCatching { pending.withAudioEnabled() }
+            val withSound = if (audio && app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                try { pending.withAudioEnabled(); true }
+                catch (_: SecurityException) { false }
+                catch (_: IllegalStateException) { false }
+            } else false
             recording = pending.start(app.mainExecutor) events@{ event ->
                 if (finalized) return@events
                 val us = event.recordingStats.recordedDurationNanos / 1000
                 when (event) {
                     is VideoRecordEvent.Start -> started = true
-                    is VideoRecordEvent.Status -> progress(us)
+                    is VideoRecordEvent.Status -> {
+                        val active = withSound && event.recordingStats.audioStats.audioState ==
+                            androidx.camera.video.AudioStats.AUDIO_STATE_ACTIVE
+                        progress(us,active)
+                    }
                     is VideoRecordEvent.Finalize -> finish(!event.hasError() ||
                         event.error == VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED ||
                         event.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED, us)
@@ -198,7 +207,8 @@ internal class LiveBuffer(
             handler.postDelayed(stopTimer, 3000)
         }
 
-        fun progress(us: Long) {
+        private var lastAudio: Boolean? = null
+        fun progress(us: Long, active: Boolean = false) {
             if (!started || finalized || stopping || us <= mediaUs) return
             handler.removeCallbacks(stale)
             handler.postDelayed(stale, 750)
@@ -206,9 +216,10 @@ internal class LiveBuffer(
             mediaUs = us
             sampleMs = SystemClock.elapsedRealtime()
             pressedMs?.let { if (pts < 0L) pts = (us - (sampleMs-it)*1000).coerceAtLeast(0L) }
-            if (first && running && !detached) {
-                discardRecent()
-                if (still == null) status("实况预录中")
+            if (first && running && !detached) discardRecent()
+            if (running && readyForShot() && still == null && lastAudio != active) {
+                lastAudio = active
+                status(if (active) "实况已就绪 · 有声" else "实况已就绪 · 静音")
             }
         }
 
@@ -320,7 +331,7 @@ internal class LiveBuffer(
                     } catch (failure: Throwable) {
                         failure.checkRecoverable()
                         clip.delete()
-                        fail()
+                        publish(null)
                     }
                 }
                 null -> Unit

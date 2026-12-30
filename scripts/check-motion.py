@@ -3,12 +3,12 @@ import argparse
 import json
 from pathlib import Path
 import runpy
-import shutil
 import subprocess
 import tempfile
 from xml.etree import ElementTree
 
 inspect = runpy.run_path(str(Path(__file__).with_name("check-video.py")))["inspect"]
+OPLUS = "{http://ns.oplus.com/photos/1.0/camera/}"
 CAMERA = "{http://ns.google.com/photos/1.0/camera/}"
 ITEM = "{http://ns.google.com/photos/1.0/container/item/}"
 CONTAINER = "{http://ns.google.com/photos/1.0/container/}"
@@ -40,7 +40,7 @@ def xmp_packets(src):
             packets.append(data[len(XMP_HEADER):])
 
 
-def check(path):
+def check(path, require_audio=False):
     with path.open("rb") as src, tempfile.TemporaryDirectory() as folder:
         packets = xmp_packets(src)
         if len(packets) != 1:
@@ -49,32 +49,64 @@ def check(path):
         attrs = next((d for d in root.findall(".//" + RDF + "Description")
                       if d.get(CAMERA + "MotionPhoto") == "1"), None)
         items = [] if attrs is None else attrs.findall(".//" + CONTAINER + "Item")
-        if attrs is None or len(items) != 2:
+        semantics = [i.get(ITEM+"Semantic") for i in items]
+        olive = semantics == ["Primary", "GainMap", "MotionPhoto"]
+        if not olive and semantics != ["Primary", "MotionPhoto"]:
             raise ValueError("invalid motion directory")
-        if [i.get(ITEM+"Semantic") for i in items] != ["Primary", "MotionPhoto"]:
-            raise ValueError("wrong item order")
-        offset = int(attrs.attrib[CAMERA+"MicroVideoOffset"])
+        if [i.get(ITEM+"Mime") for i in items] != ["image/jpeg"]*(len(items)-1)+["video/mp4"]:
+            raise ValueError("wrong media type")
+        offset = int(items[-1].attrib[ITEM+"Length"])
         pts = int(attrs.attrib[CAMERA+"MotionPhotoPresentationTimestampUs"])
-        if int(items[1].attrib[ITEM+"Length"]) != offset or offset <= 0 or offset >= path.stat().st_size-src.tell():
+        if offset <= 0 or offset >= path.stat().st_size-src.tell():
             raise ValueError("invalid video offset")
-        src.seek(-offset-2, 2)
-        if src.read(2) != bytes.fromhex("ffd9"):
-            raise ValueError("missing JPEG end marker")
+        if olive:
+            if attrs.get(OPLUS+"OLivePhotoVersion") != "2" or attrs.get(OPLUS+"MotionPhotoOwner") != "oplus":
+                raise ValueError("invalid OLive profile")
+            video_size = int(attrs.attrib[OPLUS+"VideoLength"])
+            if video_size <= 0 or not 0 <= offset-video_size <= 65536:
+                raise ValueError("invalid OLive video size")
+            stamp = int(attrs.attrib[OPLUS+"MotionPhotoPrimaryPresentationTimestampUs"])
+            gain = int(items[1].attrib[ITEM+"Length"])
+            if not 4 <= gain <= path.stat().st_size-src.tell()-offset-2:
+                raise ValueError("invalid gain map size")
+            src.seek(-offset-gain-2,2)
+            if src.read(4) != bytes.fromhex("ffd9ffd8"):
+                raise ValueError("invalid gain map start")
+            src.seek(-offset-min(gain,18),2)
+            if not src.read(min(gain,18)).rstrip(bytes(1)).endswith(bytes.fromhex("ffd9")):
+                raise ValueError("invalid gain map end")
+        else:
+            video_size = int(attrs.attrib[CAMERA+"MicroVideoOffset"])
+            stamp = int(attrs.attrib[CAMERA+"MicroVideoPresentationTimestampUs"])
+            src.seek(-offset-2,2)
+            if video_size != offset or src.read(2) != bytes.fromhex("ffd9"):
+                raise ValueError("invalid JPEG end or video offset")
+        src.seek(-offset,2)
         video = Path(folder) / "motion.mp4"
         with video.open("wb") as out:
-            shutil.copyfileobj(src,out)
-        result = inspect(video, None, motion=True)
-        if not (pts == -1 or 0 <= pts < result["duration"]*1e6) or pts != int(attrs.attrib[CAMERA+"MicroVideoPresentationTimestampUs"]):
+            remaining = video_size
+            while remaining:
+                chunk = src.read(min(remaining,131072))
+                if not chunk:
+                    raise ValueError("truncated MP4")
+                out.write(chunk)
+                remaining -= len(chunk)
+        if offset > video_size and int.from_bytes(src.read(4),"big") != offset-video_size:
+            raise ValueError("invalid vendor trailer length")
+        result = inspect(video, None, audio=True if require_audio else None, motion=True)
+        if not (pts == -1 or 0 <= pts < result["duration"]*1e6) or pts != stamp:
             raise ValueError("invalid shutter timestamp")
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist",
                         "file", "-f", "mjpeg", "-i", str(path), "-frames:v", "1", "-f", "null", "-"], check=True)
-        return dict(result, shutter_us=pts)
+        return dict(result, shutter_us=pts, profile="OLive2" if olive else "Google", video_bytes=video_size)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("photo",type=Path)
+    parser.add_argument("--require-audio", action="store_true")
+    args = parser.parse_args()
     try:
-        print(json.dumps(check(parser.parse_args().photo.resolve(strict=True))))
+        print(json.dumps(check(args.photo.resolve(strict=True), args.require_audio)))
     except (ValueError, KeyError, OSError, ElementTree.ParseError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"Motion check failed: {exc}")

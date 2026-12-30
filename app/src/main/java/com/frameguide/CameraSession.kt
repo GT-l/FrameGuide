@@ -2,6 +2,8 @@ package com.frameguide
 
 import android.app.KeyguardManager
 import java.io.File
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +22,12 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.MirrorMode
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.UseCase
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.video.FallbackStrategy
@@ -51,6 +59,7 @@ internal class CameraSession(
     private val filters: FilterFrames,
     initialGrade: Grade?,
     private val onPreviewFailure: () -> Unit,
+    private val onCaptureTiming: (String) -> Unit,
     private val onShutter: () -> Unit,
     private val onPublished: (android.net.Uri) -> Unit,
     private val onSaving: (Boolean) -> Unit,
@@ -60,6 +69,13 @@ internal class CameraSession(
     private val onStatus: (ready: Boolean, error: String) -> Unit,
     private val message: (String) -> Unit
 ) {
+    @Volatile var landscape: SceneRequest? = null
+        set(value) {
+            if (field != value) advice = ""
+            field = value
+        }
+    var advice by androidx.compose.runtime.mutableStateOf("")
+        private set
     @Volatile var needsPose = true
     private val main = view.context.mainExecutor
     private val handler = Handler(Looper.getMainLooper())
@@ -89,7 +105,31 @@ internal class CameraSession(
         onAlignment(null)
         onPose(emptyList())
     }
-    private val preview = Preview.Builder().build()
+    @Volatile var metering = false
+    @Volatile private var physicalId: String? = null
+
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun previewWithMeter(): Preview {
+        val builder = Preview.Builder()
+        Camera2Interop.Extender(builder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
+            private var next = 0L
+            @Suppress("DEPRECATION")
+            override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                if (!metering) return
+                val now = SystemClock.elapsedRealtime()
+                if (now < next) return
+                next = now+500
+                val id = physicalId
+                val frame = if (id == null) result else result.physicalCameraResults[id] ?: return
+                val values = SensorValues(frame[CaptureResult.SENSOR_SENSITIVITY],
+                    frame[CaptureResult.SENSOR_EXPOSURE_TIME],frame[CaptureResult.LENS_FOCUS_DISTANCE],
+                    frame[CaptureResult.LENS_APERTURE])
+                main.execute { if (!closed && metering && id == physicalId) rig.pro.observed = values }
+            }
+        })
+        return builder.build()
+    }
+    private val preview = previewWithMeter()
     /** 绑定时按拍照规格创建；绑定失败会逐级回退到默认规格。 */
     private var capture: ImageCapture? = null
     /** 当前绑定是否同时输出 RAW。 */
@@ -180,10 +220,17 @@ internal class CameraSession(
         var match: Pair<SceneTracker, Alignment>? = null
         val sampling = Sampling()
         var skipped = 0
+        val coach = LandscapeCoach()
+        var nextScene = 0L
         var modelMs = 0L
         filters.connect(lut ?: this)
         val infer: (android.graphics.Bitmap) -> List<Joint> = { image ->
             val start = SystemClock.elapsedRealtime()
+            landscape?.takeIf { start >= nextScene }?.let { request ->
+                nextScene = start+300
+                val tip = coach.observe(image,request,start)
+                main.execute { if (!closed && landscape == request) advice = tip }
+            }
             if (lut == null) filters.sample(this) { FilterFrames.center(image, front) }
             if (!needsPose && tracker == null) {
                 modelMs = 0L
@@ -221,7 +268,7 @@ internal class CameraSession(
                 main.execute { deliver(frame, result, cost) }
             },
             accept = { now ->
-                if (!needsPose && tracker == null && pending.get() == null &&
+                if (!needsPose && (landscape == null || now < nextScene) && tracker == null && pending.get() == null &&
                     (lut != null || filters.frame.subscriptionCount.value == 0)) return@PoseAnalyzer false
                 if (now-lastCheck >= 2000) {
                     thermal = power.currentThermalStatus
@@ -245,7 +292,7 @@ internal class CameraSession(
         photoInfo.liveStatus = if (live) "实况暂不可用" else ""
         for ((candidate, withVideo) in spec.plans(live)) {
             try {
-                val cap = PhotoCapability.capture(candidate)
+                val cap = PhotoCapability.capture(candidate, withVideo)
                 cap.targetRotation = rotation
                 val rec = if (withVideo) Recorder.Builder()
                     .setQualitySelector(QualitySelector.from(Quality.HD,
@@ -271,6 +318,7 @@ internal class CameraSession(
                 video = vid
                 rawCapture = candidate.raw
                 hdrCapture = candidate.hdr
+                physicalId = candidate.lens.takeIf { it.startsWith("P:") }?.substringAfterLast(':')
                 photoInfo.effective = candidate
                 if (candidate != spec) message("拍照规格已回退，请查看相机设置中的当前输出")
                 if (live && !withVideo) message("当前组合不支持实况，拍摄静态照片")
@@ -281,7 +329,11 @@ internal class CameraSession(
         }
         val camera = bound ?: throw IllegalStateException("相机绑定失败")
         detachZoom = zoom.bind(camera,main) { zoomSettledMs = SystemClock.elapsedRealtime() }
-        detachRig = rig.bindTo(camera, checkNotNull(capture), view, main)
+        val detach = rig.bindTo(camera, checkNotNull(capture), view, main)
+        val detachPro = runCatching {
+            rig.pro.attach(camera, view.context.getSystemService(android.hardware.camera2.CameraManager::class.java),photoInfo.effective.lens,main)
+        }.getOrNull()
+        detachRig = { detachPro?.invoke(); detach() }
         states = camera.cameraInfo.cameraState
         states?.observe(owner, observer)
         photoInfo.actual = runCatching { capture?.resolutionInfo?.resolution }.getOrNull()
@@ -307,6 +359,7 @@ internal class CameraSession(
         if (!view.context.getSystemService(PowerManager::class.java).isInteractive ||
             view.context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         val cap = capture ?: return
+        val timing = CaptureTiming(live,(shot.grade?.strength ?: 0f) > 0f)
         val companion = rig.companionVideo
         val context = view.context.applicationContext
         val file = try {
@@ -333,6 +386,7 @@ internal class CameraSession(
             file.delete()
             main.execute {
                 saving = false
+                timing.finish()?.let(onCaptureTiming)
                 if (!closed) {
                     onSaving(false)
                     message(text)
@@ -340,7 +394,14 @@ internal class CameraSession(
             }
         }
         val completed = AtomicBoolean()
-        val io = Dispatchers.IO.asExecutor()
+        val io = Executor { work ->
+            try { Dispatchers.IO.asExecutor().execute(work) }
+            catch (_: java.util.concurrent.RejectedExecutionException) {
+                // The analyzer can outlive the UI. Preserve the JPEG even if the IO pool refuses work.
+                try { worker.execute(work) }
+                catch (_: java.util.concurrent.RejectedExecutionException) { work.run() }
+            }
+        }
         fun fail() {
             if (completed.compareAndSet(false, true)) finish("拍摄失败，请重试")
         }
@@ -353,6 +414,7 @@ internal class CameraSession(
                 var text = "保存失败，请检查存储空间"
                 try {
                     text = publishCapture(context, file, shot, hdrCapture, live, media, companion) { uri ->
+                        timing.published()
                         main.execute { if (!closed) onPublished(uri) }
                     }
                 } catch (failure: Throwable) {
@@ -386,6 +448,7 @@ internal class CameraSession(
         fun photoReady() {
             if (jpegSaved) return
             jpegSaved = true
+            timing.jpeg()
             if (segment != null) segment.photo(true) else publish(null)
         }
         fun failed() {
@@ -401,6 +464,7 @@ internal class CameraSession(
         try {
             val callback = object : ImageCapture.OnImageSavedCallback {
                 override fun onCaptureStarted() {
+                    timing.exposure()
                     segment?.shutter()
                     if (!closed && saving) onShutter()
                 }

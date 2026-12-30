@@ -42,6 +42,7 @@ internal class CameraRig(
     private val changed: () -> Unit = {},
     private val message: (String) -> Unit = {}
 ) {
+    val pro = ProControl(this)
     var motionFormat by mutableStateOf(MotionFormat.AUTO)
     var companionVideo by mutableStateOf(false)
     var flash by mutableStateOf(FlashChoice.OFF)
@@ -110,6 +111,7 @@ internal class CameraRig(
     }
 
     fun chooseFlash(choice: FlashChoice) {
+        if (pro.values.iso != null && choice != FlashChoice.OFF) { message("手动曝光时不能开启闪光灯"); return }
         if (!limits.hasFlash) { message("当前镜头没有闪光灯"); return }
         flash = choice
         applyFlash?.invoke(choice.mode)
@@ -124,6 +126,7 @@ internal class CameraRig(
     }
 
     fun adjustEv(index: Int) {
+        if (pro.values.iso != null && index != 0) { message("手动曝光时不能使用 EV"); return }
         val value = index.coerceIn(limits.evRange)
         if (value == ev) return
         ev = value
@@ -133,6 +136,7 @@ internal class CameraRig(
 
     /** x、y 为预览视图内的归一化坐标。 */
     fun focus(x: Float, y: Float) {
+        if (pro.values.focus != null) { message("请先切回自动对焦"); return }
         val action = applyFocus
         if (action == null || !limits.canFocus) { message("当前镜头不支持点按对焦"); return }
         val point = FocusMark(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
@@ -220,8 +224,8 @@ internal fun CameraRig.bindTo(
             if (!it) rig.companionVideo = false
             onLive(it)
         }
-        Note(if (live) "前台循环预录画面与环境声，快门后再录约 1 秒，保留未裁切的实况原图。准备中可拍静态照片。"
-            else "开启后在取景时预录带声音的短片，会保留未裁切的实况原图，同时关闭 HDR。")
+        Note(if (live) "前台循环预录，允许麦克风时录环境声，快门后再录约 1 秒，保留未裁切的实况原图。准备中可拍静态照片。"
+            else "开启后预录短片，麦克风不可用时静音，会保留未裁切的实况原图，同时关闭 HDR。")
         if (live) {
             val profile = rig.motionFormat.resolve()
             SectionLabel("实况格式")
@@ -238,6 +242,8 @@ internal fun CameraRig.bindTo(
         }
         SectionLabel("拍照规格")
         Choice("高像素输出", photo.highRes) { onPhoto(photo.copy(highRes = it)) }
+        if (photo.highRes && !live && !photo.raw && !photo.hdr)
+            Note("静态 JPEG 优先画质，按下快门后可能需要多等一会。")
         if (info.limits.raw || info.limits.hdr) {
             Strip {
                 Text("格式", color = secondaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -266,6 +272,10 @@ internal fun CameraRig.bindTo(
             if (actual.hdr) append(" 保留 HDR 原图，裁切或调色另存。")
             if (live) append(" ${info.liveStatus}")
         })
+        if (info.actual.isNotEmpty() && info.effective != photo) {
+            PanelStatus("设备已降低拍摄规格，以上为实际输出。")
+            TextButton({ onPhoto(info.effective) }) { Text("采用当前输出") }
+        }
         TextButton(done) { Text("完成") }
     }
 }

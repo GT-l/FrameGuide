@@ -41,6 +41,14 @@ class PhotoSpecTest {
         assertEquals(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE, selector.allowedResolutionMode)
     }
 
+    @Test fun highQualityStaticDoesNotChangeLiveOrDefaultStrategy() {
+        val spec = PhotoSpec(highRes = true)
+        assertEquals(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY,PhotoCapability.capture(spec).captureMode)
+        assertEquals(98,PhotoCapability.capture(spec).jpegQuality)
+        for (other in listOf(PhotoCapability.capture(spec,true),PhotoCapability.capture(PhotoSpec())))
+            assertEquals(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY,other.captureMode)
+    }
+
     @Test fun emptyOrBrokenLensKeyFallsBackToBase() {
         val base = CameraSelector.DEFAULT_BACK_CAMERA
         assertSame(base, PhotoCapability.selector(base, ""))
