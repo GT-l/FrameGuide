@@ -65,7 +65,8 @@ internal class CameraRig(
     val evSupported get() = limits.evStep > 0f && limits.evRange.last > limits.evRange.first
     val evLabel: String get() = if (!evSupported) "自动曝光"
         else String.format(Locale.ROOT, "%+.1f EV", ev * limits.evStep)
-    val adjusted get() = flash != FlashChoice.OFF || torch || ev != 0
+    // 闪光灯按钮自己会亮，不再让“更多”跟着亮；只有补光或曝光补偿这类藏在面板里的设置才提示。
+    val adjusted get() = torch || ev != 0
 
     fun attach(
         limits: RigLimits,
@@ -203,7 +204,7 @@ internal fun CameraRig.bindTo(
         if (rig.evSupported) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(rig.evLabel, color = gold, fontSize = 14.sp)
-                Slider(
+                RoundSlider(
                     rig.ev.toFloat(), { rig.adjustEv(it.roundToInt()) },
                     Modifier.weight(1f).padding(horizontal = 8.dp)
                         .semantics { contentDescription = "曝光补偿" },
@@ -219,8 +220,8 @@ internal fun CameraRig.bindTo(
             if (!it) rig.companionVideo = false
             onLive(it)
         }
-        Note(if (live) "前台循环预录无声画面，快门后再录约 1 秒，保留未裁切的实况原图。准备中可拍静态照片。"
-            else "开启后在取景时预录无声短片，会保留未裁切的实况原图，同时关闭 HDR。")
+        Note(if (live) "前台循环预录画面与环境声，快门后再录约 1 秒，保留未裁切的实况原图。准备中可拍静态照片。"
+            else "开启后在取景时预录带声音的短片，会保留未裁切的实况原图，同时关闭 HDR。")
         if (live) {
             val profile = rig.motionFormat.resolve()
             SectionLabel("实况格式")

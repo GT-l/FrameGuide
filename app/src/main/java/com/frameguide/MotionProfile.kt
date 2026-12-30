@@ -10,7 +10,7 @@ internal interface MotionProfile {
     fun prepare(clip: File, ptsUs: Long, oldXmp: List<ByteArray>): MotionExtension?
 }
 
-internal class MotionExtension(val attributes: String, val prefix: ByteArray)
+internal class MotionExtension(val attributes: String, val prefix: ByteArray, val gainMap: ByteArray? = null)
 
 internal object GoogleMotion : MotionProfile {
     override val label = "Google 标准"

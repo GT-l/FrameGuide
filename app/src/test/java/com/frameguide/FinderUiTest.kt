@@ -288,7 +288,7 @@ class FinderZoomTest : FinderFixture() {
             button("约 48 mm").assertIsDisplayed()
             ui.onNodeWithTag("fg_zoom_2_on").assertIsSelected().assertHasClickAction()
             button("切换到 2 倍").performTouchInput { longClick() }
-            button("变焦倍率").performTouchInput { swipeRight() }
+            button("变焦倍率").performTouchInput { swipeLeft() }
             ui.runOnIdle { check(studio.zoom.ratio > 2f) }
             button("变焦倍率").performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
             button("收起").performClick()

@@ -79,7 +79,7 @@ import kotlinx.coroutines.sync.withPermit
     if (note != null) Note(note)
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp),verticalAlignment = Alignment.CenterVertically) {
         Text("${(state.strength*100).roundToInt()}%",Modifier.widthIn(min = 44.dp),color = gold,fontSize = 14.sp)
-        Slider(state.strength,{ state.strength = it },Modifier.weight(1f).padding(horizontal = 8.dp)
+        RoundSlider(state.strength,{ state.strength = it },Modifier.weight(1f).padding(horizontal = 8.dp)
             .semantics { contentDescription = "调色强度" })
         CompareOriginal(state)
     }
@@ -183,6 +183,7 @@ private val thumbnailWorkers = Semaphore(2)
     val stroke by animateColorAsState(if (chosen) gold else Color.Transparent,
         if (LocalMotionEnabled.current) tween(Motion.quick) else snap(),label = "filmstrip")
     Column(Modifier.width(maxOf(70.dp,side+8.dp)).namedAction(entry?.name ?: "原色")
+        .clip(RoundedCornerShape(14.dp))
         .selectable(chosen,enabled = !state.busy,role = Role.RadioButton) {
         if (entry == null) state.reset() else state.select(entry)
     },horizontalAlignment = Alignment.CenterHorizontally) {

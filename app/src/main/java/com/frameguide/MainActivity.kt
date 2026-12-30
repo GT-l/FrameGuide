@@ -116,7 +116,7 @@ class MainActivity : ComponentActivity() {
             audioGranted = granted
             // 授权后直接打开声音，省掉再点一次；拒绝时保持静音并说明原因。
             clipSpec = clipSpec.copy(audio = granted)
-            if (!granted) message("未授予麦克风权限，录像保持静音")
+            if (!granted) message("未授予麦克风权限，实况和录像保持静音")
         }
         val prefs = remember { getSharedPreferences("optics", MODE_PRIVATE) }
         val rig = remember {
@@ -152,11 +152,11 @@ class MainActivity : ComponentActivity() {
         val neutral = remember { lazy { Grade(CubeLut.preset("clear"),0f) } }
         val transparentGrade = if (color.opened) neutral.value else null
         val renderPhotoGrade = color.preview ?: transparentGrade
-        DisposableEffect(allowed, binding, s.viewport, s.front, rotation, renderPhotoGrade != null, video, livePhoto, photoSpec) {
+        DisposableEffect(allowed, binding, s.viewport, s.front, rotation, renderPhotoGrade != null, video, livePhoto, audioGranted, photoSpec) {
             s.error = ""
             if (!video && allowed && binding != null && s.viewport.width > 0 && s.viewport.height > 0) {
                 s.session = CameraSession(this@MainActivity, photoView, worker.executor, reader, s.front, s.zoom, rig, livePhoto,
-                    photoSpec, photoInfo, color.filters,
+                    audioGranted, photoSpec, photoInfo, color.filters,
                     initialGrade = renderPhotoGrade, onPreviewFailure = {
                         color.opened = false
                         color.reset()
@@ -327,7 +327,13 @@ class MainActivity : ComponentActivity() {
                 if (!livePhoto && photoSpec.hdr) photoSpec = photoSpec.copy(hdr = false)
                 livePhoto = !livePhoto
                 if (!livePhoto) rig.companionVideo = false
-                message(if (livePhoto) "实况已开 · 保留完整原图和无声动态" else "实况已关")
+                // 开实况时顺便要麦克风，实况短片才带环境声；拒绝授权仍保留无声实况。
+                if (livePhoto && !audioGranted) askAudio.launch(RECORD_AUDIO)
+                message(when {
+                    !livePhoto -> "实况已关"
+                    audioGranted -> "实况已开 · 保留完整原图和有声动态"
+                    else -> "实况已开 · 允许麦克风后录下声音"
+                })
             },rig = rig,closeCamera = if (cameraTray) ::finishTools else null,
                 review = lastPhoto?.let { uri ->
                     {

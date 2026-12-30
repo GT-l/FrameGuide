@@ -45,6 +45,7 @@ internal class CameraSession(
     private val zoom: CameraZoom,
     private val rig: CameraRig,
     private val live: Boolean,
+    private val audio: Boolean,
     private val photo: PhotoSpec,
     private val photoInfo: PhotoInfo,
     private val filters: FilterFrames,
@@ -260,9 +261,13 @@ internal class CameraSession(
                 val lens = if (candidate.lens.isEmpty()) base else selector
                 bound = cameraProvider.bindToLifecycle(owner, lens, group)
                 capture = cap
-                liveBuffer = rec?.let { LiveBuffer(view.context.applicationContext, it) { state ->
-                    if (!closed) photoInfo.liveStatus = state
-                } }
+                liveBuffer = rec?.let {
+                    val mic = audio && view.context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    LiveBuffer(view.context.applicationContext, it, audio = mic) { state ->
+                        if (!closed) photoInfo.liveStatus = state
+                    }
+                }
                 video = vid
                 rawCapture = candidate.raw
                 hdrCapture = candidate.hdr

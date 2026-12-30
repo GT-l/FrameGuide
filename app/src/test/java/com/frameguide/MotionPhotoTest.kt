@@ -285,12 +285,33 @@ class MotionPhotoTest {
                 val out = result.copyOfRange(result.size-src.size,result.size)
                 val text = result.toString(Charsets.ISO_8859_1)
                 assertEquals(src.size.toLong(),MotionPhoto.videoOffset(dest))
-                for (tag in listOf("OpCamera:VideoLength","GCamera:MicroVideoOffset","Item:Length"))
+                for (tag in listOf("OpCamera:VideoLength","Item:Length"))
                     assertTrue(text.contains("$tag=\"${src.size}\""))
                 assertTrue(text.contains("OpCamera:MotionPhotoPrimaryPresentationTimestampUs=\"2043952\""))
                 assertTrue(text.contains("GCamera:MotionPhotoPresentationTimestampUs=\"2043952\""))
                 assertTrue(text.contains("OpCamera:OLivePhotoVersion=\"2\""))
-                assertFalse(text.contains("GainMap"))
+                // OLive v2 需要三项目录、尾随增益图占位与 MPF 段；旧 MicroVideo 字段不再写入。
+                assertTrue(text.contains("Item:Semantic=\"GainMap\""))
+                assertFalse(text.contains("MicroVideo"))
+                val gainLength = Regex("Item:Semantic=\"GainMap\" Item:Length=\"(\\d+)\"").find(text)!!.groupValues[1].toLong()
+                assertTrue(gainLength > 16)
+                val end = primaryJpegEnd(result)
+                val gain = result.copyOfRange(end.toInt(), end.toInt() + gainLength.toInt())
+                assertEquals(0xff.toByte(), gain[0]); assertEquals(0xd8.toByte(), gain[1])
+                assertEquals(0xff.toByte(), gain[gain.size-18]); assertEquals(0xd9.toByte(), gain[gain.size-17])
+                for (i in gain.size-16 until gain.size) assertEquals(0, gain[i].toInt())
+                val mp4Start = end.toInt() + gainLength.toInt()
+                assertEquals("ftyp", String(result, mp4Start + 4, 4, Charsets.US_ASCII))
+                // MPF APP2 位于主图段内：主图大小与增益图偏移都和文件实际布局一致。
+                val mpfAt = text.indexOf("MPF\u0000")
+                assertTrue(mpfAt > 4)
+                assertEquals(0xffe2, ((result[mpfAt-4].toInt() and 255) shl 8) or (result[mpfAt-3].toInt() and 255))
+                val entries = java.nio.ByteBuffer.wrap(result.copyOfRange(mpfAt + 4 + 50, mpfAt + 4 + 82))
+                assertEquals(0x00030000, entries.getInt(0)); assertEquals(end.toInt(), entries.getInt(4))
+                assertEquals(0, entries.getInt(8))
+                assertEquals(0, entries.getInt(16)); assertEquals(gainLength.toInt(), entries.getInt(20))
+                assertEquals(end.toInt(), mpfAt + 4 + entries.getInt(24))
+                assertEquals(1, Regex("http://ns.adobe.com/xap/1.0/\u0000").findAll(text).count())
                 val bytes = java.nio.ByteBuffer.wrap(out)
                 assertEquals(1462L, if (wide) bytes.getLong(32) else bytes.getInt(24).toLong())
                 assertEquals(176,bytes.getInt(1310))
@@ -325,5 +346,24 @@ class MotionPhotoTest {
             assertTrue(MotionPhoto.build(still,video,dest,100,GoogleMotion))
             assertFalse(dest.readBytes().toString(Charsets.ISO_8859_1).contains(OplusMotion.NS))
         } finally { still.delete(); video.delete(); dest.delete() }
+    }
+
+    private fun primaryJpegEnd(bytes: ByteArray): Long {
+        var i = 2
+        while (i + 4 <= bytes.size) {
+            assertEquals(0xff, bytes[i].toInt() and 255)
+            val marker = bytes[i+1].toInt() and 255
+            if (marker == 0xda) {
+                var j = i + 2
+                while (j + 1 < bytes.size) {
+                    if ((bytes[j].toInt() and 255) == 0xff && (bytes[j+1].toInt() and 255) == 0xd9) return (j + 2).toLong()
+                    j++
+                }
+                error("no EOI")
+            }
+            val length = ((bytes[i+2].toInt() and 255) shl 8) or (bytes[i+3].toInt() and 255)
+            i += 2 + length
+        }
+        error("no SOS")
     }
 }

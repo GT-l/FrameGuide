@@ -129,7 +129,7 @@ internal fun Modifier.insideFrame(geometry: FrameGeometry) = layout { measurable
                 val axis = if (b.width < viewport.width) "左 → 右" else "上 → 下"
                 Text("裁切位置 · $axis",style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Slider(settings.offset,{ change(settings.copy(offset = it)) },
+                    RoundSlider(settings.offset,{ change(settings.copy(offset = it)) },
                         Modifier.weight(1f).semantics { contentDescription = "裁切位置" })
                     TextButton({ change(settings.copy(offset = .5f)) }) { Text("居中") }
                 }

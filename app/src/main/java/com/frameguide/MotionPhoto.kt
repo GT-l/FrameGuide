@@ -1,6 +1,7 @@
 package com.frameguide
 
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -64,6 +65,67 @@ internal object MotionPhoto {
  </rdf:RDF>
 </x:xmpmeta>
 <?xpacket end="w"?>"""
+    }
+
+    /** OPlus OLive v2 目录：主图、GainMap 占位图与内嵌视频；不写旧 MicroVideo 字段。 */
+    fun xmpOplus(videoLength: Long, gainMapLength: Long, presentationTimestampUs: Long, attributes: String = ""): String {
+        return """<?xpacket begin="$BOM" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="$RDF_NS">
+  <rdf:Description rdf:about=""
+    xmlns:GCamera="$CAMERA_NS"
+    xmlns:Container="$CONTAINER_NS"
+    xmlns:Item="$ITEM_NS"$attributes
+    GCamera:MotionPhoto="1"
+    GCamera:MotionPhotoVersion="1"
+    GCamera:MotionPhotoPresentationTimestampUs="$presentationTimestampUs">
+   <Container:Directory>
+    <rdf:Seq>
+     <rdf:li rdf:parseType="Resource">
+      <Container:Item Item:Mime="image/jpeg" Item:Semantic="Primary" Item:Length="0" Item:Padding="0"/>
+     </rdf:li>
+     <rdf:li rdf:parseType="Resource">
+      <Container:Item Item:Mime="image/jpeg" Item:Semantic="GainMap" Item:Length="$gainMapLength" Item:Padding="0"/>
+     </rdf:li>
+     <rdf:li rdf:parseType="Resource">
+      <Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="$videoLength"/>
+     </rdf:li>
+    </rdf:Seq>
+   </Container:Directory>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"""
+    }
+
+    private const val GAIN_MAP_PADDING = 16
+    private const val MPF_SEGMENT_SIZE = 90 // 2 标记 + 2 长度 + 86 负载
+
+    /**
+     * MPF APP2：记录主图（JPEG）与尾部 GainMap（第二幅图像）。偏移相对 TIFF 头。
+     * OPlus OLive 读取器解析 JPEG 段时依赖这个段，缺少时整个文件会被当作普通照片。
+     */
+    private fun mpfSegment(primaryLength: Long, gainMapLength: Long, tiffOffset: Long): ByteArray {
+        val dataOffset = primaryLength - tiffOffset
+        require(primaryLength in 1..0xffffffffL && dataOffset in 0..0xffffffffL && gainMapLength in 1..0xffffffffL)
+        val payload = java.nio.ByteBuffer.allocate(86).order(java.nio.ByteOrder.BIG_ENDIAN).apply {
+            put("MPF".toByteArray(Charsets.US_ASCII)); put(0)
+            put(0x4d); put(0x4d); putShort(0x2a.toShort()); putInt(8)
+            putShort(3.toShort())
+            putShort(0xb000.toShort()); putShort(7.toShort()); putInt(4); put("0100".toByteArray(Charsets.US_ASCII))
+            putShort(0xb001.toShort()); putShort(4.toShort()); putInt(1); putInt(2)
+            putShort(0xb002.toShort()); putShort(7.toShort()); putInt(32); putInt(50)
+            putInt(0)
+            putInt(0x00030000); putInt(primaryLength.toInt()); putInt(0); putShort(0.toShort()); putShort(0.toShort())
+            putInt(0); putInt(gainMapLength.toInt()); putInt(dataOffset.toInt()); putShort(0.toShort()); putShort(0.toShort())
+        }.array()
+        return ByteArrayOutputStream().also { out ->
+            DataOutputStream(out).use {
+                it.writeShort(0xffe2)
+                it.writeShort(payload.size + 2)
+                it.write(payload)
+            }
+        }.toByteArray()
     }
 
     private data class Span(val start: Long, val end: Long)
@@ -226,8 +288,10 @@ internal object MotionPhoto {
         "MicroVideo", "MicroVideoVersion", "MicroVideoOffset", "MicroVideoPresentationTimestampUs")
 
     /** 将其它标准 XMP 元数据合并进唯一数据包，并让实况描述在最前，兼顾只检查首个 RDF 描述的旧读取器。 */
-    private fun mergedXmp(videoLength: Long, pts: Long, old: List<ByteArray>, attributes: String): ByteArray {
-        val text = xmp(videoLength, pts, attributes)
+    private fun mergedXmp(videoLength: Long, pts: Long, old: List<ByteArray>, attributes: String,
+                          gainMapLength: Long? = null): ByteArray {
+        val text = if (gainMapLength != null) xmpOplus(videoLength, gainMapLength, pts, attributes)
+            else xmp(videoLength, pts, attributes)
         if (old.isEmpty()) return xmpHeader + text.toByteArray(Charsets.UTF_8)
         val doc = parseXmp(text)
         val rdf = doc.getElementsByTagNameNS(RDF_NS, "RDF").item(0)
@@ -281,15 +345,25 @@ internal object MotionPhoto {
             val enhanced = try {
                 profile.prepare(clip, presentationTimestampUs, layout.oldXmp)?.let { extension ->
                     require(extension.prefix.size <= size)
-                    val xml = mergedXmp(size, presentationTimestampUs, layout.oldXmp, extension.attributes)
-                    if (xml.size + 2 <= 0xffff) xml to extension.prefix else null
+                    val gainLength = extension.gainMap?.let { it.size.toLong() + GAIN_MAP_PADDING }
+                    val xml = mergedXmp(size, presentationTimestampUs, layout.oldXmp, extension.attributes, gainLength)
+                    if (xml.size + 2 <= 0xffff) Triple(xml, extension.prefix, extension.gainMap) else null
                 }
             } catch (failure: Exception) {
                 failure.checkRecoverable()
                 null
             }
             val packet = enhanced?.first ?: mergedXmp(size, presentationTimestampUs, layout.oldXmp, "")
+            val gainMap = enhanced?.third
             require(packet.size + 2 <= 0xffff)
+            // 新 XMP 与可选的 MPF 都写在第一个非 APP 段之前，所以主图长度可提前算出。
+            val insertPosition = layout.insertion - layout.oldSpans.sumOf { it.end - it.start }
+            val mpf = gainMap?.let {
+                // 2 字节标记 + 2 字节长度 + 数据包
+                val packetEnd = insertPosition + 4 + packet.size
+                val primaryLength = packetEnd + MPF_SEGMENT_SIZE + (still.length() - layout.insertion)
+                mpfSegment(primaryLength, it.size.toLong() + GAIN_MAP_PADDING, packetEnd + 8)
+            }
             DataOutputStream(dest.outputStream().buffered()).use { out ->
                 still.inputStream().buffered().use { source ->
                     var cursor = 0L
@@ -298,6 +372,7 @@ internal object MotionPhoto {
                         out.writeShort(0xffe1)
                         out.writeShort(packet.size + 2)
                         out.write(packet)
+                        if (mpf != null) out.write(mpf)
                         inserted = true
                     }
                     for (span in layout.oldSpans) {
@@ -316,6 +391,10 @@ internal object MotionPhoto {
                         insert()
                     }
                     source.copyExactly(out, still.length() - cursor)
+                }
+                if (gainMap != null) {
+                    out.write(gainMap)
+                    out.write(ByteArray(GAIN_MAP_PADDING))
                 }
                 clip.inputStream().use { input ->
                     val prefix = enhanced?.second
@@ -343,18 +422,18 @@ internal object MotionPhoto {
             val attrs = parseXmp(xml).getElementsByTagNameNS(RDF_NS, "Description")
             for (i in 0 until attrs.length) {
                 val description = attrs.item(i) as Element
-                if (description.getAttributeNS(CAMERA_NS, "MotionPhoto") == "1") {
-                    lengths.add(description.getAttributeNS(CAMERA_NS, "MicroVideoOffset").toLong())
-                }
+                if (description.getAttributeNS(CAMERA_NS, "MotionPhoto") != "1") continue
+                val length = description.getAttributeNS(CAMERA_NS, "MicroVideoOffset").toLongOrNull()
+                    ?: description.getAttributeNS(OplusMotion.NS, "VideoLength").toLongOrNull()
+                if (length != null) lengths.add(length)
             }
         }
         val length = lengths.single()
         require(length > 0 && length < file.length())
         RandomAccessFile(file, "r").use {
-            it.seek(file.length() - length - 2)
-            require(it.readUnsignedShort() == 0xffd9)
-            it.skipBytes(4)
-            require(it.readInt() == 0x66747970)
+            it.seek(file.length() - length)
+            require(it.readInt() > 0)
+            require(it.readInt() == 0x66747970) // 文件末尾为内嵌 MP4
         }
         length
     }.getOrDefault(-1L)

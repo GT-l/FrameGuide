@@ -290,7 +290,7 @@ internal fun Modifier.finderGesture(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("透明度",fontSize = 14.sp)
-            Slider(t.place.opacity,{ value ->
+            RoundSlider(t.place.opacity,{ value ->
                 if (!dragging) s.checkpoint()
                 dragging = true
                 s.edit { it.copy(opacity = value) }

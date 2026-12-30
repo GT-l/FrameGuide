@@ -102,7 +102,11 @@ import androidx.compose.ui.unit.*
     val textColor by animateColorAsState(if (active) gold else if (enabled) Color.White else secondaryText.copy(.6f),
         if (motion) Motion.color else snap(),label = "mode")
     val w by animateDpAsState(if (active) 20.dp else 0.dp,if (motion) Motion.size else snap(),label = "mode bar")
-    Box(Modifier.sizeIn(minWidth = 50.dp,minHeight = 48.dp).namedAction(name).selectable(active,enabled,Role.Tab,action),
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    // 模式标签没有独立底板，关掉默认方形波纹，只保留下划线与文字变色。
+    Box(Modifier.sizeIn(minWidth = 50.dp,minHeight = 48.dp).namedAction(name)
+        .selectable(selected = active, interactionSource = source, indication = null,
+            enabled = enabled, role = Role.Tab, onClick = action),
         contentAlignment = Alignment.Center) {
         val narrow = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         Text(if (narrow && name == "参考拍摄") "参考" else name,color = textColor,fontSize = 15.sp,maxLines = 1,
@@ -144,7 +148,7 @@ import androidx.compose.ui.unit.*
     SymbolButton(Mark.TIMER,"自拍",s.seconds > 0,enabled = canTime && !s.saving && !s.loading) {
         if (s.seconds > 0) s.cancel() else open(Menu.SELFIE)
     }
-    Press("画幅",selected = quick,action = ratio) {
+    Press("画幅",selected = quick,action = ratio,round = false) {
         val format = if (frame.ratio == PhotoRatio.CUSTOM) "自定" else frame.ratio.label
         Box(Modifier.border(1.5.dp,if (quick) gold else Color.White,RoundedCornerShape(6.dp))
             .padding(horizontal = 5.dp,vertical = 2.dp)) {

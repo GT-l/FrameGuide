@@ -42,7 +42,8 @@ internal fun shutterUs(encodedUs: Long, elapsedMs: Long, durationUs: Long): Long
     (encodedUs + elapsedMs.coerceAtLeast(0) * 1000).coerceIn(0, (durationUs - 33_334).coerceAtLeast(0))
 
 /**
- * 仅在用户开启实况、相机前台打开时预录无声短片。一个在写片段，轮换时不延迟快门。
+ * 仅在用户开启实况、相机前台打开时预录短片。一个在写片段，轮换时不延迟快门。
+ * 授予麦克风时每段同时录下环境声；未授权或录音失败仍保留画面。
  * 每段独立持有照片回调，旧段结束、重新绑定甚至退出界面都不会取消照片保存。
  */
 internal data class LiveMedia(val motion: File?, val video: File) {
@@ -79,6 +80,7 @@ internal class LiveBuffer(
     private val app: Context,
     private val recorder: Recorder,
     private val launchSegment: (Segment) -> Unit = { it.start() },
+    private val audio: Boolean = false,
     private val status: (String) -> Unit
 ) {
     private val handler = Handler(Looper.getMainLooper())
@@ -178,7 +180,10 @@ internal class LiveBuffer(
         fun start() {
             val options = FileOutputOptions.Builder(clip)
                 .setDurationLimitMillis(6000).setFileSizeLimit(16L * 1024 * 1024).build()
-            recording = recorder.prepareRecording(app, options).start(app.mainExecutor) events@{ event ->
+            val pending = recorder.prepareRecording(app, options)
+            // 麦克风被占用或权限在绑定后被收回时只静音本段，不让实况整体失败。
+            if (audio) runCatching { pending.withAudioEnabled() }
+            recording = pending.start(app.mainExecutor) events@{ event ->
                 if (finalized) return@events
                 val us = event.recordingStats.recordedDurationNanos / 1000
                 when (event) {

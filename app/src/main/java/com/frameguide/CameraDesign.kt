@@ -5,6 +5,8 @@ import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -17,10 +19,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -135,9 +140,20 @@ internal enum class Mark(val path: String) {
     }
 }
 
+/** 圆形按钮只认圆形触区：落在方形外框四角的点按被吞掉，不会触发控件。 */
+private fun Modifier.circleTouch(enabled: Boolean): Modifier = pointerInput(enabled) {
+    if (!enabled) return@pointerInput
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val reach = minOf(size.width,size.height) / 2f
+        val center = Offset(size.width / 2f,size.height / 2f)
+        if ((down.position - center).getDistance() > reach) down.consume()
+    }
+}
+
 @Composable internal fun Press(
     label: String, modifier: Modifier = Modifier, enabled: Boolean = true, selected: Boolean? = null,
-    action: () -> Unit, body: @Composable BoxScope.() -> Unit
+    round: Boolean = true, action: () -> Unit, body: @Composable BoxScope.() -> Unit
 ) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -145,6 +161,7 @@ internal enum class Mark(val path: String) {
     val zoom by animateFloatAsState(if (motion && pressed) .94f else 1f,
         if (motion) Motion.press else snap(),label = "press")
     Box(modifier.sizeIn(minWidth = 48.dp,minHeight = 48.dp)
+        .then(if (round) Modifier.circleTouch(enabled) else Modifier)
         .semantics { contentDescription = label; if (selected != null) this.selected = selected }
         .clickable(source,null,enabled,role = Role.Button,onClick = action)
         .graphicsLayer { scaleX = zoom; scaleY = zoom; alpha = if (enabled) 1f else .42f },
@@ -164,10 +181,19 @@ internal enum class Mark(val path: String) {
 @Composable internal fun Segment(label: String, chosen: Boolean, modifier: Modifier = Modifier,
                                  enabled: Boolean = true, action: () -> Unit) {
     val motion = LocalMotionEnabled.current
-    val bg by animateColorAsState(if (!enabled) card else if (chosen) gold else Color.Transparent,if (motion) Motion.color else snap(),label = "selection")
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val bg by animateColorAsState(when {
+        !enabled -> card
+        chosen -> gold
+        pressed -> Color.White.copy(.12f)
+        else -> Color.Transparent
+    },if (motion) Motion.color else snap(),label = "selection")
     val fg by animateColorAsState(if (!enabled) secondaryText.copy(alpha = .65f) else if (chosen) Color.Black else Color.White,if (motion) Motion.color else snap(),label = "type")
+    // 关掉默认方形波纹，按压只点亮可见胶囊；触控盒仍保留 48dp 供布局与读屏使用。
     Box(modifier.sizeIn(minWidth = 48.dp,minHeight = 48.dp).namedAction(label)
-        .selectable(chosen,enabled,Role.RadioButton,action),
+        .selectable(selected = chosen, interactionSource = source, indication = null,
+            enabled = enabled, role = Role.RadioButton, onClick = action),
         contentAlignment = Alignment.Center) {
         Text(label,Modifier.background(bg,CircleShape).padding(horizontal = 11.dp, vertical = 6.dp),
             color = fg, fontSize = 14.sp,fontWeight = if(chosen) FontWeight.SemiBold else FontWeight.Medium,
@@ -203,6 +229,18 @@ internal enum class Mark(val path: String) {
         }
         Glyph(Mark.RIGHT,secondaryText,16.dp)
     }
+}
+
+/** 统一使用圆形滑块，替代 Material 默认的竖条手柄。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun RoundSlider(
+    value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0,
+    onValueChangeFinished: (() -> Unit)? = null
+) {
+    Slider(value = value, onValueChange = onValueChange, modifier = modifier, valueRange = valueRange,
+        steps = steps, onValueChangeFinished = onValueChangeFinished,
+        thumb = { Box(Modifier.size(22.dp).background(Color.White, CircleShape)) })
 }
 
 @Composable internal fun CaptureButton(

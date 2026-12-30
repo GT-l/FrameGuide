@@ -7,6 +7,14 @@ import java.nio.ByteBuffer
 /** Optional OLive v2 profile. Never move media, rewrite sample tables or edit the source clip. */
 internal object OplusMotion : MotionProfile {
     override val label = "OPlus 兼容"
+    /**
+     * 64×48 中性灰占位 GainMap（基线 JPEG，170 字节）。
+     * OLive v2 读取器按目录解析第二幅图像；没有 hdrgm 元数据，不触发 HDR 合成。
+     */
+    private val GAIN_MAP: ByteArray = java.util.Base64.getDecoder().decode(
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAwAEABAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AAAAAAAAAAAAAAAAA/9k="
+    )
+
     const val NS = "http://ns.oplus.com/photos/1.0/camera/"
 
     fun supported(brand: String?, maker: String?) = listOf(brand, maker).any {
@@ -22,7 +30,7 @@ internal object OplusMotion : MotionProfile {
     OpCamera:MotionPhotoOwner="oplus"
     OpCamera:OLivePhotoVersion="2"
     OpCamera:VideoLength="${clip.length()}""""
-        return MotionExtension(attributes, prefix)
+        return MotionExtension(attributes, prefix, GAIN_MAP)
     }
 
     private data class Box(val start: Long, val data: Long, val end: Long, val type: String) {
