@@ -6,7 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.unit.IntSize
 
 internal sealed interface Tray
-internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST, CAMERA, PRO }
+internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST, CAMERA, PRO, GRID }
 internal enum class Mode(val label: String) : Tray { FRAME("照片"), POSE("参考拍摄"), SCENE("锁定背景"), LENS("镜头模拟") }
 internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, RECIPES, GEAR, ABOUT, FRAME, EDIT, DIAGNOSTICS, RECOVERY }
 
@@ -26,6 +26,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
 
     var mode by mutableStateOf(Mode.FRAME)
     var professional by mutableStateOf(false)
+    var autoFood by mutableStateOf(true)
     var food by mutableStateOf(false)
     val scenery get() = mode == Mode.FRAME && !professional && guide == GuideChoice.SCENERY
     var guide by mutableStateOf(GuideChoice.AUTO)
@@ -46,6 +47,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
 
     fun chooseGuide(choice: GuideChoice) {
         professional = false
+        autoFood = true
         food = false
         guide = choice
         if (framing == Framing.FREE && choice != GuideChoice.OFF) framing = Framing.THIRD
@@ -142,6 +144,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
         if (locked) lock(false)
         referenceVisible = true
         professional = false
+        autoFood = true
         food = false
         this.mode = mode
         menu = null

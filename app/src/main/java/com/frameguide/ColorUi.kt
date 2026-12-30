@@ -37,8 +37,6 @@ import kotlinx.coroutines.sync.withPermit
 
 // 在组合期间读取强度与按压状态，保证仅滑动或按住也会重新提交参数。
 @Composable internal fun BindGrade(state: ColorState, apply: (photo: Grade?, preview: Grade?) -> Unit) {
-    val input = state.input
-    LaunchedEffect(state,input) { state.process(input) }
     val photo = state.grade
     val preview = state.preview
     SideEffect { apply(photo, preview) }
@@ -131,11 +129,13 @@ private val thumbnailWorkers = Semaphore(2)
 
 @Composable private fun FilterWindow(entry: LutEntry?, state: ColorState, side: Dp) {
     val frames = state.filters
+    val tone by rememberUpdatedState(state.tone)
     val strength by rememberUpdatedState(if (entry?.id == state.selected) state.strength else 1f)
     val preview by produceState<android.graphics.Bitmap?>(null, entry?.id, frames) {
         withContext(Dispatchers.Default) {
             var colorizer: ThumbnailColorizer? = null
             var last: IntArray? = null
+            var lastTone = neutralTone
             var lastStrength = -1f
             var session = Long.MIN_VALUE
             try {
@@ -156,15 +156,17 @@ private val thumbnailWorkers = Semaphore(2)
                         val token = frames.generation
                         val current = frames.frame.value ?: return@withPermit
                         val level = strength
-                        if (session == token && lastStrength == level && last.contentEquals(current)) return@withPermit
+                        val adjustment = tone
+                        if (session == token && lastStrength == level && lastTone == adjustment && last.contentEquals(current)) return@withPermit
                         val then = android.os.SystemClock.elapsedRealtime()
-                        val bitmap = checkNotNull(colorizer).tile(current, level)
+                        val bitmap = checkNotNull(colorizer).tile(current, level, adjustment)
                         frames.recordWork(token, android.os.SystemClock.elapsedRealtime() - then)
                         if (currentCoroutineContext().isActive && frames.generation == token &&
                             frames.frame.value != null) {
                             value = bitmap
                             last = current
                             lastStrength = level
+                            lastTone = adjustment
                             session = token
                         } else bitmap.recycle()
                     }

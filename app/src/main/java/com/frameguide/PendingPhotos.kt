@@ -34,6 +34,7 @@ internal object PendingPhotos {
                     grade.lut.min.forEach(out::writeFloat)
                     grade.lut.max.forEach(out::writeFloat)
                     grade.lut.data.forEach(out::writeFloat)
+                    grade.tone.values().forEach(out::writeFloat)
                 }
             }
         } catch (_: Exception) { spec.delete() }
@@ -46,7 +47,12 @@ internal object PendingPhotos {
         val output = PhotoOutput.valueOf(input.readUTF())
         val grade = if (input.readBoolean()) {
             val strength = input.readFloat()
-            Grade(CubeLut.restore(input), strength)
+            val cube = CubeLut.restore(input)
+            // 0.3.9 and earlier stored only the cube. Reject incomplete new settings.
+            var tone = neutralTone
+            if (input.available() > 0) repeat(7) { tone = tone.set(it,input.readFloat()) }
+            require(input.read() == -1)
+            Grade(cube, strength, tone)
         } else null
         Shot(geometry, output, grade)
     }

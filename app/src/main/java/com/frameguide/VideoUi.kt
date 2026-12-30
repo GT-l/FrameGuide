@@ -49,8 +49,8 @@ internal fun canUseRecorder(phase: ClipPhase, ready: Boolean, zoomPending: Boole
 
 // 原色也要锁定。色彩托盘使用的零强度直通管线在停录完成以前不能随托盘一起拆掉。
 internal data class VideoLook(val render: Grade?, val name: String) {
-    val active get() = render?.takeIf { it.strength > 0f }
-    val label get() = active?.let { "$name · ${(it.strength*100).roundToInt()}%" } ?: "原色"
+    val active get() = render?.takeIf { it.active }
+    val label get() = active?.let { if (it.strength == 0f) name else "$name · ${(it.strength*100).roundToInt()}%" } ?: "原色"
 }
 
 internal class RecordingLook {
@@ -85,7 +85,10 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
         if (tray == VideoTray.COLOR && colors != null && colors.entries.isEmpty()) colors.initialize()
     }
     val recordingLook = remember(binding,front,retry,zoom,spec,audioGranted) { RecordingLook() }
-    val preview = if (tray == VideoTray.COLOR) grade ?: passthrough.value else grade?.takeIf { it.strength > 0f }
+    var effectBound by remember(binding,front,retry,spec,audioGranted) { mutableStateOf(false) }
+    val wantsEffect = tray == VideoTray.COLOR || grade?.active == true
+    val preview = if (wantsEffect || effectBound) grade ?: passthrough.value else null
+    SideEffect { if (wantsEffect) effectBound = true }
     val look = recordingLook.current(VideoLook(preview,name))
     val render = look.render
     val session = remember(binding,front,render != null,retry,zoom,spec,audioGranted) {
@@ -126,7 +129,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             else -> exit()
         }
     }
-    fun colorWarning() = videoColorWarning(colors?.busy == true || colors?.developing == true,colors?.comparing == true)
+    fun colorWarning() = videoColorWarning(colors?.busy == true,colors?.comparing == true)
     val warning = colorWarning()
     val label = clipLabel(phase,session?.clip?.seconds ?: 0L)
     val hint = when {
@@ -175,7 +178,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
                     fontSize = if (busy) 18.sp else 14.sp,fontWeight = FontWeight.SemiBold)
                 val specLabel = if (session == null) spec.label else "目标 " + session.effective.label
                 val details = Modifier.padding(top = 4.dp).background(ink.copy(alpha = .94f),badge)
-                if (error.isNotEmpty()) TextButton({ retry++ },details,enabled = !busy) { Text("重试",color = gold) }
+                if (error.isNotEmpty()) TextButton({ tray = VideoTray.NONE; if (render != null) colors?.reset(); retry++ },details,enabled = !busy) { Text(if (render == null) "重试" else "原色重试",color = gold) }
                 else if (busy && session?.audioWarning == true)
                     Text("录音异常，请检查麦克风",details.semantics { liveRegion = LiveRegionMode.Assertive }
                         .padding(horizontal = 10.dp,vertical = 5.dp),color = gold,textAlign = TextAlign.Center)

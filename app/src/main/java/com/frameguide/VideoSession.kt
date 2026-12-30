@@ -280,7 +280,8 @@ internal class VideoSession(
                         audio -> "有音轨"
                         else -> "静音"
                     }
-                    "${width}×${height} · $rate · $track"
+                    val timing = if (audio) checkTracks(app,uri) else ""
+                    listOf("${width}×${height}",rate,track,timing).filter { it.isNotEmpty() }.joinToString(" · ")
                 } finally { reader.release() }
             }.getOrDefault("无法读取文件规格")
             main.execute {
@@ -311,6 +312,9 @@ internal class VideoSession(
             } catch (_: SecurityException) {
                 effective = effective.copy(audio = false)
                 message("麦克风权限已失效，本次静音")
+            } catch (_: IllegalStateException) {
+                effective = effective.copy(audio = false)
+                message("麦克风不可用，本次静音")
             }
             active = pending.start(main) { event ->
                 when (event) {
@@ -342,6 +346,7 @@ internal class VideoSession(
                 }
             }
         } catch (_: Exception) {
+            handler.removeCallbacks(startTimeout)
             clip.finish()
             fail("录像启动失败，请检查相机和存储空间")
         }
@@ -351,7 +356,12 @@ internal class VideoSession(
         if (!clip.stop()) return
         handler.removeCallbacks(startTimeout)
         handler.postDelayed(finalizeTimeout,15_000)
-        active?.stop()
+        try { active?.stop() }
+        catch (_: IllegalStateException) {
+            handler.removeCallbacks(finalizeTimeout)
+            clip.finish()
+            fail("录像结束异常，请检查相册")
+        }
     }
 
     fun close() {

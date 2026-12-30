@@ -1,4 +1,4 @@
-FrameGuide 0.3.6 — third-party components
+FrameGuide 0.3.10 — third-party components
 
 AndroidX (CameraX, Compose, Room, Activity, Core, ExifInterface)
 https://developer.android.com/jetpack/androidx
@@ -38,4 +38,10 @@ SHA-256 64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff
 The linked hand and face publisher model cards identify these bundles as Apache-2.0. A MediaPipe
 repository collaborator also confirms models use Apache-2.0 except where separately identified:
 https://github.com/google-ai-edge/mediapipe/issues/6355
-See Apache-2.0.txt. All three models run locally. Hand and face models are only used for reference imports.
+See Apache-2.0.txt. All models run locally. Hand and face models are only used for reference imports.
+
+Model: Google MediaPipe EfficientNet-Lite0 int8 v1 (food.task, unmodified)
+https://ai.google.dev/edge/mediapipe/solutions/vision/image_classifier#models
+https://storage.googleapis.com/mediapipe-models/image_classifier/efficientnet_lite0/int8/1/efficientnet_lite0.tflite
+SHA-256 bc2ffe19c1118de0c0c2a9088992da5589722656e0fba81421385300a4a34b16
+Used locally for optional food guidance in scenery mode. See Apache-2.0.txt.

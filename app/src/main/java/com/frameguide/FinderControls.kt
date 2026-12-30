@@ -67,7 +67,7 @@ import androidx.compose.ui.unit.*
             FinderArea(Modifier.weight(1f).fillMaxHeight(),54.dp,finder,hints,tray,minToolSpace = 112.dp)
             if (modes != null) Column(Modifier.width(61.dp).verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally) { modes() }
-            Column(Modifier.width(92.dp).fillMaxHeight(),horizontalAlignment = Alignment.CenterHorizontally,
+            Column(Modifier.width(92.dp).fillMaxHeight().verticalScroll(rememberScrollState()),horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceEvenly) { dock() }
         }
     } else {
@@ -85,7 +85,7 @@ import androidx.compose.ui.unit.*
                         verticalAlignment = Alignment.CenterVertically) { modes() }
                 }
             },minToolSpace = if (modes == null) 112.dp else 160.dp)
-            Row(Modifier.widthIn(max = 470.dp).fillMaxWidth().height(100.dp),
+            Row(Modifier.widthIn(max = 470.dp).fillMaxWidth().height(100.dp).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.SpaceEvenly,verticalAlignment = Alignment.CenterVertically) { dock() }
         }
     }

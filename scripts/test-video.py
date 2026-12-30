@@ -23,6 +23,8 @@ class VideoCheck(unittest.TestCase):
                 "-shortest", "-c:v", "copy", "-c:a", "aac")
         fixture("tone.mp4", "-i", "land.mp4", "-f", "lavfi", "-i", "sine=frequency=550",
                 "-shortest", "-c:v", "copy", "-c:a", "aac")
+        fixture("late.mp4","-i","land.mp4","-itsoffset","0.35","-i","tone.mp4",
+                "-map","0:v","-map","1:a","-c","copy")
         (cls.root / "broken.mp4").write_bytes((cls.root / "land.mp4").read_bytes()[:160])
 
     def check_video(self, name, orientation, *args):
@@ -48,6 +50,11 @@ class VideoCheck(unittest.TestCase):
     def test_reject_overstated_specs(self):
         for option,value in [("--size","3840x2160"),("--fps","60"),("--min-duration","1200")]:
             self.assertNotEqual(self.check_video("land.mp4","landscape",option,value).returncode,0)
+
+    def test_reject_shifted_track_even_with_equal_durations(self):
+        result = self.check_video("late.mp4","landscape","--require-audio")
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn("audio timing mismatch",result.stderr)
 
     def test_reject_audio(self):
         result = self.check_video("audio.mp4", "landscape")

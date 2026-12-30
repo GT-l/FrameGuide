@@ -39,27 +39,33 @@ assert ctx and surf and fn("eglMakeCurrent",I,P,P,P,P)(d,surf,surf,ctx)
 print(fn("glGetString",S,I)(0x1f01))
 
 # Compile both sources exactly as supplied to the Android renderer.
-program=fn("glCreateProgram",I)()
-file=Path("app/src/main/java/com/frameguide/LutPreview.kt").read_text()
-for name,kind in (("VERTEX",0x8b31),("FRAGMENT",0x8b30)):
-    code=S(re.search(name+' = """(.*?)"""',file,re.S)[1].encode())
-    shader=fn("glCreateShader",I,I)(kind)
-    fn("glShaderSource",None,I,I,P,P)(shader,1,c.byref(code),None)
-    fn("glCompileShader",None,I)(shader)
-    status=I()
-    fn("glGetShaderiv",None,I,I,P)(shader,0x8b81,c.byref(status))
-    log=c.create_string_buffer(4096)
-    fn("glGetShaderInfoLog",None,I,I,P,P)(shader,4096,None,log)
+root=Path("app/src/main/java/com/frameguide")
+common=re.search('GRADE_GLSL = """(.*?)"""',(root/"Develop.kt").read_text(),re.S)[1]
+def compile_program(source):
+    program=fn("glCreateProgram",I)()
+    file=(root/source).read_text()
+    for name,kind in (("VERTEX",0x8b31),("FRAGMENT",0x8b30)):
+        code=S(re.search(name+' = """(.*?)"""',file,re.S)[1].replace("$GRADE_GLSL",common).encode())
+        shader=fn("glCreateShader",I,I)(kind)
+        fn("glShaderSource",None,I,I,P,P)(shader,1,c.byref(code),None)
+        fn("glCompileShader",None,I)(shader)
+        status=I()
+        fn("glGetShaderiv",None,I,I,P)(shader,0x8b81,c.byref(status))
+        log=c.create_string_buffer(4096)
+        fn("glGetShaderInfoLog",None,I,I,P,P)(shader,4096,None,log)
+        assert status.value,log.value
+        fn("glAttachShader",None,I,I)(program,shader)
+    fn("glLinkProgram",None,I)(program)
+    fn("glGetProgramiv",None,I,I,P)(program,0x8b82,c.byref(status))
+    fn("glGetProgramInfoLog",None,I,I,P,P)(program,4096,None,log)
     assert status.value,log.value
-    fn("glAttachShader",None,I,I)(program,shader)
-fn("glLinkProgram",None,I)(program)
-fn("glGetProgramiv",None,I,I,P)(program,0x8b82,c.byref(status))
-fn("glGetProgramInfoLog",None,I,I,P,P)(program,4096,None,log)
-assert status.value,log.value
-print("unmodified GLES shader compile and link OK")
-fn("glUseProgram",None,I)(program)
+    print("unmodified GLES shader compile and link OK")
+    fn("glUseProgram",None,I)(program)
 
 
+    return program
+
+program=compile_program("LutPreview.kt")
 def location(name):
     loc=fn("glGetUniformLocation",I,I,S)(program,name.encode())
     assert loc>=0
@@ -136,6 +142,62 @@ fn("glBindBuffer",None,I,I)(0x88EB,0)
 fn("glDeleteBuffers",None,I,P)(1,pbo)
 assert fn("glGetError",I)()==0
 print("PBO + non-blocking fence + mapped RGBA readback OK")
+
+# A narrow 65-cube spike at index 3 vanishes if resampled at the 17-cube knots.
+# Pixel r=11 samples it at weight 11*64/255-2. Compare both Android programs.
+preview=program
+photo=compile_program("PhotoGrade.kt")
+table=(F*(65**3*4))()
+for i in range(3,65**3,65): table[4*i]=1
+fn("glTexImage3D",None,I,I,I,I,I,I,I,I,I,P)(0x806f,0,0x881a,65,65,65,0,rgba,0x1406,table)
+results=[]
+for program in (preview,photo):
+    fn("glUseProgram",None,I)(program)
+    if program==photo:
+        uniform(location("photo"),0)
+        uniform(location("lut"),1)
+        fn("glUniform3f",None,I,F,F,F)(location("high"),1,1,1)
+    fn("glUniform1f",None,I,F)(location("amount"),1)
+    fn("glUniform4f",None,I,F,F,F,F)(location("light"),.25,0,0,0)
+    fn("glUniform3f",None,I,F,F,F)(location("chroma"),0,0,0)
+    fn("glDrawArrays",None,I,I,I)(4,0,3)
+    fn("glReadPixels",None,I,I,I,I,I,I,P)(0,0,1,1,rgba,0x1401,out)
+    results.append(list(out))
+assert results[0] == results[1] and all(abs(v-w)<=1 for v,w in zip(results[0],[210,16,16,255])),results
+print("65-cube spike with tone, preview / photo:",results)
+
+# Exercise mixed settings and clipped channels with distinct input pixels.
+# The reference evaluates the analytic spike above, independently of the shader.
+import random
+rng = random.Random(310)
+peak = 0
+for i in range(48):
+    rgb = [rng.randrange(256) for _ in range(3)]
+    if i < 24:
+        rgb[0] = 8 + i % 9
+    amount = (i % 5)/4
+    tone = [rng.uniform(-1, 1) for _ in range(7)]
+    light, contrast, hi, lo, sat, warm, tint = tone
+    mapped = max(0, 1-abs(rgb[0]*64/255-3))
+    mixed = [v/255*(1-amount)+val*amount for v, val in zip(rgb, [mapped,0,0])]
+    y = sum(x*k for x,k in zip(mixed, [.2126,.7152,.0722]))
+    delta = light*.25+(lo*(1-y)**2+hi*y*y)*.3
+    expected = [round(255*min(1,max(0,(y+(x-y)*(1+sat)-.5)*(1+.7*contrast)+.5+delta+.12*bias)))
+                for x,bias in zip(mixed,[warm,-tint,-warm])] + [255]
+    fn("glActiveTexture",None,I)(0x84c0)
+    fn("glTexSubImage2D",None,I,I,I,I,I,I,I,I,P)(0x0de1,0,0,0,1,1,rgba,0x1401,pixel(*rgb,255))
+    pair = []
+    for program in (preview,photo):
+        fn("glUseProgram",None,I)(program)
+        fn("glUniform1f",None,I,F)(location("amount"),amount)
+        fn("glUniform4f",None,I,F,F,F,F)(location("light"),*tone[:4])
+        fn("glUniform3f",None,I,F,F,F)(location("chroma"),*tone[4:])
+        fn("glDrawArrays",None,I,I,I)(4,0,3)
+        fn("glReadPixels",None,I,I,I,I,I,I,P)(0,0,1,1,rgba,0x1401,out)
+        pair.append(list(out))
+        peak = max(peak, max(abs(a-b) for a,b in zip(expected,out)))
+    assert pair[0] == pair[1] and peak <= 1 and not fn("glGetError",I)(), (i,pair,expected)
+print("48 mixed tone cases matched, maximum reference channel error:",peak)
 
 fn("eglMakeCurrent",I,P,P,P,P)(d,None,None,None)
 fn("eglDestroyImageKHR",I,P,P)(d,image)

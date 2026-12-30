@@ -110,6 +110,18 @@ abstract class FinderFixture {
 }
 
 class FinderModesTest : FinderFixture() {
+    @Test fun dockGridAndFilterReturnToSameMode() = launch {
+        button("构图参考线").performClick()
+        button("黄金分割").performScrollTo().performClick().assertIsSelected()
+        button("完成").performScrollTo().performClick()
+        button("滤镜").performClick()
+        waitForEnabled("亮度")
+        button("亮度").performScrollTo().performClick()
+        button("复位").performScrollTo().assertIsDisplayed()
+        button("完成").performScrollTo().performClick()
+        button("照片").assertIsSelected()
+    }
+
     @Test fun sceneryProfessionalAndPhotoRemainReachable() = launch {
         button("景物").performScrollTo().performClick().assertIsSelected()
         button("美食辅助").performClick().assertIsSelected()
@@ -455,9 +467,11 @@ class FinderColorVideoTest : FinderFixture() {
                 org.junit.Assert.assertEquals(.42f,preview!!.strength)
                 state.tone = Develop(brightness = .3f)
             }
-            waitForUi(5000) { !state.developing && preview?.strength == 1f }
+            waitForUi(5000) { preview?.tone?.brightness == .3f }
             ui.runOnIdle {
                 org.junit.Assert.assertSame(photo!!.lut,preview!!.lut)
+                org.junit.Assert.assertEquals(.42f,preview!!.strength)
+                org.junit.Assert.assertEquals(photo,preview)
                 state.reset()
             }
             ui.runOnIdle { org.junit.Assert.assertNull(photo); org.junit.Assert.assertNull(preview) }

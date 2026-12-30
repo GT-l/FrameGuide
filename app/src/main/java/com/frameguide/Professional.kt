@@ -20,13 +20,13 @@ internal data class SensorValues(
     val aperture: Float? = null, val white: Int? = null, val kelvin: Int? = null
 ) {
     fun constrained(l: SensorLimits): SensorValues {
-        val manual = (iso != null || ns != null) && l.iso != null && l.time != null
+        val manual = (iso != null || ns != null || aperture != null && l.apertures.size > 1 && aperture in l.apertures) && l.iso != null && l.time != null
         val k = if (kelvin != null && l.kelvin != null) kelvin.coerceIn(l.kelvin) else null
         return SensorValues(
             if (manual) (iso ?: 100).coerceIn(l.iso!!) else null,
             if (manual) (ns ?: 10_000_000L).coerceIn(l.time!!) else null,
             focus?.takeIf { l.focus > 0 && it.isFinite() }?.coerceIn(0f,l.focus),
-            aperture?.takeIf { l.apertures.size > 1 && it in l.apertures },
+            aperture?.takeIf { manual && l.apertures.size > 1 && it in l.apertures },
             white?.takeIf { k == null && it in l.whites },k)
     }
 }
@@ -81,7 +81,18 @@ internal class ProControl(private val rig: CameraRig) {
         private set
     var status by mutableStateOf("")
         private set
-    var observed by mutableStateOf(SensorValues())
+    var latest by mutableStateOf<Reading?>(null)
+        private set
+    val observed get() = latest?.sensor ?: SensorValues()
+    var mismatch by mutableStateOf("")
+        private set
+    private var previousDiff = ""
+    fun observe(frame: Reading) {
+        latest = frame
+        val diff = if (applying) "" else frame.differences(values).joinToString("、")
+        mismatch = if (diff == previousDiff) diff else ""
+        previousDiff = diff
+    }
     private var previousLens: String? = null
     private var previousValues = SensorValues()
     private var submit: ((SensorValues)->Unit)? = null
@@ -92,13 +103,15 @@ internal class ProControl(private val rig: CameraRig) {
             rig.adjustEv(0)
             if (rig.flash != FlashChoice.OFF) rig.chooseFlash(FlashChoice.OFF)
         }
+        mismatch = ""
+        previousDiff = ""
         values = next
         submit?.invoke(next)
     }
     fun reset() {
         previousLens = null
         previousValues = SensorValues()
-        observed = SensorValues()
+        latest = null
         if (values != SensorValues()) change(SensorValues())
         rig.adjustEv(0)
     }
@@ -158,12 +171,14 @@ internal class ProControl(private val rig: CameraRig) {
         return {
             previousLens = id
             previousValues = values
-            observed = SensorValues()
+            latest = null
             sequence++
             applying = false
             submit = null
             if (values != SensorValues()) runCatching { control.clearCaptureRequestOptions() }
             values = SensorValues()
+            mismatch = ""
+            previousDiff = ""
             limits = SensorLimits()
             status = ""
         }
@@ -179,7 +194,12 @@ internal class ProControl(private val rig: CameraRig) {
         TextButton({ p.reset() }) { Text("恢复自动") }
         TextButton(done) { Text("收起") }
     }
-    if (p.status.isNotEmpty()) Note(p.status)
+    if (p.mismatch.isNotEmpty()) Note("预览实测与设置不同 · ${p.mismatch}")
+    else if (p.status.isNotEmpty()) Note(p.status)
+    info.lastCapture?.let { report ->
+        val value = report.exif?.sensor?.measuredLabel().orEmpty()
+        Note(if (value.isEmpty()) "上次专业拍摄未提供曝光 EXIF" else "上次原图 · $value")
+    }
     p.observed.measuredLabel().takeIf { it.isNotEmpty() }?.let { Note("预览实测 · $it") }
     if (info.limits.lenses.size > 1) Strip {
         for (item in info.limits.lenses) Segment(item.label,item.key == info.effective.lens) { lens(item.key) }
@@ -190,6 +210,7 @@ internal class ProControl(private val rig: CameraRig) {
             Segment("手动曝光",v.iso != null) { p.change(v.copy(iso = v.iso ?: p.observed.iso ?: 100,ns = v.ns ?: p.observed.ns)) }
         }
         if (v.iso != null) {
+            Note("ISO ${l.iso.first}–${l.iso.last} · ${exposureTimeLabel(l.time.first)} 至 ${exposureTimeLabel(l.time.last)}")
             LogSlider("ISO ${v.iso}",v.iso.toLong(),l.iso.first.toLong()..l.iso.last.toLong()) { p.change(v.copy(iso = it.toInt())) }
             val ns = checkNotNull(v.ns)
             LogSlider("快门 ${exposureTimeLabel(ns)}",ns,l.time) { p.change(v.copy(ns = it)) }

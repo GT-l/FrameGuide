@@ -69,9 +69,16 @@ internal class CameraSession(
     private val onStatus: (ready: Boolean, error: String) -> Unit,
     private val message: (String) -> Unit
 ) {
+    private val foodProbe = FoodProbe(view.context.applicationContext)
+    var foodDetected by androidx.compose.runtime.mutableStateOf(false)
+        private set
     @Volatile var landscape: SceneRequest? = null
         set(value) {
-            if (field != value) advice = ""
+            if (field != value) {
+                advice = ""
+                foodDetected = false
+                if (!closed && field != null && value == null) worker.execute(foodProbe::clear)
+            }
             field = value
         }
     var advice by androidx.compose.runtime.mutableStateOf("")
@@ -106,6 +113,7 @@ internal class CameraSession(
         onPose(emptyList())
     }
     @Volatile var metering = false
+    @Volatile private var stillReading: Reading? = null
     @Volatile private var physicalId: String? = null
 
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
@@ -116,15 +124,20 @@ internal class CameraSession(
             @Suppress("DEPRECATION")
             override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                 if (!metering) return
+                val intent = request[CaptureRequest.CONTROL_CAPTURE_INTENT]
+                val still = intent == CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE ||
+                    intent == CaptureRequest.CONTROL_CAPTURE_INTENT_ZERO_SHUTTER_LAG
                 val now = SystemClock.elapsedRealtime()
-                if (now < next) return
-                next = now+500
+                if (!still && now < next) return
                 val id = physicalId
                 val frame = if (id == null) result else result.physicalCameraResults[id] ?: return
-                val values = SensorValues(frame[CaptureResult.SENSOR_SENSITIVITY],
-                    frame[CaptureResult.SENSOR_EXPOSURE_TIME],frame[CaptureResult.LENS_FOCUS_DISTANCE],
-                    frame[CaptureResult.LENS_APERTURE])
-                main.execute { if (!closed && metering && id == physicalId) rig.pro.observed = values }
+                val reading = runCatching { Reading.from(frame) }.getOrNull() ?: return
+                if (still) {
+                    stillReading = reading
+                    return
+                }
+                next = now+500
+                main.execute { if (!closed && metering && id == physicalId) rig.pro.observe(reading) }
             }
         })
         return builder.build()
@@ -220,6 +233,8 @@ internal class CameraSession(
         var match: Pair<SceneTracker, Alignment>? = null
         val sampling = Sampling()
         var skipped = 0
+        val power = view.context.getSystemService(PowerManager::class.java)
+        var thermal = power.currentThermalStatus
         val coach = LandscapeCoach()
         var nextScene = 0L
         var modelMs = 0L
@@ -228,8 +243,14 @@ internal class CameraSession(
             val start = SystemClock.elapsedRealtime()
             landscape?.takeIf { start >= nextScene }?.let { request ->
                 nextScene = start+300
-                val tip = coach.observe(image,request,start)
-                main.execute { if (!closed && landscape == request) advice = tip }
+                val automatic = foodProbe.check(image,request,start,thermal < PowerManager.THERMAL_STATUS_MODERATE)
+                val tip = coach.observe(image,if (automatic) request.copy(food = true) else request,start)
+                main.execute {
+                    if (!closed && landscape == request) {
+                        foodDetected = automatic
+                        advice = tip
+                    }
+                }
             }
             if (lut == null) filters.sample(this) { FilterFrames.center(image, front) }
             if (!needsPose && tracker == null) {
@@ -240,8 +261,6 @@ internal class CameraSession(
                 if (reader.consumeGpuFallback()) main.execute { if (!closed) message("GPU 推理不可用，已改用 CPU") }
             }
         }
-        val power = view.context.getSystemService(PowerManager::class.java)
-        var thermal = power.currentThermalStatus
         var lastCheck = 0L
         analysis.setAnalyzer(worker, PoseAnalyzer(
             detect = { proxy ->
@@ -359,7 +378,11 @@ internal class CameraSession(
         if (!view.context.getSystemService(PowerManager::class.java).isInteractive ||
             view.context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         val cap = capture ?: return
-        val timing = CaptureTiming(live,(shot.grade?.strength ?: 0f) > 0f)
+        if (rig.pro.applying) { message("相机参数调整中，请稍后再拍"); return }
+        stillReading = null
+        val report = if (metering) CaptureReport(Reading(rig.pro.values,rig.ev),rig.pro.latest,
+            null,null,rig.pro.limits,rig.limits,zoom.ratio,front) else null
+        val timing = CaptureTiming(live,shot.grade?.active == true)
         val companion = rig.companionVideo
         val context = view.context.applicationContext
         val file = try {
@@ -413,10 +436,14 @@ internal class CameraSession(
             io.execute {
                 var text = "保存失败，请检查存储空间"
                 try {
+                    val measured = report?.copy(still = stillReading,exif = Reading.jpeg(file))
+                    if (measured != null) main.execute { photoInfo.lastCapture = measured }
                     text = publishCapture(context, file, shot, hdrCapture, live, media, companion) { uri ->
                         timing.published()
                         main.execute { if (!closed) onPublished(uri) }
                     }
+                    val diff = measured?.warning().orEmpty()
+                    if (diff.isNotBlank()) text += " · 实测偏离设置：$diff"
                 } catch (failure: Throwable) {
                     failure.checkRecoverable()
                     if (file.isFile && runCatching { PendingPhotos.keep(context.noBackupFilesDir, file, shot) }.getOrDefault(false)) {
@@ -497,6 +524,7 @@ internal class CameraSession(
         detachRig = null
         states?.removeObserver(observer)
         analysis.clearAnalyzer()
+        worker.execute(foodProbe::clear)
         val uses = listOfNotNull<UseCase>(preview, analysis, capture, video).toTypedArray()
         if (uses.isNotEmpty()) runCatching { provider?.unbind(*uses) }
         lut?.close()

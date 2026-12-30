@@ -48,70 +48,78 @@ class UpdateState(private val context: Context) {
 
     fun checkForUpdate(scope: CoroutineScope) {
         if (checking || downloading) return
-        // 每次检查前清掉上次遗留的安装包（安装后会自动删，这里兜底进程被杀的情况）
-
+        checking = true
         scope.launch {
-            checking = true
-            downloading = false
-            progress = 0
-            progressDetail = ""
-            update = null
-            messageIsError = false
-            message = "正在检查 GitHub 更新…"
-            val outcome = withContext(Dispatchers.IO) {
-                UpdateInstaller.cleanupOldApks(context)
-                GithubUpdateChecker.check(BuildConfig.VERSION_NAME)
-            }
-            if (outcome.error != null) {
-                checking = false
-                messageIsError = true
-                message = "检查失败：${outcome.error}"
-                return@launch
-            }
-            val found = outcome.update
-            if (found == null) {
-                checking = false
-                message = "已是最新版本 v${BuildConfig.VERSION_NAME}"
-                return@launch
-            }
-
-            checking = false
-            downloading = true
-            progress = 0
-            progressDetail = ""
-            update = found
-            message = "发现 v${found.version}（${GithubUpdateChecker.formatSize(found.sizeBytes)}），正在下载…"
-            val target = File(File(context.filesDir, "updates"), "frameguide-${found.version}.apk")
-            val result = withContext(Dispatchers.IO) {
-                val app = context.applicationInfo
-                val base = if (app.splitSourceDirs.isNullOrEmpty()) app.sourceDir?.let(::File) else null
-                DeltaUpdates.download(found, target, base, BuildConfig.VERSION_NAME, status = {
-                    progress = 0
-                    progressDetail = ""
-                    message = it
-                }, progress = { p ->
-                    progress = p.percent
-                    progressDetail = p.detailText()
-                })
-            }
-            val apk = result.file
-            if (apk == null) {
+            try {
                 downloading = false
+                progress = 0
                 progressDetail = ""
+                update = null
+                messageIsError = false
+                message = "正在检查 GitHub 更新…"
+                val outcome = withContext(Dispatchers.IO) {
+                    UpdateInstaller.cleanupOldApks(context)
+                    GithubUpdateChecker.check(BuildConfig.VERSION_NAME)
+                }
+                if (outcome.error != null) {
+                    checking = false
+                    messageIsError = true
+                    message = "检查失败：${outcome.error}"
+                    return@launch
+                }
+                val found = outcome.update
+                if (found == null) {
+                    checking = false
+                    message = "已是最新版本 v${BuildConfig.VERSION_NAME}"
+                    return@launch
+                }
+
+                checking = false
+                downloading = true
+                progress = 0
+                progressDetail = ""
+                update = found
+                message = "发现 v${found.version}（${GithubUpdateChecker.formatSize(found.sizeBytes)}），正在下载…"
+                val target = File(File(context.filesDir, "updates"), "frameguide-${found.version}.apk")
+                val result = withContext(Dispatchers.IO) {
+                    val app = context.applicationInfo
+                    val base = if (app.splitSourceDirs.isNullOrEmpty()) app.sourceDir?.let(::File) else null
+                    DeltaUpdates.download(found, target, base, BuildConfig.VERSION_NAME, status = {
+                        progress = 0
+                        progressDetail = ""
+                        message = it
+                    }, progress = { p ->
+                        progress = p.percent
+                        progressDetail = p.detailText()
+                    })
+                }
+                val apk = result.file
+                if (apk == null) {
+                    downloading = false
+                    progressDetail = ""
+                    messageIsError = true
+                    message = "下载失败：${result.error}\n" +
+                        "重试时会复用有效断点。" +
+                        "也可点下方「浏览器下载」或「安装本地 APK」。代理用户请放行 githubusercontent.com。"
+                    return@launch
+                }
+                val opened = withContext(Dispatchers.IO) { UpdateInstaller.install(context, apk, found.version, found.digest) }
+                downloading = false
+                messageIsError = !opened
+                val size = GithubUpdateChecker.formatSize(found.sizeBytes)
+                message = if (opened) {
+                    "已下载完成（$size），正在打开系统安装器。点系统页面的「安装」即可（同签名可直接覆盖）"
+                } else {
+                    "无法安装下载的文件（$size）。请核对安装包是否为「照着拍」，并检查系统的安装权限"
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 messageIsError = true
-                message = "下载失败：${result.error}\n" +
-                    "已下载的部分会保留，重试会从断点接着下。" +
-                    "也可点下方「浏览器下载」或「安装本地 APK」。代理用户请放行 githubusercontent.com。"
-                return@launch
-            }
-            val opened = withContext(Dispatchers.IO) { UpdateInstaller.install(context, apk, found.version) }
-            downloading = false
-            messageIsError = !opened
-            val size = GithubUpdateChecker.formatSize(result.bytes)
-            message = if (opened) {
-                "已下载完成（$size），正在打开系统安装器。点系统页面的「安装」即可（同签名可直接覆盖）"
-            } else {
-                "无法安装下载的文件（$size）。请核对安装包是否为「照着拍」，并检查系统的安装权限"
+                message = "更新中断，请检查网络及存储空间后重试"
+            } finally {
+                checking = false
+                downloading = false
             }
         }
     }

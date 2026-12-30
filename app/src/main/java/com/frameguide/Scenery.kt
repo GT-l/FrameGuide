@@ -4,7 +4,20 @@ import android.graphics.Bitmap
 import kotlin.math.*
 
 internal data class SceneRequest(val frame: FrameGeometry, val grid: Framing, val food: Boolean,
-    val front: Boolean, val zoom: Float, val maxZoom: Float)
+    val front: Boolean, val zoom: Float, val maxZoom: Float,
+    val autoFood: Boolean = true, val baseMm: Float? = null, val lenses: List<LensOption> = emptyList()) {
+    fun longer(target: Float): String? {
+        val mm = baseMm?.takeIf { it.isFinite() && it > 0 }
+        if (mm != null) {
+            val lens = lenses.filter { it.key.startsWith("P:") && it.equivalent != null &&
+                it.equivalent/mm in target*.9f..target*1.15f }.minByOrNull { abs(it.equivalent!!-target*mm) }
+            if (lens != null) return "试试等效 ${lens.equivalent!!.roundToInt()}mm 物理镜头"
+        }
+        if (target > maxZoom) return null
+        val eq = mm?.let { "约 ${(it*target).roundToInt()}mm 等效" }.orEmpty()
+        return "试试 ${target.zoomLabel()}× ${eq}（可能数码裁切）"
+    }
+}
 
 /** 32 x 24 samples in the output crop. No object class or optical zoom inferred from contrast. */
 internal class LandscapeCoach {
@@ -86,7 +99,7 @@ internal class LandscapeCoach {
             border > total*.45 -> "稍微退后，给盘边留白"
             border > 55 -> "换个角度，避开杂乱背景"
             center > 32 -> "试试 45° 侧光，突出食物纹理"
-            center > total*.68 && q.zoom <= 1.1f && q.maxZoom >= 1.5f -> "试试 1.5× 变焦，靠太近失焦时先后退"
+            center > total*.68 && q.zoom <= 1.1f -> q.longer(1.5f)?.let { "$it，失焦先后退" }.orEmpty()
             center >= 15 && abs(x-.5)<.1 -> "试试正上方俯拍，让盘面更完整"
             else -> ""
         }
@@ -100,14 +113,18 @@ internal class LandscapeCoach {
         if (guide != null && rows[horizon] >= 22 && rows.count { it >= 16 } == 1) {
             val target = if (horizon <= 12) guide else 1-guide
             val delta = horizon/23f-target
-            if (abs(delta) > .09) return if (delta > 0) "略向下取景，让水平边缘靠近参考线" else "略抬高镜头，让水平边缘靠近参考线"
+            if (abs(delta) > .09) {
+                val move = if (delta > 0) "略向下取景" else "略抬高镜头"
+                return "$move，让水平边缘靠近${q.grid.label}线"
+            }
         }
+        if (guide != null && rows[horizon] >= 22 && rows.count { it >= 16 } == 1) return ""
         val converging = (12..22).filter { left[it]>0 && right[it]>0 && edges[it]<=6 }
         if (converging.size >= 8 && converging.zipWithNext().count { (a,b) ->
             left[b] <= left[a] && right[b] >= right[a]
         } >= 7 && left[converging.first()]-left[converging.last()] >= 4 &&
             right[converging.last()]-right[converging.first()] >= 4) return "沿两侧线条的汇聚方向取景"
-        if (center > total*.75 && q.zoom <= 1.1 && q.maxZoom >= 2f) return "主体集中在中央，试试 2× 变焦（可能数码裁切）"
+        if (center > total*.75 && q.zoom <= 1.1) q.longer(2f)?.let { return it }
         if (guide != null && border < total*.15 && h in .25f.. .75f && total in 24..90) {
             if (x < guide-.13f) return "镜头稍向左，让主体靠近参考线"
             if (x > 1-guide+.13f) return "镜头稍向右，让主体靠近参考线"

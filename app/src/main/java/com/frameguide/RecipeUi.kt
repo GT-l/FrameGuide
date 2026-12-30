@@ -18,6 +18,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import kotlin.math.roundToInt
 
+private data class RecipeCatalog(
+    val rows: List<StudioDatabase.RecipeRow>,
+    val templates: Map<Long, String>
+)
+
 private data class Repair(val row: StudioDatabase.RecipeRow, val recipe: Recipe, val missing: MissingResource)
 
 private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>): String {
@@ -41,9 +46,10 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
 ) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    var rows by remember { mutableStateOf(emptyList<StudioDatabase.RecipeRow>()) }
-    var templates by remember { mutableStateOf(poseNames) }
-    var loaded by remember { mutableStateOf(false) }
+    // Read one snapshot in the owner. The dialog may be created while the IO result arrives.
+    var catalog by remember { mutableStateOf<RecipeCatalog?>(null) }
+    val currentCatalog = catalog
+    val templates = currentCatalog?.templates ?: poseNames
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
@@ -64,16 +70,12 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
     }
 
     suspend fun refresh() {
-        val (items, poses) = withContext(Dispatchers.IO) {
+        catalog = withContext(Dispatchers.IO) {
             val dao = StudioDatabase.open(context)
-            dao.recipes() to dao.list().mapNotNull { entry ->
+            val poses = dao.list().mapNotNull { entry ->
                 entry.recipeTemplate()?.let { entry.id to entry.title }
             }.toMap()
-        }
-        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-            rows = items
-            templates = poseNames + poses
-            loaded = true
+            RecipeCatalog(dao.recipes(), poseNames + poses)
         }
     }
     var retryLoad by remember { mutableIntStateOf(0) }
@@ -107,9 +109,7 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
         }
     }
 
-    val enabled by remember(colors, studio) {
-        derivedStateOf { loaded && !busy && !colors.busy && !studio.loading && !studio.saving }
-    }
+    val enabled = currentCatalog != null && !busy && !colors.busy && !studio.loading && !studio.saving
     if (saving) {
         val original = editing
         var title by remember(original) { mutableStateOf(original?.title.orEmpty()) }
@@ -149,7 +149,7 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
     if (repair == null) Sheet("摄影配方", close, canDismiss = !busy) { modifier ->
         Column(modifier) {
             if (note.isNotEmpty()) PanelStatus(note)
-            if (!loaded) {
+            if (currentCatalog == null) {
                 if (note.isEmpty()) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Note("正在读取配方…")
@@ -160,7 +160,7 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             // 每次组合使用同一份列表，避免首次数据库回调在测量中途改变项目总数。
-            val savedRows = rows
+            val savedRows = currentCatalog.rows
             LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Button({ editing = null; saving = true }, Modifier.fillMaxWidth(), enabled = enabled) {

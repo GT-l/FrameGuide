@@ -25,8 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: v0.3.9
-  DELTA_BASES: v0.3.8
+  RELEASE_TAG: v0.3.10
 
 jobs:
   build:
@@ -64,6 +63,7 @@ jobs:
           python3 scripts/test-build.py
           python3 scripts/test-performance.py
           python3 scripts/test-delta.py
+          python3 scripts/test-release-deltas.py
           python3 scripts/test-motion.py
           python3 scripts/test-device-sample.py
           bash scripts/cloud-build.sh 2>&1 | tee build.log
@@ -131,7 +131,7 @@ jobs:
             [[ "$commit" == "$GITHUB_SHA" ]] || { echo "::error::Tag already used by another commit"; exit 1; }
             gh release view "$RELEASE_TAG" --json isDraft,isPrerelease,assets | jq -e '
               (.isDraft == false) and (.isPrerelease == false) and
-              ((["frameguide-release.apk", "icon.png", "SHA256SUMS"] - [.assets[] | select(.size > 0) | .name]) == [])
+              ((["frameguide-release.apk", "icon.png", "SHA256SUMS", "frameguide-deltas.json"] - [.assets[] | select(.size > 0) | .name]) == [])
             ' || { echo "::error::Release incomplete. Verify the original build and repair missing assets."; exit 1; }
             echo "Verified existing release $RELEASE_TAG at $GITHUB_SHA. No files replaced." >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -145,31 +145,57 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bases"
           bases=()
-          for tag in $DELTA_BASES; do
-            [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" |
+            python3 scripts/release-deltas.py select "$RELEASE_TAG" > "$RUNNER_TEMP/bases/list"
+          cert() {
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$1" |
+              sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p'
+          }
+          expected=$(cert release-asset/frameguide-release.apk)
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+          while read -r tag hash; do
             base="$RUNNER_TEMP/bases/$tag.apk"
-            hash=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name=="frameguide-release.apk") | .digest')
-            [[ "$hash" =~ ^sha256:[a-f0-9]{64}$ ]]
-            gh release download "$tag" -p frameguide-release.apk -O "$base"
-            echo "${hash#sha256:}  $base" | sha256sum -c -
+            for attempt in 1 2 3; do
+              if gh release download "$tag" -p frameguide-release.apk -O "$base" --clobber; then break; fi
+              if [[ "$attempt" == 3 ]]; then exit 1; fi
+              sleep 3
+            done
+            echo "$hash  $base" | sha256sum -c -
+            actual=$(cert "$base")
+            [[ "$actual" == "$expected" ]] || { echo "::warning::Skipping incompatible signer $tag"; continue; }
             bases+=("${tag#v}=$base")
-          done
+          done < "$RUNNER_TEMP/bases/list"
           python3 scripts/make-delta.py release-asset/frameguide-release.apk "${RELEASE_TAG#v}" release-asset "${bases[@]}"
           (cd release-asset && shopt -s nullglob && sha256sum frameguide-release.apk icon.png frameguide-deltas.json *.fgd > SHA256SUMS)
-      - name: Create GitHub Release with APK
+      - name: Stage release and verify GitHub asset digests before publication
         if: success() && github.ref == 'refs/heads/main' && steps.tag.outputs.publish == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: 照着拍 · FrameGuide ${{ env.RELEASE_TAG }}
-          target_commitish: ${{ github.sha }}
-          body_path: docs/releases/${{ env.RELEASE_TAG }}.md
-          files: |
-            release-asset/*
-          overwrite_files: false
-          fail_on_unmatched_files: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/releases"
+          id=$(gh api --method POST "$endpoint" -f tag_name="$RELEASE_TAG" -f target_commitish="$GITHUB_SHA" \
+            -f name="照着拍 · FrameGuide $RELEASE_TAG" -F body=@"docs/releases/$RELEASE_TAG.md" -F draft=true --jq .id)
+          [[ "$id" =~ ^[0-9]+$ ]]
+          for asset in release-asset/*; do
+            curl --fail-with-body --silent --show-error --output /dev/null \
+              -H "Authorization: Bearer $GH_TOKEN" --data-binary "@$asset" \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=${asset##*/}" \
+              -H "Content-Type: application/octet-stream"
+          done
+          for attempt in 1 2 3; do
+            if gh api "$endpoint/$id" |
+                python3 scripts/release-deltas.py verify "$RELEASE_TAG" "$GITHUB_SHA" release-asset; then
+              existing=$(git ls-remote origin "refs/tags/$RELEASE_TAG")
+              [[ -z "$existing" ]]
+              gh api --method PATCH "$endpoint/$id" -F draft=false -f make_latest=true --jq .html_url
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Draft $id failed verification. Inspect the draft before retrying."
+          exit 1
 
       - name: Upload build log and test reports
         if: always()

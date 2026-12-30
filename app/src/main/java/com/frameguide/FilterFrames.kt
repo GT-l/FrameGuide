@@ -137,16 +137,18 @@ internal class ThumbnailColorizer(private val lut: CubeLut?) {
     private var keys: IntArray? = null
     private var colors: IntArray? = null
     private var scratch: IntArray? = null
+    private var previousTone = neutralTone
     private var previousStrength = -1f
 
-    fun tile(pixels: IntArray, strength: Float): Bitmap {
+    fun tile(pixels: IntArray, strength: Float, tone: Develop = neutralTone): Bitmap {
         val cube = lut
-        if (cube == null || strength == 0f) {
+        if (cube == null || (strength == 0f && tone == neutralTone)) {
             return Bitmap.createBitmap(pixels, FilterFrames.SIDE, FilterFrames.SIDE, Bitmap.Config.ARGB_8888)
         }
         val keyTable = keys ?: IntArray(1 shl 16).also { keys = it }
         val colorTable = colors ?: IntArray(keyTable.size).also { colors = it }
-        if (previousStrength != strength) {
+        if (previousStrength != strength || tone != previousTone) {
+            previousTone = tone
             keyTable.fill(0)
             previousStrength = strength
         }
@@ -158,7 +160,8 @@ internal class ThumbnailColorizer(private val lut: CubeLut?) {
             val key = (pixel and 0xffffff) + 1
             val index = (key * -1640531527) ushr 16
             if (keyTable[index] != key) {
-                val color = cube.color(pixel, strength) and 0xffffff
+                val base = cube.color(pixel, strength)
+                val color = (if (tone == neutralTone) base else tone.color(base)) and 0xffffff
                 keyTable[index] = key
                 colorTable[index] = color
             }

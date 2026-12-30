@@ -123,7 +123,7 @@ object GithubUpdateChecker {
         if (latest.isBlank()) return CheckOutcome(null, "最新 Release 没有版本号（tag_name 为空）")
         if (!DeltaUpdates.validVersion(latest)) return CheckOutcome(null, "版本号格式无效")
         if (!isNewer(latest, currentVersion)) return CheckOutcome(null, null)
-        val asset = release.assets.firstOrNull { it.name == ASSET_NAME }
+        val asset = release.assets.singleOrNull { it.name == ASSET_NAME }
             ?: return CheckOutcome(null, "最新版本 v$latest 没有 $ASSET_NAME 附件")
         val apiDownloadUrl = if (asset.id > 0L) "$REPO_API/releases/assets/${asset.id}" else ""
         return CheckOutcome(
@@ -395,9 +395,12 @@ object GithubUpdateChecker {
     ): DownloadOutcome {
         val part = partOf(target)
         target.parentFile?.mkdirs()
-        // 断点文件在请求过程中被清掉了 → 追加会写出空洞，退回从头写
-        var from = startAt
-        if (from > 0L && !part.exists()) from = 0L
+        // A range response cannot become a new file after losing its prefix.
+        val from = startAt
+        if (from > 0L && part.length() != from) {
+            part.delete()
+            return DownloadOutcome(null,"断点文件已变化，请重试")
+        }
         var done = from
         var keepPart = false
         var completed = false

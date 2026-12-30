@@ -87,6 +87,7 @@ internal class LiveBuffer(
     private var current: Segment? = null
     private var running = false
     private var recent: Segment? = null
+    private var silentRetry = false
     private var retried = false
     private val retry = Runnable { if (running && current == null) begin() }
     private val expire = Runnable { discardRecent() }
@@ -101,6 +102,7 @@ internal class LiveBuffer(
         if (!running) return
         if (retried) status("实况不可用，拍摄静态照片")
         else {
+            silentRetry = audio
             retried = true
             status("正在恢复实况…")
             handler.postDelayed(retry, 500)
@@ -112,6 +114,7 @@ internal class LiveBuffer(
         running = value
         handler.removeCallbacks(retry)
         if (value) {
+            silentRetry = false
             retried = false
             if (current == null) begin()
         } else {
@@ -182,7 +185,7 @@ internal class LiveBuffer(
                 .setDurationLimitMillis(6000).setFileSizeLimit(16L * 1024 * 1024).build()
             val pending = recorder.prepareRecording(app, options)
             // 麦克风被占用或权限在绑定后被收回时只静音本段，不让实况整体失败。
-            val withSound = if (audio && app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            val withSound = if (audio && !silentRetry && app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 try { pending.withAudioEnabled(); true }
                 catch (_: SecurityException) { false }
@@ -212,18 +215,17 @@ internal class LiveBuffer(
             if (!started || finalized || stopping || us <= mediaUs) return
             handler.removeCallbacks(stale)
             handler.postDelayed(stale, 750)
-            val first = mediaUs == 0L
             mediaUs = us
             sampleMs = SystemClock.elapsedRealtime()
             pressedMs?.let { if (pts < 0L) pts = (us - (sampleMs-it)*1000).coerceAtLeast(0L) }
-            if (first && running && !detached) discardRecent()
+            if (running && readyForShot() && recent != null) discardRecent()
             if (running && readyForShot() && still == null && lastAudio != active) {
                 lastAudio = active
                 status(if (active) "实况已就绪 · 有声" else "实况已就绪 · 静音")
             }
         }
 
-        fun readyForShot() = started && mediaUs > 0 && !stopping && !finalized && !detached &&
+        fun readyForShot() = started && mediaUs >= 250_000 && !stopping && !finalized && !detached &&
             SystemClock.elapsedRealtime() - sampleMs in 0..750
 
         fun freshEnd() = stopMs?.let { SystemClock.elapsedRealtime() - it in 0..750 } == true
@@ -237,7 +239,7 @@ internal class LiveBuffer(
             if (detached || still != null) return false
             if (finalized && (recent !== this || !freshEnd())) return false
             if (stopping && !freshEnd()) return false
-            if (!finalized && !stopping && mediaUs > 0 && !readyForShot()) return false
+            if (!finalized && !stopping && mediaUs > 0 && SystemClock.elapsedRealtime()-sampleMs > 750) return false
             profile = format
             still = file
             publish = save

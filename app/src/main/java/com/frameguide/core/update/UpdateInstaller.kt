@@ -17,7 +17,8 @@ import java.io.FileOutputStream
  */
 object UpdateInstaller {
 
-    fun install(context: Context, apk: File, targetVersion: String? = null): Boolean = runCatching {
+    fun install(context: Context, apk: File, targetVersion: String? = null, digest: String? = null): Boolean = runCatching {
+        if (targetVersion != null && !GithubUpdateChecker.matchesDigest(apk,digest)) return@runCatching false
         val packages = context.packageManager
         val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
         val archive = packages.getPackageArchiveInfo(apk.absolutePath, flags) ?: return@runCatching false
@@ -95,14 +96,26 @@ object UpdateInstaller {
      */
     fun installFromUri(context: Context, uri: Uri): Boolean = runCatching {
         val dir = File(context.cacheDir, "incoming-apk").apply { mkdirs() }
-        val target = File(dir, "incoming.apk")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(target).use { out -> input.copyTo(out) }
-        } ?: return@runCatching false
-        if (target.length() < 1024L) {
-            target.delete()
-            return@runCatching false
-        }
-        install(context, target).also { if (!it) target.delete() }
+        val target = File.createTempFile("incoming-", ".apk",dir)
+        var opened = false
+        try {
+            val limit = minOf(DeltaUpdates.MAX_APK,dir.usableSpace-16L*1024*1024)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(target).use { out ->
+                    val buffer = ByteArray(64*1024)
+                    var bytes = 0L
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        bytes += n
+                        if (bytes > limit) return@runCatching false
+                        out.write(buffer,0,n)
+                    }
+                }
+            } ?: return@runCatching false
+            if (target.length() < 1024L) return@runCatching false
+            opened = install(context,target)
+            opened
+        } finally { if (!opened) target.delete() }
     }.getOrDefault(false)
 }

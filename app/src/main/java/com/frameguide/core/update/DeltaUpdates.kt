@@ -79,22 +79,27 @@ internal object DeltaUpdates {
     @Synchronized fun download(
         full: UpdateInfo, target: File, installed: File?, current: String,
         status: (String) -> Unit, progress: (DownloadProgress) -> Unit,
+        available: (File) -> Long = { it.usableSpace },
         fetch: (UpdateInfo, File, (DownloadProgress) -> Unit) -> DownloadOutcome = GithubUpdateChecker::download
     ): DownloadOutcome {
         if (!validVersion(full.version) || full.sizeBytes !in 1024..MAX_APK || !hash.matches(full.digest.orEmpty()))
             return DownloadOutcome(null,"更新包信息无效")
         val directory = checkNotNull(target.parentFile)
-        directory.mkdirs()
+        if (!directory.isDirectory && !directory.mkdirs()) return DownloadOutcome(null,"无法创建更新目录")
+        val reserve = 16L*1024*1024
+        val part = File(directory,target.name+".part")
+        val prefix = "delta-${full.version}-$current"
+        val output = File(directory,"$prefix.tmp")
+        // A killed reconstruction is never a valid resume source. Only remove our named scratch file.
+        if (validVersion(current) && output.isFile) output.delete()
         val index = asset(full, INDEX, 32768)
         val patch = if (validVersion(current)) asset(full,"frameguide-from-$current.fgd",full.sizeBytes*4/5) else null
         var fallback = false
         if (installed != null && installed.length() in 1024..MAX_APK && index != null && patch != null &&
-            !target.exists() && !File(directory,target.name+".part").exists() &&
-            directory.usableSpace >= full.sizeBytes + patch.sizeBytes + 16L*1024*1024) {
-            val prefix = "delta-${full.version}-$current"
+            !target.exists() && !part.exists() &&
+            available(directory) >= full.sizeBytes + patch.sizeBytes + index.sizeBytes + reserve) {
             val metadata = File(directory,"$prefix.json")
             val diff = File(directory,"$prefix.fgd")
-            val output = File(directory,"$prefix.tmp")
             try {
                 status("正在核对本机版本…")
                 check(fetch(index,metadata) {}.ok && metadata.length() == index.sizeBytes)
@@ -109,7 +114,7 @@ internal object DeltaUpdates {
                 val result = fetch(patch,diff,progress)
                 check(result.ok && diff.length() == patch.sizeBytes && GithubUpdateChecker.matchesDigest(diff,entry.patchSha))
                 status("正在合成并校验安装包…")
-                output.delete()
+                check(available(directory) >= full.sizeBytes + reserve)
                 reconstruct(installed,diff,output,full.sizeBytes,info.targetSha)
                 check(output.renameTo(target))
                 return result.copy(file = target)
@@ -125,6 +130,13 @@ internal object DeltaUpdates {
         }
         val label = if (fallback) "增量不可用，改下完整包" else "正在下载完整包"
         status("$label（${GithubUpdateChecker.formatSize(full.sizeBytes)}）")
-        return fetch(full,target,progress)
+        val done = part.length().takeIf { it in 1..full.sizeBytes } ?: 0L
+        val reuse = target.isFile && target.length() == full.sizeBytes &&
+            GithubUpdateChecker.matchesDigest(target,full.digest)
+        if (!reuse && available(directory) < full.sizeBytes-done+reserve)
+            return DownloadOutcome(null,"存储空间不足，至少需要 ${GithubUpdateChecker.formatSize(full.sizeBytes-done+reserve)} 可用空间")
+        return try { fetch(full,target,progress) }
+        catch (cancel: java.util.concurrent.CancellationException) { throw cancel }
+        catch (_: java.io.IOException) { DownloadOutcome(null,"连接中断，请稍后重试") }
     }
 }

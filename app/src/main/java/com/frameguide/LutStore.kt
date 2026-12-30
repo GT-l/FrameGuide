@@ -261,25 +261,12 @@ internal class ColorState(context: Context, private val scope: CoroutineScope, p
     var opened by mutableStateOf(false)
     var managing by mutableStateOf(false)
     var tone by mutableStateOf(Develop())
-    val adjusted get() = tone != Develop()
-    val input get() = DevelopInput(cube?.let { Grade(it,strength) },tone)
-    private var rendered by mutableStateOf<Pair<DevelopInput,Grade?>?>(null)
-    val developing get() = adjusted && rendered?.first != input
-    val grade get() = if (adjusted) rendered?.second else input.source
-    val preview get() = grade?.let { if (comparing) it.copy(strength = 0f) else it }
+    private val passthrough by lazy { CubeLut.preset("clear") }
+    val adjusted get() = tone != neutralTone
+    val grade get() = cube?.let { Grade(it,strength,tone) }
+        ?: if (adjusted) Grade(passthrough,0f,tone) else null
+    val preview get() = grade?.let { if (comparing) it.copy(strength = 0f,tone = neutralTone) else it }
     val name get() = (entries.find { it.id == selected }?.name ?: "原色") + if (adjusted) " · 后期" else ""
-
-    suspend fun process(request: DevelopInput) {
-        if (request.tone == Develop()) { rendered = null; return }
-        try {
-            val result = withContext(Dispatchers.Default) { request.render() }
-            if (input == request) rendered = request to result
-        } catch (e: CancellationException) { throw e }
-        catch (_: OutOfMemoryError) {
-            tone = Develop()
-            message("内存不足，已关闭后期调整")
-        }
-    }
 
     private fun launchTask(failure: String, task: suspend () -> Unit) {
         if (busy) return

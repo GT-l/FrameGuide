@@ -125,6 +125,12 @@ internal class CameraRig(
         changed()
     }
 
+    internal fun evFailed(index: Int, actual: Int) {
+        if (ev != index || pro.values.iso != null) return
+        ev = actual.coerceIn(limits.evRange)
+        message("镜头未接受曝光补偿，已显示当前值")
+    }
+
     fun adjustEv(index: Int) {
         if (pro.values.iso != null && index != 0) { message("手动曝光时不能使用 EV"); return }
         val value = index.coerceIn(limits.evRange)
@@ -173,11 +179,21 @@ internal fun CameraRig.bindTo(
     // The preview transformation is only available once streaming starts. Probe capability independently.
     val center = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(.5f, .5f)
     val canFocus = runCatching { info.isFocusMeteringSupported(action(center)) }.getOrDefault(false)
-    return attach(
+    var evRequest = 0
+    val detach = attach(
         RigLimits(info.hasFlashUnit(), range, step, canFocus),
         flash = { capture.flashMode = it },
         torch = { on -> camera.cameraControl.enableTorch(on) },
-        ev = { camera.cameraControl.setExposureCompensationIndex(it) },
+        ev = { requested ->
+            if (supported) {
+                val ticket = ++evRequest
+                val result = camera.cameraControl.setExposureCompensationIndex(requested)
+                result.addListener({
+                    if (ticket == evRequest && runCatching { result.get() }.getOrNull() != requested)
+                        evFailed(requested,info.exposureState.exposureCompensationIndex)
+                },main)
+            }
+        },
         focus = { x, y ->
             val mark = focusMark
             val point = view.meteringPointFactory.createPoint(x * view.width, y * view.height)
@@ -191,6 +207,7 @@ internal fun CameraRig.bindTo(
             }
         }
     )
+    return { evRequest++; detach() }
 }
 
 @Composable internal fun CameraTray(

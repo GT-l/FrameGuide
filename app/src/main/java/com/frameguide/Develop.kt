@@ -25,26 +25,37 @@ internal data class Develop(val brightness: Float = 0f, val contrast: Float = 0f
     }
 }
 
-internal data class DevelopInput(val source: Grade?, val tone: Develop) {
-    fun render(): Grade? {
-        if (tone == Develop()) return source
-        val cube = CubeLut.generate { r,g,b ->
-            val argb = source?.let {
-                val pixel = (r*255).roundToInt().shl(16) or (g*255).roundToInt().shl(8) or (b*255).roundToInt()
-                it.lut.color(pixel,it.strength)
-            }
-            val red = if (argb == null) r else (argb ushr 16 and 255)/255f
-            val green = if (argb == null) g else (argb ushr 8 and 255)/255f
-            val blue = if (argb == null) b else (argb and 255)/255f
-            val y = .2126f*red + .7152f*green + .0722f*blue
-            val delta = tone.brightness*.25f + tone.shadows*(1-y)*(1-y)*.3f + tone.highlights*y*y*.3f
-            fun adjust(c: Float, bias: Float) = ((y + (c-y)*(1+tone.saturation)-.5f)*
-                (1+tone.contrast*.7f)+.5f+delta+bias*.12f).coerceIn(0f,1f)
-            floatArrayOf(adjust(red,tone.warmth),adjust(green,-tone.tint),adjust(blue,-tone.warmth))
-        }
-        return Grade(cube,1f)
-    }
+// Both renderers execute this same function after the original LUT sample.
+internal const val GRADE_GLSL = """
+uniform vec4 light;
+uniform vec3 chroma;
+vec3 finishGrade(vec3 c) {
+    float y = dot(c, vec3(0.2126,0.7152,0.0722));
+    float delta = light.x*0.25 + (light.w*(1.0-y)*(1.0-y) + light.z*y*y)*0.3;
+    vec3 sat = y + (c-y)*(1.0+chroma.x);
+    return clamp((sat-0.5)*(1.0+light.y*0.7)+0.5+delta+
+        vec3(chroma.y,-chroma.z,-chroma.y)*0.12,0.0,1.0);
 }
+"""
+
+internal fun Develop.upload(light: Int, chroma: Int) {
+    android.opengl.GLES30.glUniform4f(light,brightness,contrast,highlights,shadows)
+    android.opengl.GLES30.glUniform3f(chroma,saturation,warmth,tint)
+}
+
+internal fun Develop.color(pixel: Int): Int {
+    val red = (pixel ushr 16 and 255)/255f
+    val green = (pixel ushr 8 and 255)/255f
+    val blue = (pixel and 255)/255f
+    val y = .2126f*red + .7152f*green + .0722f*blue
+    val delta = brightness*.25f + (shadows*(1-y)*(1-y) + highlights*y*y)*.3f
+    fun adjust(c: Float, bias: Float) = (((y + (c-y)*(1+saturation)-.5f)*
+        (1+contrast*.7f)+.5f+delta+bias*.12f).coerceIn(0f,1f)*255).roundToInt()
+    return (pixel and 0xff000000.toInt()) or (adjust(red,warmth) shl 16) or
+        (adjust(green,-tint) shl 8) or adjust(blue,-warmth)
+}
+
+internal val neutralTone = Develop()
 
 @Composable internal fun DevelopBar(state: ColorState) {
     var index by remember { mutableIntStateOf(-1) }
@@ -61,5 +72,4 @@ internal data class DevelopInput(val source: Grade?, val tone: Develop) {
             TextButton({ state.tone = state.tone.set(index,0f) }) { Text("复位") }
         }
     }
-    if (state.developing) LinearProgressIndicator(Modifier.fillMaxWidth())
 }

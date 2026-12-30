@@ -6,13 +6,12 @@ import org.junit.Test
 class SensorTest {
     @Test fun toneValidatesRecipeAndAppliesOriginalLutOnlyOnce() {
         val source = Grade(CubeLut.preset("film"),.6f)
-        assertSame(source,DevelopInput(source,Develop()).render())
         assertThrows(IllegalArgumentException::class.java) { Develop(tint=Float.NaN) }
-        val adjusted = checkNotNull(DevelopInput(source,Develop(brightness=.25f)).render())
-        assertEquals(1f,adjusted.strength)
+        val adjusted = source.copy(tone = Develop(brightness=.25f))
+        assertSame(source.lut,adjusted.lut)
         val input = 0xff808080.toInt()
         val expected = source.lut.color(input,.6f)
-        val actual = adjusted.lut.color(input,1f)
+        val actual = intArrayOf(input).also { ExportColors(adjusted.lut,adjusted.strength,adjusted.tone).map(it,1) }.single()
         for (shift in listOf(0,8,16)) assertEquals(((expected ushr shift and 255)+16).coerceAtMost(255).toFloat(),
             (actual ushr shift and 255).toFloat(),2f)
     }

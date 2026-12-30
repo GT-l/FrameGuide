@@ -47,7 +47,7 @@ internal object PhotoGrade {
     fun render(image: Bitmap, grade: Grade, sample: () -> Unit = {}): Bitmap? = synchronized(lock) {
         val w = image.width
         val h = image.height
-        if (!withinBudget(w,h) || grade.strength <= 0f) return null
+        if (!withinBudget(w,h) || !grade.active) return null
         var display = EGL14.EGL_NO_DISPLAY
         var context = EGL14.EGL_NO_CONTEXT
         var surface = EGL14.EGL_NO_SURFACE
@@ -100,6 +100,7 @@ internal object PhotoGrade {
             fun uniform(name: String) = GLES30.glGetUniformLocation(program, name)
             GLES30.glUniform1i(uniform("photo"), 0)
             GLES30.glUniform1i(uniform("lut"), 1)
+            grade.tone.upload(uniform("light"),uniform("chroma"))
             val cube = grade.lut
             GLES30.glUniform3fv(uniform("low"), 1, cube.min, 0)
             GLES30.glUniform3fv(uniform("high"), 1, cube.max, 0)
@@ -183,11 +184,12 @@ void main() {
 
     private const val FRAGMENT = """#version 300 es
 precision highp float;
-uniform sampler2D photo;
+uniform highp sampler2D photo;
 uniform highp sampler3D lut;
 uniform vec3 low;
 uniform vec3 high;
 uniform float amount;
+$GRADE_GLSL
 in vec2 uv;
 out vec4 color;
 void main() {
@@ -196,6 +198,6 @@ void main() {
     float n = float(textureSize(lut, 0).x);
     vec3 mapped = texture(lut, (p * (n - 1.0) + 0.5) / n).rgb;
     vec3 graded = mix(rgb, clamp(mapped, 0.0, 1.0), amount);
-    color = vec4(graded, 1.0);
+    color = vec4(finishGrade(graded), 1.0);
 }"""
 }

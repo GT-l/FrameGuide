@@ -164,13 +164,19 @@ internal class CubeLut private constructor(
     }
 }
 
-internal data class Grade(val lut: CubeLut, val strength: Float) {
+internal data class Grade(val lut: CubeLut, val strength: Float, val tone: Develop = neutralTone) {
+    val active get() = strength > 0f || tone != neutralTone
     init { require(strength in 0f..1f) }
 }
 
 /** One CPU export, one fixed LUT/strength. Cache only exact ARGB values, never approximate.
  * Direct-mapped tables use 64 KiB. Stop probing on high-entropy images. */
-internal class ExportColors(private val lut: CubeLut, private val strength: Float) {
+internal class ExportColors(private val lut: CubeLut, private val strength: Float, tone: Develop = neutralTone) {
+    private val adjustment = tone.takeUnless { it == neutralTone }
+    private fun transform(pixel: Int): Int {
+        val base = lut.color(pixel,strength)
+        return adjustment?.color(base) ?: base
+    }
     private val keys = IntArray(8192)
     private val colors = IntArray(keys.size)
     private var probe = true
@@ -186,7 +192,7 @@ internal class ExportColors(private val lut: CubeLut, private val strength: Floa
                     pixels[i] = colors[index]
                     hits++
                 } else {
-                    val out = lut.color(pixel, strength)
+                    val out = transform(pixel)
                     keys[index] = pixel
                     colors[index] = out
                     pixels[i] = out
@@ -196,7 +202,7 @@ internal class ExportColors(private val lut: CubeLut, private val strength: Floa
             if (count >= 4096 && hits * 100 < count * 15) probe = false
         }
         while (i < count) {
-            pixels[i] = lut.color(pixels[i], strength)
+            pixels[i] = transform(pixels[i])
             i++
         }
     }

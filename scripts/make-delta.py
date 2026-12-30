@@ -89,6 +89,8 @@ def verify(base, target, patch):
 
 
 def make(target, version, bases, output):
+    if len(bases) > 8 or len({v for v, _ in bases}) != len(bases):
+        raise ValueError("Too many or duplicate bases")
     if not VERSION.fullmatch(version) or not 1024 <= target.stat().st_size <= MAX:
         raise ValueError("Invalid target")
     output.mkdir(parents=True, exist_ok=True)
@@ -116,7 +118,7 @@ if __name__ == "__main__":
     parser.add_argument("target", type=Path)
     parser.add_argument("version")
     parser.add_argument("output", type=Path)
-    parser.add_argument("bases", nargs="+", help="version=base.apk")
+    parser.add_argument("bases", nargs="*", help="version=base.apk")
     args = parser.parse_args()
     if len(args.bases) > 8:
         parser.error("At most eight bases")

@@ -165,6 +165,8 @@ private class LutRenderer(private val video: Boolean) {
     private var uploadBuffer: ByteBuffer? = null
     private val transform = FloatArray(16)
     private var matrix = 0
+    private var light = 0
+    private var chroma = 0
     private var amount = 0
     private var low = 0
     private var high = 0
@@ -204,6 +206,8 @@ private class LutRenderer(private val video: Boolean) {
         glUniform1i(uniform("cameraImage"),0)
         glUniform1i(uniform("lut"),1)
         matrix = uniform("matrix")
+        light = uniform("light")
+        chroma = uniform("chroma")
         amount = uniform("amount")
         low = uniform("low")
         high = uniform("high")
@@ -264,6 +268,7 @@ private class LutRenderer(private val video: Boolean) {
         glViewport(0,0,output.size.width,output.size.height)
         glUniformMatrix4fv(matrix,1,false,transform,0)
         glUniform1f(amount,grade.strength)
+        grade.tone.upload(light,chroma)
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_EXTERNAL_OES,name)
         val cube = grade.lut
@@ -314,6 +319,7 @@ private class LutRenderer(private val video: Boolean) {
         glViewport(0,0,edge,edge)
         glUniformMatrix4fv(matrix,1,false,transform,0)
         glUniform1f(amount,0f)
+        neutralTone.upload(light,chroma)
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_EXTERNAL_OES,name)
         glDrawArrays(GL_TRIANGLES,0,3)
@@ -448,18 +454,19 @@ uniform highp sampler3D lut;
 uniform vec3 low;
 uniform vec3 high;
 uniform float amount;
+$GRADE_GLSL
 in vec2 uv;
 out vec4 color;
 void main() {
     vec3 rgb = texture(cameraImage, uv).rgb;
     if (amount <= 0.0) {
-        color = vec4(rgb, 1.0);
+        color = vec4(finishGrade(rgb), 1.0);
         return;
     }
     vec3 p = clamp((rgb - low) / (high - low), 0.0, 1.0);
     float n = float(textureSize(lut, 0).x);
     vec3 mapped = texture(lut, (p * (n - 1.0) + 0.5) / n).rgb;
-    color = vec4(mix(rgb, clamp(mapped, 0.0, 1.0), amount), 1.0);
+    color = vec4(finishGrade(mix(rgb, clamp(mapped, 0.0, 1.0), amount)), 1.0);
 }"""
     }
 }

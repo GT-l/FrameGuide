@@ -53,7 +53,7 @@ internal fun cropPhoto(source: File, dest: File, geometry: FrameGeometry, orient
 }
 
 internal fun <T> withPhotos(photo: File, shot: Shot, use: (List<File>) -> T): T {
-    val grade = shot.grade?.takeIf { it.strength > 0f }
+    val grade = shot.grade?.takeIf { it.active }
     if (shot.output == PhotoOutput.ORIGINAL || (shot.geometry.aspect == null && grade == null)) return use(listOf(photo))
     val orientation = normalizeExif(photo)
     val dest = File.createTempFile("crop-", ".jpg", photo.parentFile)
@@ -165,7 +165,7 @@ internal fun publishRaw(resolver: ContentResolver, raw: File): Boolean {
  * 否则在可写副本上按条带处理并返回该副本，避免为整幅图多建一份 IntArray。
  */
 internal fun applyGrade(image: Bitmap, grade: Grade): Bitmap {
-    if (grade.strength == 0f) return image
+    if (!grade.active) return image
     val sample = GradeProbe.start()
     var delegate = "failed"
     try {
@@ -179,7 +179,7 @@ internal fun applyGrade(image: Bitmap, grade: Grade): Bitmap {
         val w = target.width
         val rows = (49152 / w).coerceIn(1, target.height)
         val pixels = IntArray(rows*w)
-        val colors = ExportColors(grade.lut, grade.strength)
+        val colors = ExportColors(grade.lut, grade.strength, grade.tone)
         for (y in 0 until target.height step rows) {
             val h = minOf(rows, target.height-y)
             target.getPixels(pixels, 0, w, 0, y, w, h)

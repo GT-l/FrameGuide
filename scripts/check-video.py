@@ -8,6 +8,39 @@ import subprocess
 import sys
 
 
+def audio_timing(probe, path, first_video, video_end, motion):
+    args = probe + ["-select_streams","a:0","-show_entries","packet=pts_time,duration_time",
+                    "-of","compact=p=0",str(path)]
+    start = end = None
+    gap = 0.0
+    with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as proc:
+        try:
+            for line in proc.stdout:
+                fields = dict(part.split("=",1) for part in line.strip().split("|") if "=" in part)
+                if "pts_time" not in fields:
+                    continue
+                pts = float(fields["pts_time"])
+                size = float(fields.get("duration_time",0))
+                if not math.isfinite(pts) or not math.isfinite(size) or size <= 0:
+                    raise ValueError("invalid audio timestamps")
+                if start is None:
+                    start = pts
+                else:
+                    gap = max(gap,abs(pts-end))
+                end = pts+size
+        except BaseException:
+            proc.kill()
+            raise
+        if proc.wait() or end is None:
+            raise ValueError("no audio packet timestamps")
+    offsets = (start-first_video,end-video_end)
+    # AAC priming and the extra sound at the end of a vendor motion clip are legitimate.
+    if max(map(abs,offsets)) > (.5 if motion else .2) or gap > .12:
+        raise ValueError(f"audio timing mismatch start/end={offsets}, discontinuity={gap}")
+    return dict(audio_start_ms=round(1000*offsets[0],2),audio_end_ms=round(1000*offsets[1],2),
+                audio_gap_ms=round(1000*gap,2))
+
+
 def inspect(path, orientation, audio=False, size=None, fps=None, minimum=0, motion=False):
     probe = ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov"]
     raw = subprocess.check_output(probe + ["-show_streams", "-of", "json", str(path)])
@@ -66,7 +99,9 @@ def inspect(path, orientation, audio=False, size=None, fps=None, minimum=0, moti
         raise ValueError(f"expected {fps}fps, got {rate:.2f}fps")
     if duration + .05 < minimum:
         raise ValueError(f"expected at least {minimum}s, got {duration:.2f}s")
+    timings = {}
     if audio:
+        timings = audio_timing(probe,path,first,first+duration,motion)
         audio_seconds = float(tracks[0].get("duration", 0))
         if not math.isfinite(audio_seconds) or abs(audio_seconds-duration) > .5:
             raise ValueError("audio/video duration mismatch")
@@ -87,7 +122,7 @@ def inspect(path, orientation, audio=False, size=None, fps=None, minimum=0, moti
                     "file", "-f", "mov", "-i", str(path), "-map", "0:v:0", "-f", "null", "-"], check=True)
     return dict(codec=video["codec_name"], width=w, height=h, rotation=rotation,
                 frames=frames, fps=round((frames-1)/(last-first), 2),
-                max_gap_ms=round(1000*gap, 2), audio=audio, duration=round(duration, 3))
+                max_gap_ms=round(1000*gap, 2), audio=audio, duration=round(duration, 3), **timings)
 
 
 if __name__ == "__main__":

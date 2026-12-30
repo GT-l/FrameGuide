@@ -46,7 +46,7 @@ internal fun PhotoSpec.plans(live: Boolean): List<Pair<PhotoSpec, Boolean>> {
     }.distinct()
 }
 
-internal data class LensOption(val key: String, val label: String)
+internal data class LensOption(val key: String, val label: String, val equivalent: Float? = null, val focal: Float? = null)
 
 internal data class PhotoLimits(
     val raw: Boolean = false,
@@ -56,6 +56,7 @@ internal data class PhotoLimits(
 
 /** 绑定后回填给界面：镜头支持哪些输出格式、有哪些镜头可选、实际输出分辨率。 */
 internal class PhotoInfo {
+    var lastCapture by mutableStateOf<CaptureReport?>(null)
     var limits by mutableStateOf(PhotoLimits())
     var effective by mutableStateOf(PhotoSpec())
     var liveStatus by mutableStateOf("")
@@ -69,16 +70,17 @@ internal object PhotoCapability {
 
     /** 用等效 35mm 焦距给镜头命名；拿不到传感器尺寸时退回物理焦距。 */
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
-    private fun label(info: CameraInfo, physical: Boolean): String {
-        val fallback = if (physical) "物理镜头" else "镜头"
-        val camera = runCatching { Camera2CameraInfo.from(info) }.getOrNull()
-            ?: return fallback
-        val focal = runCatching { camera.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS) }
-            .getOrNull()?.firstOrNull() ?: return fallback
-        val size = runCatching { camera.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) }.getOrNull()
-        val mm = size?.let { equivalentMm(focal, it.width, it.height) } ?: focal
-        if (!mm.isFinite() || mm <= 0) return fallback
-        return "${mm.roundToInt()}mm" + if (physical) "·物理" else ""
+    private fun option(key: String, info: CameraInfo, physical: Boolean): LensOption {
+        val base = LensOption(key,if (physical) "物理镜头" else "镜头")
+        return runCatching {
+            val cam = Camera2CameraInfo.from(info)
+            val focal = cam.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                ?.singleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: return base
+            val sensor = cam.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            val eq = sensor?.let { equivalentMm(focal,it.width,it.height) }
+            val name = eq?.let { "等效 ${it.roundToInt()}mm" } ?: "焦距 ${focal.zoomLabel()}mm"
+            LensOption(key,name+if (physical) " · 物理" else "",eq,focal)
+        }.getOrDefault(base)
     }
 
     /** 当前朝向可选的镜头：默认镜头、每个逻辑镜头，以及逻辑镜头下的物理镜头。 */
@@ -93,10 +95,10 @@ internal object PhotoCapability {
         options[""] = LensOption("", "默认")
         for (info in all) {
             val id = cameraId(info) ?: continue
-            if (id != defaultId) options["L:$id"] = LensOption("L:$id", label(info, false))
+            if (id != defaultId) options["L:$id"] = option("L:$id",info,false)
             for (physical in runCatching { info.physicalCameraInfos }.getOrNull().orEmpty()) {
                 val pid = cameraId(physical) ?: continue
-                options["P:$id:$pid"] = LensOption("P:$id:$pid", label(physical, true))
+                options["P:$id:$pid"] = option("P:$id:$pid",physical,true)
             }
         }
         return options.values.toList()
