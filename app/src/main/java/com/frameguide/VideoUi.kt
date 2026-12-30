@@ -6,7 +6,9 @@ import androidx.activity.compose.BackHandler
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -15,7 +17,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -26,6 +32,33 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 internal enum class VideoTray : Tray { NONE, COLOR, SPEC }
+internal val videoRecordingBadge = Color(0xffa01629)
+
+internal fun videoColorWarning(loading: Boolean, comparing: Boolean): String? = when {
+    loading -> "正在加载色彩，请稍后录像"
+    comparing -> "请先结束原色对比再录像"
+    else -> null
+}
+
+internal fun canUseRecorder(phase: ClipPhase, ready: Boolean, zoomPending: Boolean, colorWarning: String?) =
+    when (phase) {
+        ClipPhase.IDLE -> ready && !zoomPending && colorWarning == null
+        ClipPhase.STARTING, ClipPhase.RECORDING -> true
+        ClipPhase.FINISHING -> false
+    }
+
+// 原色也要锁定。色彩托盘使用的零强度直通管线在停录完成以前不能随托盘一起拆掉。
+internal data class VideoLook(val render: Grade?, val name: String) {
+    val active get() = render?.takeIf { it.strength > 0f }
+    val label get() = active?.let { "$name · ${(it.strength*100).roundToInt()}%" } ?: "原色"
+}
+
+internal class RecordingLook {
+    private var locked by mutableStateOf<VideoLook?>(null)
+    fun current(preview: VideoLook) = locked ?: preview
+    fun lock(look: VideoLook) { if (locked == null) locked = look }
+    fun clear() { locked = null }
+}
 
 internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     ClipPhase.IDLE -> "开始录像"
@@ -38,21 +71,29 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     owner: LifecycleOwner, view: PreviewView, binding: Any?, rotation: Int, front: Boolean,
     grade: Grade?, name: String, zoom: CameraZoom, spec: ClipSpec, audioGranted: Boolean,
     onSpec: (ClipSpec) -> Unit, onFlip: () -> Unit, onAudio: () -> Unit,
-    filters: FilterFrames? = null, colorBar: @Composable (() -> Unit) -> Unit, exit: () -> Unit
+    filters: FilterFrames? = null, colors: ColorState? = null,
+    colorBar: @Composable (() -> Unit) -> Unit, exit: () -> Unit
 ) {
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var retry by remember { mutableIntStateOf(0) }
     var tray by remember { mutableStateOf(VideoTray.NONE) }
-    val active = grade?.takeIf { it.strength > 0f }
     // 方向与布局变化不参与会话标识，录制中转屏不会重建绑定。
     val passthrough = remember { Grade(CubeLut.preset("clear"), 0f) }
-    val render = if (tray == VideoTray.COLOR) grade ?: passthrough else active
+    val recordingLook = remember(binding,front,retry,zoom,spec,audioGranted) { RecordingLook() }
+    val preview = if (tray == VideoTray.COLOR) grade ?: passthrough else grade?.takeIf { it.strength > 0f }
+    val look = recordingLook.current(VideoLook(preview,name))
+    val render = look.render
     val session = remember(binding,front,render != null,retry,zoom,spec,audioGranted) {
         if (binding == null) null else VideoSession(owner,view,front,render,zoom,spec,audioGranted,filters) {
             Toast.makeText(view.context,it,Toast.LENGTH_SHORT).show()
         }
     }
-    SideEffect { if (render != null) session?.updateGrade(render) }
+    SideEffect {
+        if (session?.clip?.busy != true) {
+            recordingLook.clear()
+            if (render != null) session?.updateGrade(render)
+        }
+    }
     DisposableEffect(session) {
         val listener = LifecycleEventObserver { _,event ->
             if (event == Lifecycle.Event.ON_PAUSE) session?.close()
@@ -80,23 +121,25 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             else -> exit()
         }
     }
-    val style = if (active == null) "原色" else "$name · ${(active.strength*100).roundToInt()}%"
+    fun colorWarning() = videoColorWarning(colors?.busy == true,colors?.comparing == true)
+    val warning = colorWarning()
     val label = clipLabel(phase,session?.clip?.seconds ?: 0L)
     val hint = when {
         error.isNotEmpty() -> error
         phase == ClipPhase.STARTING -> "正在启动…"
         phase == ClipPhase.RECORDING -> label.removePrefix("停止 ")
         phase == ClipPhase.FINISHING -> "正在保存视频…"
+        warning != null -> warning
         session?.ready != true -> "正在连接相机…"
         session.lastFile.isNotEmpty() -> "上次 · ${session.lastFile}"
         else -> "点红色按钮开始 · 切后台会结束录制"
     }
-    val canRecord = if (busy) phase != ClipPhase.FINISHING else session?.ready == true && !zoom.pending
+    val canRecord = canUseRecorder(phase,session?.ready == true,zoom.pending,warning)
     CameraLayout(wide,
         tools = {
             SymbolButton(Mark.BACK,"返回拍照",enabled = !busy,action = exit)
             SymbolButton(Mark.FLIP,if (front) "切后置" else "切前置",enabled = !busy,action = onFlip)
-            SymbolButton(Mark.PALETTE,"色彩",active = tray == VideoTray.COLOR || active != null,enabled = !busy) {
+            SymbolButton(Mark.PALETTE,"色彩",active = tray == VideoTray.COLOR || look.active != null,enabled = !busy) {
                 tray = if (tray == VideoTray.COLOR) VideoTray.NONE else VideoTray.COLOR
             }
             SymbolButton(Mark.SETTINGS,"录像设置",active = tray == VideoTray.SPEC,enabled = !busy) {
@@ -112,36 +155,47 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             }
         },
         hints = {
-            Column(Modifier.align(Alignment.TopCenter).padding(8.dp),
+            val badge = panelShape
+            val scroll = rememberScrollState()
+            Column(Modifier.align(Alignment.TopCenter).padding(6.dp).verticalScroll(scroll,enabled = scroll.maxValue > 0),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(hint,Modifier.background(if (busy) Color(0xffc32931) else Color(0xdd232326),CircleShape)
-                    .padding(horizontal = 15.dp,vertical = 8.dp),color = Color.White,
+                val announce = if (busy) Modifier else Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                Text(hint,announce.background(if (busy) videoRecordingBadge else card,badge)
+                    .padding(horizontal = 12.dp,vertical = 6.dp),color = Color.White,textAlign = TextAlign.Center,
                     fontSize = if (busy) 18.sp else 14.sp,fontWeight = FontWeight.SemiBold)
                 val specLabel = if (session == null) spec.label else "目标 " + session.effective.label
-                Text("$style · $specLabel",Modifier.padding(top = 6.dp)
-                    .background(Color.Black.copy(.6f),CircleShape).padding(horizontal = 10.dp,vertical = 4.dp),
-                    color = secondaryText,fontSize = 12.sp)
-                if (busy && session?.audioWarning == true) Text("录音异常，请检查麦克风", color = gold)
-                if (error.isNotEmpty()) TextButton({ retry++ },enabled = !busy) { Text("重试") }
+                val details = Modifier.padding(top = 4.dp).background(ink.copy(alpha = .94f),badge)
+                if (error.isNotEmpty()) TextButton({ retry++ },details,enabled = !busy) { Text("重试",color = gold) }
+                else if (busy && session?.audioWarning == true)
+                    Text("录音异常，请检查麦克风",details.semantics { liveRegion = LiveRegionMode.Assertive }
+                        .padding(horizontal = 10.dp,vertical = 5.dp),color = gold,textAlign = TextAlign.Center)
+                else Text("${look.label} · $specLabel",details.padding(horizontal = 10.dp,vertical = 4.dp),
+                    color = secondaryText,fontSize = 13.sp,textAlign = TextAlign.Center)
             }
         },
         tray = {
-            AnimatedTray(tray) { current ->
+            // 变焦使用取景区的整行宽度，不进入横屏拍照模式的窄侧栏。
+            AnimatedTray(if (busy) VideoTray.NONE else tray) { current ->
                 when (current) {
-                    VideoTray.COLOR -> if (!busy) colorBar { tray = VideoTray.NONE }
+                    VideoTray.COLOR -> if (!busy) colorBar { if (session?.clip?.busy != true) tray = VideoTray.NONE }
                     VideoTray.SPEC -> VideoSpecPanel(session?.effective ?: spec,audioGranted,!busy,onSpec,onAudio)
+                    VideoTray.NONE -> if (session?.ready == true && zoom.available &&
+                        (phase == ClipPhase.IDLE || phase == ClipPhase.RECORDING)) ZoomBar(zoom)
                     else -> Unit
                 }
             }
         },
-        modes = {
-            if (session?.ready == true && zoom.available &&
-                (phase == ClipPhase.IDLE || phase == ClipPhase.RECORDING)) ZoomBar(zoom)
-        },
         dock = {
             CaptureButton(canRecord,label,saving = phase == ClipPhase.FINISHING,video = true,
                 recording = busy,pulse = session?.clip?.seconds?.toInt() ?: 0) {
-                if (busy) session?.stop() else session?.start()
+                // 两指操作和读屏点击可能早于下一次重组，按下时再次核对实际状态及预览。
+                if (busy) session?.stop()
+                else if (session != null && session.clip.phase == ClipPhase.IDLE &&
+                    canUseRecorder(session.clip.phase,session.ready,zoom.pending,colorWarning()) &&
+                    (colors == null || colors.grade == grade)) {
+                    session.start()
+                    if (session.clip.busy) recordingLook.lock(look)
+                }
             }
         })
 }

@@ -6,7 +6,7 @@ import android.os.SystemClock
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 
-/** 和参考图共用单线程执行器，同步推理结束前由 CameraX 保留最新的下一帧。 */
+/** 在取景专用单线程执行器上运行，同步推理结束前由 CameraX 保留最新的下一帧。 */
 internal class PoseAnalyzer(
     private val detect: (ImageProxy) -> List<Joint>,
     private val onFrame: (FrameResult) -> Unit,
@@ -24,10 +24,10 @@ internal class PoseAnalyzer(
             val timestamp = image.imageInfo.timestamp
             val joints = detect(image)
             onFrame(FrameResult(timestamp, started, joints))
-        } catch (t: Throwable) {
+        } catch (e: Throwable) {
+            e.checkRecoverable()
             // 输出到 logcat（System.err），避免静默失败难以定位，同时停止反复初始化失败的模型。
-            // 包含 OOM / UnsatisfiedLinkError 等 Error，防止 CameraX 分析线程终止。
-            t.printStackTrace()
+            e.printStackTrace()
             // 停止反复初始化失败的模型，仍允许拍照，重试时创建新分析器。
             failed = true
             onFailure()

@@ -2,6 +2,7 @@ package com.frameguide
 
 import android.hardware.camera2.CameraCharacteristics
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -11,7 +12,6 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -63,21 +63,20 @@ internal class PhotoInfo {
 }
 
 internal object PhotoCapability {
-    private const val FULL_FRAME_DIAGONAL_MM = 43.27f
-
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun cameraId(info: CameraInfo): String? =
         runCatching { Camera2CameraInfo.from(info).cameraId }.getOrNull()
 
     /** 用等效 35mm 焦距给镜头命名；拿不到传感器尺寸时退回物理焦距。 */
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun label(info: CameraInfo, physical: Boolean): String {
         val fallback = if (physical) "物理镜头" else "镜头"
-        val chars = runCatching { Camera2CameraInfo.extractCameraCharacteristics(info) }.getOrNull()
+        val camera = runCatching { Camera2CameraInfo.from(info) }.getOrNull()
             ?: return fallback
-        val focal = runCatching { chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS) }
+        val focal = runCatching { camera.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS) }
             .getOrNull()?.firstOrNull() ?: return fallback
-        val size = runCatching { chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) }.getOrNull()
-        val mm = if (size != null && size.width > 0f && size.height > 0f)
-            focal * FULL_FRAME_DIAGONAL_MM / hypot(size.width, size.height) else focal
+        val size = runCatching { camera.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) }.getOrNull()
+        val mm = size?.let { equivalentMm(focal, it.width, it.height) } ?: focal
         if (!mm.isFinite() || mm <= 0) return fallback
         return "${mm.roundToInt()}mm" + if (physical) "·物理" else ""
     }

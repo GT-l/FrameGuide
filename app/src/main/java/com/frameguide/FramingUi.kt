@@ -75,7 +75,8 @@ internal fun Modifier.insideFrame(geometry: FrameGeometry) = layout { measurable
 }
 
 @Composable internal fun FrameOptions(settings: FrameSettings, viewport: IntSize,
-                                     horizontal: Boolean, openCustom: Boolean, change: (FrameSettings) -> Unit) {
+                                     horizontal: Boolean, openCustom: Boolean, live: Boolean,
+                                     companion: Boolean, spec: PhotoSpec, change: (FrameSettings) -> Unit) {
     var custom by rememberSaveable { mutableStateOf(openCustom || settings.ratio == PhotoRatio.CUSTOM) }
     var w by rememberSaveable { mutableStateOf(settings.width.toString()) }
     var h by rememberSaveable { mutableStateOf(settings.height.toString()) }
@@ -147,7 +148,14 @@ internal fun Modifier.insideFrame(geometry: FrameGeometry) = layout { measurable
             }
         }
     }
-    if (settings.output != PhotoOutput.CROP) Note("原图包含框外内容。无裁切且未调色时只保存一张。")
+    when {
+        live -> Note("实况开启时还会保存包含框外内容的实况原图。" +
+            if (companion) "另存的短片需要单独删除。" else "未开启独立短片。")
+        spec.hdr -> Note("HDR 开启时保留包含框外内容的 HDR 原图。")
+        settings.output != PhotoOutput.CROP -> Note("原图包含框外内容。无裁切且未调色时只保存一张。")
+        else -> Note("处理失败时不会自动将原图写入相册。")
+    }
+    if (spec.raw) Note("另存的 RAW 文件保留完整取景范围。")
     TextButton({ custom = false; w = "3.0"; h = "2.0"; change(FrameSettings()) }) { Text("恢复默认画幅") }
 }
 

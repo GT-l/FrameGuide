@@ -136,6 +136,17 @@ internal class TipFilter {
     }
 }
 
+private val selfieAnchors = listOf(0, 11, 12, 23, 24)
+private val requiredLimbs = mapOf(15 to "左手腕", 16 to "右手腕", 27 to "左脚踝", 28 to "右脚踝")
+
+internal fun missingForSelfie(pose: List<Joint>, target: List<Joint>?): String? {
+    if (selfieAnchors.any { pose.visible(it) == null }) return "自拍请露出脸、双肩和髋部"
+    if (target != null) for ((index, name) in requiredLimbs) {
+        if (target.visible(index) != null && pose.visible(index) == null) return "请让${name}入镜"
+    }
+    return null
+}
+
 internal class AutoShutter {
     private var anchor: List<Joint>? = null
     private var since = 0L
@@ -147,7 +158,7 @@ internal class AutoShutter {
 
     // 仅由新帧调用。一次触发后 UI 关闭自动开关，用户主动开启才能再次拍摄。
     fun frame(pose: List<Joint>, eligible: Boolean, seconds: Int, now: Long): Boolean {
-        val keys = listOf(0, 11, 12, 23, 24)
+        val keys = selfieAnchors
         if (!eligible || now < coolUntil || seconds !in listOf(3,5) || keys.any { pose.visible(it) == null }) {
             cancel()
             return false

@@ -72,7 +72,7 @@ internal fun <T> withPhotos(photo: File, shot: Shot, use: (List<File>) -> T): T 
 }
 
 internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, live: File? = null, stamp: Long = System.currentTimeMillis()): Int =
-    withPhotos(photo, if (live != null && shot.output == PhotoOutput.CROP) shot.copy(output = PhotoOutput.BOTH) else shot) { files ->
+    withPhotos(photo, shot) { files ->
         val pending = mutableListOf<Uri>()
         try {
             for (file in files.map { if (live != null && it == photo) live else it }) {
@@ -97,7 +97,7 @@ internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, li
             val done = ContentValues().apply { put(Media.IS_PENDING, 0) }
             for (uri in pending) check(resolver.update(uri, done, null, null) == 1)
             pending.size
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             for (uri in pending) runCatching { resolver.delete(uri, null, null) }
             throw e
         }
@@ -105,7 +105,7 @@ internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, li
 
 /**
  * Motion Photo 是一种 JPEG+MP4 标准容器，但 Android 并没有保证所有原厂相册都能识别。
- * 同时发布配套标准 MP4（同名、同时间），在任何普通视频相册中都可查看实况片段。
+ * 仅在明确开启另存短片时发布配套标准 MP4（同名、同时间），在任何普通视频相册中都可查看实况片段。
  * 视频发布失败不得删除已保存照片。
  */
 internal fun publishLiveVideo(resolver: ContentResolver, video: File, stamp: Long): Boolean {

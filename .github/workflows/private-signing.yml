@@ -1,0 +1,46 @@
+# Manual, isolated signing. This workflow does not create or update a Release.
+name: Private signed APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 platform-tools'
+      - name: Run tests and verify privately signed APK
+        shell: bash
+        env:
+          FRAMEGUIDE_SIGNING: production
+          FRAMEGUIDE_PKCS12_BASE64: ${{ secrets.FRAMEGUIDE_PKCS12_BASE64 }}
+          FRAMEGUIDE_STORE_PASSWORD: ${{ secrets.FRAMEGUIDE_STORE_PASSWORD }}
+          FRAMEGUIDE_KEY_ALIAS: ${{ secrets.FRAMEGUIDE_KEY_ALIAS }}
+          FRAMEGUIDE_KEY_PASSWORD: ${{ secrets.FRAMEGUIDE_KEY_PASSWORD }}
+          FRAMEGUIDE_CERT_SHA256: ${{ vars.FRAMEGUIDE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          FRAMEGUIDE_KEYSTORE=$(mktemp "$RUNNER_TEMP/frameguide.XXXXXXXX")
+          export FRAMEGUIDE_KEYSTORE
+          trap 'rm -f -- "$FRAMEGUIDE_KEYSTORE"' EXIT
+          printf '%s' "${FRAMEGUIDE_PKCS12_BASE64:?}" | base64 --decode > "$FRAMEGUIDE_KEYSTORE"
+          unset FRAMEGUIDE_PKCS12_BASE64
+          bash scripts/cloud-build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frameguide-private-signed-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 3
+          if-no-files-found: error

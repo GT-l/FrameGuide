@@ -73,4 +73,15 @@ class PhoneCalibrationTest {
         assertEquals(full.width/.75,cropped.width,1e-8)
         assertEquals(full.height,cropped.height,1e-8)
     }
+
+    @Test fun physicalAndLogicalLensesDoNotShareDefaultMeasurements() {
+        val prefs = settings()
+        prefs.edit().setPhoneCalibration(false,PhoneCalibration(65.0,false))
+            .setPhoneCalibration(false,PhoneCalibration(23.0,true),"P:0:3").apply()
+        assertNull(prefs.phoneCalibration(true,"P:0:3"))
+        assertNull(prefs.phoneCalibration(false,"L:0"))
+        assertEquals(23.0,prefs.phoneCalibration(false,"P:0:3")!!.degrees,0.0)
+        prefs.edit().setPhoneCalibration(false,null,"P:0:3").apply()
+        assertEquals(65.0,prefs.phoneCalibration(false)!!.degrees,0.0)
+    }
 }

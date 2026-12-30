@@ -9,6 +9,7 @@ import java.io.RandomAccessFile
 import java.io.StringReader
 import java.io.StringWriter
 import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.parsers.ParserConfigurationException
 import javax.xml.transform.OutputKeys
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
@@ -16,6 +17,7 @@ import javax.xml.transform.stream.StreamResult
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
+import org.xml.sax.SAXException
 
 /** Google Motion Photo 1.0，兼顾旧版 MicroVideo 读取器。原始 EXIF、ICC 及 JPEG 扫描数据不重编码。 */
 internal object MotionPhoto {
@@ -89,6 +91,8 @@ internal object MotionPhoto {
                 val data = ByteArray(length - 2)
                 input.readFully(data)
                 if (data.startsWith(xmpHeader)) {
+                    // 限制异常文件重复堆叠 APP1 占用的内存。
+                    require(oldXmp.size < 8 && oldXmp.sumOf { it.size } + data.size <= 256 * 1024)
                     spans.add(Span(start, end))
                     oldXmp.add(data.copyOfRange(xmpHeader.size, data.size))
                 }
@@ -181,14 +185,39 @@ internal object MotionPhoto {
     }.getOrDefault(false)
 
     private fun parseXmp(text: String): Document {
-        require(!text.contains("<!DOCTYPE", ignoreCase = true))
+        // 始终用已解码的字符流，避免外部编码声明改变安全检查所见的内容。
+        require(!text.contains("<!DOCTYPE", ignoreCase = true) && !text.contains("<!ENTITY", ignoreCase = true))
         val factory = DocumentBuilderFactory.newInstance()
         factory.isNamespaceAware = true
         factory.isExpandEntityReferences = false
-        runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-        runCatching { factory.setFeature("http://xml.org/sax/features/external-general-entities", false) }
-        runCatching { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-        return factory.newDocumentBuilder().parse(InputSource(StringReader(text)))
+        // Android 的部分 DOM 实现不支持 Xerces 特性，所有实现均须安装拒绝外部解析的 resolver。
+        for ((key, value) in listOf(
+            "http://apache.org/xml/features/disallow-doctype-decl" to true,
+            "http://xml.org/sax/features/external-general-entities" to false,
+            "http://xml.org/sax/features/external-parameter-entities" to false
+        )) {
+            try {
+                factory.setFeature(key, value)
+                check(factory.getFeature(key) == value)
+            } catch (_: ParserConfigurationException) {
+                // 不支持的特性由上方声明检查和下方实体解析器共同兜底。
+            }
+        }
+        val builder = factory.newDocumentBuilder()
+        builder.setEntityResolver { _, _ -> throw SAXException("External XML references are forbidden") }
+        val document = builder.parse(InputSource(StringReader(text)))
+        require(document.doctype == null)
+        // DOM 导入和序列化会递归遍历，拒绝异常深度以免耗尽调用栈。
+        fun checkDepth(node: org.w3c.dom.Node, depth: Int) {
+            require(depth <= 32)
+            var child = node.firstChild
+            while (child != null) {
+                checkDepth(child, depth + 1)
+                child = child.nextSibling
+            }
+        }
+        checkDepth(document, 0)
+        return document
     }
 
     private val motionProperties = setOf("MotionPhoto", "MotionPhotoVersion", "MotionPhotoPresentationTimestampUs",
@@ -203,8 +232,11 @@ internal object MotionPhoto {
         for (bytes in old) {
             val source = parseXmp(bytes.toString(Charsets.UTF_8).trimEnd('\u0000'))
             val descriptions = source.getElementsByTagNameNS(RDF_NS, "Description")
+            require(descriptions.length > 0)
             for (i in 0 until descriptions.length) {
                 val original = descriptions.item(i) as Element
+                // 内嵌 Description 随其父节点一起导入。
+                if (original.parentNode.namespaceURI != RDF_NS || original.parentNode.localName != "RDF") continue
                 // 原有 XMP 容器目录可能描述另一个文件布局，不能强行覆写。
                 require(original.getElementsByTagNameNS(CONTAINER_NS, "Directory").length == 0)
                 val node = doc.importNode(original, true) as Element
@@ -237,7 +269,7 @@ internal object MotionPhoto {
 
     /** 仅为完整 JPEG + MP4 生成规范实况原件，失败不留下半成品。 */
     fun build(still: File, clip: File, dest: File, presentationTimestampUs: Long = 0L): Boolean {
-        if (dest == still || dest == clip) return false
+        if (dest.isDirectory || dest == still || dest == clip) return false
         return try {
             require(presentationTimestampUs >= -1 && isCompleteMp4(clip))
             val size = clip.length()
@@ -284,11 +316,19 @@ internal object MotionPhoto {
     /** 返回从文件末尾计算的视频长度，保留旧调用契约。 */
     fun videoOffset(file: File): Long = runCatching {
         val layout = jpegLayout(file)
-        val xml = layout.oldXmp.single().toString(Charsets.UTF_8)
-        val attrs = parseXmp(xml).getElementsByTagNameNS(RDF_NS, "Description")
-        val description = (0 until attrs.length).map { attrs.item(it) as Element }
-            .first { it.getAttributeNS(CAMERA_NS, "MotionPhoto") == "1" }
-        val length = description.getAttributeNS(CAMERA_NS, "MicroVideoOffset").toLong()
+        // 厂商可能另附无关的标准 XMP。只接受唯一且不相互冲突的实况偏移。
+        val lengths = mutableSetOf<Long>()
+        for (packet in layout.oldXmp) {
+            val xml = packet.toString(Charsets.UTF_8).trimEnd('\u0000')
+            val attrs = parseXmp(xml).getElementsByTagNameNS(RDF_NS, "Description")
+            for (i in 0 until attrs.length) {
+                val description = attrs.item(i) as Element
+                if (description.getAttributeNS(CAMERA_NS, "MotionPhoto") == "1") {
+                    lengths.add(description.getAttributeNS(CAMERA_NS, "MicroVideoOffset").toLong())
+                }
+            }
+        }
+        val length = lengths.single()
         require(length > 0 && length < file.length())
         RandomAccessFile(file, "r").use {
             it.seek(file.length() - length - 2)

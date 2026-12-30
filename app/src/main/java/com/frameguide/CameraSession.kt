@@ -50,6 +50,7 @@ internal class CameraSession(
     private val filters: FilterFrames,
     initialGrade: Grade?,
     private val onPreviewFailure: () -> Unit,
+    private val onShutter: () -> Unit,
     private val onSaving: (Boolean) -> Unit,
     private val onAlignment: (Alignment?) -> Unit,
     private val onTiming: (Long, Boolean, AnalysisCost) -> Unit,
@@ -82,8 +83,8 @@ internal class CameraSession(
     private var zoomSettledMs = -1L
     private val gate = FrameGate()
     private val clearPose = Runnable {
-        onPose(emptyList())
         onAlignment(null)
+        onPose(emptyList())
     }
     private val preview = Preview.Builder().build()
     /** 绑定时按拍照规格创建；绑定失败会逐级回退到默认规格。 */
@@ -268,7 +269,7 @@ internal class CameraSession(
         }
         val camera = bound ?: throw IllegalStateException("相机绑定失败")
         detachZoom = zoom.bind(camera,main) { zoomSettledMs = SystemClock.elapsedRealtime() }
-        detachRig = rig.bindTo(camera, checkNotNull(capture), width, height, main)
+        detachRig = rig.bindTo(camera, checkNotNull(capture), view, main)
         states = camera.cameraInfo.cameraState
         states?.observe(owner, observer)
         photoInfo.actual = runCatching { capture?.resolutionInfo?.resolution }.getOrNull()
@@ -294,6 +295,7 @@ internal class CameraSession(
         if (!view.context.getSystemService(PowerManager::class.java).isInteractive ||
             view.context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         val cap = capture ?: return
+        val companion = rig.companionVideo
         val context = view.context.applicationContext
         val file = try {
             File.createTempFile("shot-", ".jpg", context.cacheDir)
@@ -336,52 +338,17 @@ internal class CameraSession(
                 return
             }
             io.execute {
-                val stamp = System.currentTimeMillis()
-                val output = if (hdrCapture && shot.output == PhotoOutput.CROP)
-                    shot.copy(output = PhotoOutput.BOTH) else shot
-                val motion = media?.motion
-                var saved = false
-                var motionSaved = false
-                var cropFailed = false
-                var count = 0
-                var videoSaved = false
+                var text = "保存失败，请检查存储空间"
                 try {
-                    try {
-                        count = publishPhoto(context.contentResolver, file, output, motion, stamp)
-                        saved = true
-                        motionSaved = motion != null
-                    } catch (_: Exception) {
-                        cropFailed = true
-                        try {
-                            // 成片处理异常时，优先保留未裁切的实况原件，而不是直接丢弃动态内容。
-                            count = publishPhoto(context.contentResolver, file,
-                                shot.copy(output = PhotoOutput.ORIGINAL), motion, stamp)
-                            saved = true
-                            motionSaved = motion != null
-                        } catch (_: Exception) {
-                            if (motion != null) runCatching {
-                                count = publishPhoto(context.contentResolver, file,
-                                    shot.copy(output = PhotoOutput.ORIGINAL), stamp = stamp)
-                                saved = true
-                            }
-                        }
+                    text = publishCapture(context, file, shot, hdrCapture, live, media, companion)
+                } catch (failure: Throwable) {
+                    failure.checkRecoverable()
+                    if (file.isFile && runCatching { PendingPhotos.keep(context.noBackupFilesDir, file, shot) }.getOrDefault(false)) {
+                        text = "照片已暂存，请在更多 → 待恢复照片中重试"
                     }
-                    if (media != null) videoSaved = publishLiveVideo(context.contentResolver, media.video, stamp)
-                } finally { media?.delete() }
-                val text = when {
-                    motionSaved && videoSaved && count == 2 -> "已保存实况、成片和兼容短片"
-                    motionSaved && videoSaved -> "已保存实况照片；相册不识别时可播放同名短片"
-                    motionSaved -> "已保存实况照片，兼容短片保存失败"
-                    saved && videoSaved -> "已保存照片和实况短片（兼容模式）"
-                    videoSaved -> "照片保存失败，已保留实况短片"
-                    saved && media != null -> "实况保存失败，已保留静态照片"
-                    saved && live -> "实况未就绪，已保存静态照片"
-                    saved && cropFailed -> "处理失败，已保留原图"
-                    saved && count == 2 -> "已保存原图和成片"
-                    saved -> "已保存至相册 FrameGuide"
-                    else -> "保存失败，请检查存储空间"
+                } finally {
+                    finish(text)
                 }
-                finish(text)
             }
         }
         /** DNG 单独落盘，失败只提示，不影响这一张照片。 */
@@ -419,7 +386,10 @@ internal class CameraSession(
         // 不能仅凭回调中最后完成的格式分流，否则会漏掉另一个已经写好的文件。
         try {
             val callback = object : ImageCapture.OnImageSavedCallback {
-                override fun onCaptureStarted() { segment?.shutter() }
+                override fun onCaptureStarted() {
+                    segment?.shutter()
+                    if (!closed && saving) onShutter()
+                }
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     if (rawCapture) saveRaw()
                     if (file.length() > 0 && (!rawCapture || MotionPhoto.isCompleteJpeg(file))) photoReady()

@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# 仅允许离线、诊断、并发参数和 clean；不得通过 -x、初始化脚本或额外任务绕过门禁。
+args=()
+workers=--max-workers=4
+for arg in "$@"; do
+    case "$arg" in
+        --offline|--rerun-tasks|--stacktrace|clean) args+=("$arg") ;;
+        *) [[ "$arg" =~ ^--max-workers=[1-9][0-9]*$ ]] || { echo "不支持的构建参数: $arg" >&2; exit 2; }; workers="$arg" ;;
+    esac
+done
 export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/.cache/frameguide/android-sdk}}"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
@@ -9,34 +18,27 @@ bt="$ANDROID_HOME/build-tools/35.0.0"
 [[ -f "$ANDROID_HOME/platforms/android-35/android.jar" && -x "$bt/apksigner" ]] || {
     echo "缺少 SDK 35 或 Build Tools 35.0.0，请先运行 scripts/setup-cloud.sh" >&2; exit 2;
 }
-sha256sum -c - <<'MODELS'
-59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a  app/src/main/assets/pose.task
-fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1  app/src/main/assets/hand.task
-64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff  app/src/main/assets/face.task
-MODELS
-"${GRADLE_BIN:-./gradlew}" --no-daemon --max-workers=4 --console=plain "$@" :app:testDebugUnitTest :app:assembleRelease
+internal_cert=be1b4f4dbe4b6f4017d1b10282e121e4e4490ca8615bd2c806e78f36500759df
+expected=$internal_cert
+case "${FRAMEGUIDE_SIGNING:-internal}" in
+    internal) ;;
+    production)
+        expected=${FRAMEGUIDE_CERT_SHA256:?请指定正式证书 SHA-256}
+        expected=${expected,,}
+        [[ "$expected" =~ ^[0-9a-f]{64}$ && "$expected" != "$internal_cert" ]] || {
+            echo '正式证书必须是独立证书，摘要为 64 位十六进制' >&2; exit 2;
+        } ;;
+    *) echo '未知签名模式' >&2; exit 2 ;;
+esac
 
-# 发布包（固定自用签名，可覆盖安装升级）
+sha256sum -c scripts/models.sha256
+"${GRADLE_BIN:-./gradlew}" --no-daemon "$workers" --console=plain "${args[@]}" :app:lintDebug :app:testDebugUnitTest :app:assembleRelease
 apk=app/build/outputs/apk/release/app-release.apk
-"$bt/apksigner" verify "$apk"
+certs=$("$bt/apksigner" verify --print-certs "$apk")
+actual=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$certs")
+[[ "$actual" == "$expected" ]] || { echo '安装包签名与目标证书不匹配' >&2; exit 1; }
+echo "签名校验通过 (${FRAMEGUIDE_SIGNING:-internal})"
 "$bt/zipalign" -c -P 16 4 "$apk"
-python3 scripts/check-apk.py "$apk" app/src/main/assets/pose.task app/src/main/assets/hand.task app/src/main/assets/face.task
+python3 scripts/check-apk.py "$apk" --aapt "$bt/aapt"
 unzip -tq "$apk"
 sha256sum "$apk"
-
-# 权限门禁：只允许四项——相机、麦克风、检查更新联网、拉起系统安装器。
-# INTERNET 仅用于「关于 → 检查更新」访问 GitHub Releases，其余功能保持离线；
-# RECORD_AUDIO 仅在视频页用户主动打开「声音」时申请，录音只在本地处理、不上传；
-# 不得引入其他权限（含依赖库带入的网络状态等）。
-perms=$("$bt/aapt" dump permissions "$apk")
-for need in android.permission.CAMERA android.permission.RECORD_AUDIO android.permission.INTERNET android.permission.REQUEST_INSTALL_PACKAGES; do
-    grep -q "name='$need'" <<<"$perms" || { echo "缺少预期权限 $need"; exit 1; }
-done
-extra=$(grep -oE "name='android\.permission\.[A-Z_]+'" <<<"$perms" \
-    | sed -E "s/name='//; s/'//" \
-    | grep -vE '^android\.permission\.(CAMERA|RECORD_AUDIO|INTERNET|REQUEST_INSTALL_PACKAGES)$' || true)
-if [[ -n "$extra" ]]; then
-    echo "出现未预期权限：$extra" >&2
-    exit 1
-fi
-echo "permissions OK: CAMERA, RECORD_AUDIO, INTERNET, REQUEST_INSTALL_PACKAGES"

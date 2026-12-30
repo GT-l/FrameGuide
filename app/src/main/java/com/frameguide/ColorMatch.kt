@@ -142,7 +142,10 @@ internal class ColorProfile private constructor(
         val dg = -(.2126f*dr + .0722f*db)/.7152f
         // 在相邻分位点重合时，使用有最小间隔的锚点。两端保留纯黑、纯白。
         val anchors = floatArrayOf(0f, tone[0].coerceIn(.04f,.88f), 0f, tone[2].coerceIn(.12f,.96f), 1f)
-        anchors[2] = tone[1].coerceIn(anchors[1]+.039f,anchors[3]-.039f)
+        // 低反差画面的两端可能不足两个最小间隔，此时取中点，保持锚点严格递增。
+        val low = anchors[1] + .039f
+        val high = anchors[3] - .039f
+        anchors[2] = if (low <= high) tone[1].coerceIn(low, high) else (anchors[1] + anchors[3]) / 2
         val shift = FloatArray(5)
         for (i in 1..3) shift[i] = (target.tone[i-1]-tone[i-1]).coerceIn(-.18f,.18f)
         // 限制亮度斜率，保证灰阶次序，避免局部反转或过度拉伸。

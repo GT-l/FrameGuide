@@ -145,9 +145,15 @@ fun AboutDialog(
     onPickLocal: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    Panel("关于照着拍",onDismiss) {
+    val idle = !state.checking && !state.downloading
+    Panel("关于照着拍",onDismiss, footer = {
+        Button(onCheck,Modifier.fillMaxWidth(),enabled = idle) {
+            Text(if (state.checking) "检查中…" else if (state.downloading) "正在下载…" else "检查更新")
+        }
+    }) {
         Group {
             SectionLabel("当前版本  v${BuildConfig.VERSION_NAME}")
+            Note("内部自测版使用公开签名。请仅安装来源可信的 APK。")
             Note("照片、模板和识别结果都留在本机。点「检查更新」后才会连接 GitHub 检查版本并下载更新。")
         }
         state.update?.let {
@@ -158,12 +164,7 @@ fun AboutDialog(
             if (state.progressDetail.isNotBlank()) Note(state.progressDetail)
         }
         state.message?.let {
-            Text(it,style = MaterialTheme.typography.bodySmall,
-                color = if (state.messageIsError) MaterialTheme.colorScheme.error else Color.White)
-        }
-        val idle = !state.checking && !state.downloading
-        Button(onCheck,Modifier.fillMaxWidth(),enabled = idle) {
-            Text(if (state.checking) "检查中…" else if (state.downloading) "正在下载…" else "检查更新")
+            PanelStatus(it,error = state.messageIsError)
         }
         if (idle) {
             if (state.update != null) TextButton(onBrowser,Modifier.fillMaxWidth()) { Text("浏览器下载") }

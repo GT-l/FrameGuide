@@ -45,16 +45,13 @@ class P0UiRegressionTest {
                     MaterialTheme {
                         CameraLayout(true, tools = {}, finder = {}, hints = {
                             Guidance(s, "调整位置")
-                            Button({ s.cancel() },Modifier.align(Alignment.BottomCenter).padding(6.dp)) {
-                                Text("取消自动拍摄 · ${s.seconds} 秒")
-                            }
                         },tray = { Box(Modifier.fillMaxWidth().height(248.dp)) },modes = {},dock = {})
                     }
                 }
             }
             val guidance = ui.onNode(hasText("即将自动拍摄")).fetchSemanticsNode().boundsInRoot
             val countdown = ui.onNodeWithContentDescription("倒计时 3 秒").fetchSemanticsNode().boundsInRoot
-            val cancel = ui.onNodeWithText("取消自动拍摄 · 3 秒").fetchSemanticsNode().boundsInRoot
+            val cancel = ui.onNodeWithText("取消自动拍摄").fetchSemanticsNode().boundsInRoot
             assertTrue("引导提示与倒计时重叠",countdown.top >= guidance.bottom)
             assertTrue("倒计时与取消按钮重叠",cancel.top >= countdown.bottom)
             val root = ui.onRoot().fetchSemanticsNode().boundsInRoot
@@ -70,11 +67,13 @@ class P0UiRegressionTest {
                 activity.setContent {
                     MaterialTheme {
                         val scope = androidx.compose.runtime.rememberCoroutineScope()
-                        state = androidx.compose.runtime.remember { ColorState(activity,scope) {} }
+                        val create: () -> ColorState = { ColorState(activity,scope) {} }
+                        val color = androidx.compose.runtime.remember(scope, calculation = create)
+                        androidx.compose.runtime.SideEffect { state = color }
                         androidx.compose.runtime.LaunchedEffect(Unit) {
-                            state.select(LutEntry.make("mono","黑白","内置",CubeLut.preset("mono")))
+                            color.select(LutEntry.make("mono","黑白","内置",CubeLut.preset("mono")))
                         }
-                        ColorBar(state,PhotoOutput.ORIGINAL,Studio()) {}
+                        ColorBar(color,PhotoOutput.ORIGINAL,Studio()) {}
                     }
                 }
             }

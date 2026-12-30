@@ -44,6 +44,16 @@ internal class CubeLut private constructor(
     }
 
     companion object {
+        internal fun restore(input: java.io.DataInputStream): CubeLut {
+            val n = input.readInt()
+            require(n == 17 || n == 33 || n == 65)
+            fun values(count: Int) = FloatArray(count) { input.readFloat().also { require(it.isFinite()) } }
+            val lo = values(3)
+            val hi = values(3)
+            require((0..2).all { hi[it] - lo[it] >= 1e-6f })
+            return CubeLut(n, lo, hi, values(n*n*n*4), null)
+        }
+
         const val LIMIT = 20 * 1024 * 1024
         private val spaces = Regex("\\s+")
         private val number = Regex("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?")

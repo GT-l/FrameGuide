@@ -30,10 +30,18 @@ import androidx.compose.ui.unit.*
 internal val gold = Color(0xffffd454)
 internal val mint = Color(0xff75f5be)
 internal val ink = Color(0xff08090b)
-internal val card = Color(0xff27282c)
-internal val secondaryText = Color(0xffb9bac2)
+internal val card = Color(0xff252629)
+internal val secondaryText = Color(0xffc1c2c8)
 internal val recordingRed = Color(0xffff453a)
-internal val panelShape = RoundedCornerShape(18.dp)
+internal val panelShape = RoundedCornerShape(16.dp)
+internal val cameraType = Typography().let { base ->
+    Typography(
+        bodySmall = base.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
+        bodyLarge = base.bodyLarge.copy(fontSize = 16.sp, lineHeight = 23.sp),
+        labelLarge = base.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+        titleLarge = base.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+    )
+}
 
 /** 动效时长与曲线统一来源。关闭系统动画时不播放过渡。 */
 internal object Motion {
@@ -49,20 +57,35 @@ internal object Motion {
 
 internal val LocalMotionEnabled = staticCompositionLocalOf { true }
 
+/** 保留控件原有的角色、选中/禁用状态与子文字，读屏时用完整标题标识操作。 */
+internal fun Modifier.namedAction(label: String) = semantics(mergeDescendants = true) {
+    contentDescription = label
+}
+
 internal fun motionEnabled(context: Context): Boolean = runCatching {
     Settings.Global.getFloat(context.contentResolver,Settings.Global.ANIMATOR_DURATION_SCALE,1f) > 0f
 }.getOrDefault(true)
 
 /** 快门瞬间的取景闪白。 */
-@Composable internal fun CaptureFlash(active: Boolean) {
-    val alpha by animateFloatAsState(if (active) .6f else 0f,
-        if (active) tween(40) else tween(Motion.slow),label = "flash")
-    if (alpha > 0f) Box(Modifier.fillMaxSize().background(Color.White.copy(alpha)))
+@Composable internal fun CaptureFlash(event: Long, active: Boolean) {
+    val enabled = LocalMotionEnabled.current && active
+    val alpha = remember { Animatable(0f) }
+    var consumed by remember { mutableLongStateOf(event) }
+    LaunchedEffect(event, enabled) {
+        val fresh = consumed != event
+        consumed = event
+        alpha.snapTo(0f)
+        if (enabled && fresh) {
+            alpha.snapTo(.42f)
+            alpha.animateTo(0f, tween(140))
+        }
+    }
+    if (enabled && alpha.value > 0f) Box(Modifier.fillMaxSize().background(Color.White.copy(alpha.value)))
 }
 internal val cameraColors = darkColorScheme(
     primary = gold, onPrimary = Color.Black, primaryContainer = gold, onPrimaryContainer = Color.Black,
     secondary = gold, secondaryContainer = Color(0xff44454a), onSecondaryContainer = Color.White,
-    surface = Color(0xff18191c), background = ink, onBackground = Color.White,
+    surface = Color(0xff16171a), background = ink, onBackground = Color.White,
     surfaceVariant = card, onSurfaceVariant = secondaryText, onSurface = Color.White,
     surfaceContainer = card, surfaceContainerHigh = Color(0xff28292d), surfaceContainerHighest = card,
     outline = Color(0xff57585e), outlineVariant = Color(0xff3b3c42),
@@ -117,7 +140,7 @@ internal enum class Mark(val path: String) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val motion = LocalMotionEnabled.current
-    val zoom by animateFloatAsState(if (pressed) .9f else 1f,
+    val zoom by animateFloatAsState(if (motion && pressed) .94f else 1f,
         if (motion) Motion.press else snap(),label = "press")
     Box(modifier.sizeIn(minWidth = 48.dp,minHeight = 48.dp)
         .semantics { contentDescription = label; if (selected != null) this.selected = selected }
@@ -128,18 +151,21 @@ internal enum class Mark(val path: String) {
 
 @Composable internal fun SymbolButton(mark: Mark, label: String, active: Boolean = false,
                                     enabled: Boolean = true, action: () -> Unit) {
-    val tint by animateColorAsState(if (active) gold else Color.White,tween(160),label = "tool")
+    val tint by animateColorAsState(if (active) gold else Color.White,
+        if (LocalMotionEnabled.current) Motion.color else snap(),label = "tool")
     Press(label,enabled = enabled,selected = active,action = action) {
-        Box(Modifier.size(38.dp).background(if (active) gold.copy(.15f) else Color.White.copy(.085f),CircleShape),
+        Box(Modifier.size(38.dp).background(if (active) gold.copy(.18f) else Color.White.copy(.07f),CircleShape),
             contentAlignment = Alignment.Center) { Glyph(mark,tint,if (mark == Mark.CLOSE) 18.dp else 22.dp) }
     }
 }
 
 @Composable internal fun Segment(label: String, chosen: Boolean, modifier: Modifier = Modifier,
                                  enabled: Boolean = true, action: () -> Unit) {
-    val bg by animateColorAsState(if (chosen) gold else Color.Transparent,tween(150),label = "selection")
-    val fg by animateColorAsState(if (chosen) Color.Black else Color.White,tween(150),label = "type")
-    Box(modifier.sizeIn(minWidth = 48.dp,minHeight = 48.dp).selectable(chosen,enabled,Role.RadioButton,action),
+    val motion = LocalMotionEnabled.current
+    val bg by animateColorAsState(if (!enabled) card else if (chosen) gold else Color.Transparent,if (motion) Motion.color else snap(),label = "selection")
+    val fg by animateColorAsState(if (!enabled) secondaryText.copy(alpha = .65f) else if (chosen) Color.Black else Color.White,if (motion) Motion.color else snap(),label = "type")
+    Box(modifier.sizeIn(minWidth = 48.dp,minHeight = 48.dp).namedAction(label)
+        .selectable(chosen,enabled,Role.RadioButton,action),
         contentAlignment = Alignment.Center) {
         Text(label,Modifier.background(bg,CircleShape).padding(horizontal = 11.dp, vertical = 6.dp),
             color = fg, fontSize = 14.sp,fontWeight = if(chosen) FontWeight.SemiBold else FontWeight.Medium,
@@ -149,7 +175,7 @@ internal enum class Mark(val path: String) {
 
 @Composable internal fun SectionLabel(text: String) {
     Text(text,color = secondaryText,fontSize = 13.sp,fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 5.dp,top = 6.dp))
+        modifier = Modifier.semantics { heading() }.padding(start = 4.dp,top = 8.dp))
 }
 
 @Composable internal fun Note(text: String) {
@@ -164,11 +190,15 @@ internal enum class Mark(val path: String) {
 
 @Composable internal fun LinkRow(mark: Mark, title: String, value: String = "", enabled: Boolean = true,
                                  action: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(enabled = enabled,role = Role.Button,onClick = action),
+    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).namedAction(title)
+        .semantics { if (value.isNotBlank()) stateDescription = value }
+        .clickable(enabled = enabled,role = Role.Button,onClick = action),
         verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Glyph(mark,if (enabled) gold else secondaryText,21.dp)
-        Text(title,Modifier.weight(1f),color = if (enabled) Color.White else secondaryText)
-        if (value.isNotBlank()) Text(value,style = MaterialTheme.typography.bodySmall,color = secondaryText)
+        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+            Text(title,color = if (enabled) Color.White else secondaryText)
+            if (value.isNotBlank()) Text(value,style = MaterialTheme.typography.bodySmall,color = secondaryText)
+        }
         Glyph(Mark.RIGHT,secondaryText,16.dp)
     }
 }
@@ -186,12 +216,14 @@ internal enum class Mark(val path: String) {
         if (motion) tween(Motion.base) else snap(),label = "stop")
     // 录制中每秒脉动一次；用有限动画，避免持续重绘。
     val ring = remember { Animatable(1f) }
-    LaunchedEffect(pulse,recording) {
-        if (recording && motion) { ring.snapTo(1.16f); ring.animateTo(1f,tween(Motion.slow)) }
+    LaunchedEffect(pulse,recording,motion) {
+        if (recording && motion) { ring.snapTo(1.06f); ring.animateTo(1f,tween(Motion.slow)) }
+        else ring.snapTo(1f)
     }
     val check = remember { Animatable(1f) }
-    LaunchedEffect(ready) {
+    LaunchedEffect(ready,motion) {
         if (ready && motion) { check.snapTo(.55f); check.animateTo(1f,Motion.pop) }
+        else check.snapTo(1f)
     }
     val haptic = LocalHapticFeedback.current
     Press(label,Modifier.size(80.dp),enabled,action = {

@@ -136,6 +136,7 @@ internal class ThumbnailColorizer(private val lut: CubeLut?) {
     // 64K 个直接映射槽，RGB+1 作 key（0 表示空）；每窗固定 512 KiB。
     private var keys: IntArray? = null
     private var colors: IntArray? = null
+    private var scratch: IntArray? = null
     private var previousStrength = -1f
 
     fun tile(pixels: IntArray, strength: Float): Bitmap {
@@ -149,7 +150,9 @@ internal class ThumbnailColorizer(private val lut: CubeLut?) {
             keyTable.fill(0)
             previousStrength = strength
         }
-        val mapped = IntArray(pixels.size)
+        // 实例只由一个小窗串行消费。createBitmap 会复制像素，只复用 CPU 临时数组，
+        // 已交给 Compose 的不可变位图仍由 Android 管理，不能和渲染线程抢占同一块内存。
+        val mapped = scratch?.takeIf { it.size == pixels.size } ?: IntArray(pixels.size).also { scratch = it }
         for (i in pixels.indices) {
             val pixel = pixels[i]
             val key = (pixel and 0xffffff) + 1

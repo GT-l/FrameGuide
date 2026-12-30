@@ -29,16 +29,19 @@ internal data class PhoneCalibration(val degrees: Double, val landscape: Boolean
         Math.toDegrees(2 * atan(tan(Math.toRadians(degrees)/2) * scale))
 }
 
-private fun calibrationKey(front: Boolean) = if (front) "phoneFov.front" else "phoneFov.back"
+private fun calibrationKey(front: Boolean, lens: String = ""): String {
+    val base = if (front) "phoneFov.front" else "phoneFov.back"
+    return if (lens.isEmpty()) base else "$base.lens.$lens"
+}
 
-internal fun SharedPreferences.phoneCalibration(front: Boolean): PhoneCalibration? {
-    val raw = all[calibrationKey(front)] as? String ?: return null
+internal fun SharedPreferences.phoneCalibration(front: Boolean, lens: String = ""): PhoneCalibration? {
+    val raw = all[calibrationKey(front, lens)] as? String ?: return null
     return runCatching { Json.decodeFromString<PhoneCalibration>(raw) }.getOrNull()
 }
 
-internal fun SharedPreferences.Editor.setPhoneCalibration(front: Boolean, value: PhoneCalibration?) =
-    if (value == null) remove(calibrationKey(front))
-    else putString(calibrationKey(front), Json.encodeToString(value))
+internal fun SharedPreferences.Editor.setPhoneCalibration(front: Boolean, value: PhoneCalibration?, lens: String = "") =
+    if (value == null) remove(calibrationKey(front, lens))
+    else putString(calibrationKey(front, lens), Json.encodeToString(value))
 
 /** 旧版未记录时间、持机方向或偏移。优先默认竖持/横持 4:3，保留旧数据且只迁移一次。 */
 internal fun SharedPreferences.migratePhoneCalibration() {

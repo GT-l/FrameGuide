@@ -37,6 +37,10 @@ import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
     private val reader by lazy { PoseReader(applicationContext) }
+    // Import uses its own CPU models and queue. It never waits for the live VIDEO detector's lock.
+    private val importWorker = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val importer = lazy { PoseReader(applicationContext) }
+    private var releaseImport: Job? = null
     private val worker = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private fun message(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
     private fun permitted(permission: String = CAMERA) =
@@ -46,8 +50,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         getSharedPreferences("optics",MODE_PRIVATE).migratePhoneCalibration()
         setContent {
-            val motion = remember { motionEnabled(this) }
-            MaterialTheme(colorScheme = cameraColors) {
+            var motion by remember { mutableStateOf(motionEnabled(this)) }
+            DisposableEffect(Unit) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) motion = motionEnabled(this@MainActivity)
+                }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer) }
+            }
+            MaterialTheme(colorScheme = cameraColors, typography = cameraType) {
                 CompositionLocalProvider(LocalContentColor provides Color.White,
                     LocalMotionEnabled provides motion) { Finder() }
             }
@@ -58,6 +69,9 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         worker.executor.execute { reader.close() }
         worker.close()
+        releaseImport?.cancel()
+        importWorker.executor.execute { if (importer.isInitialized()) importer.value.close() }
+        importWorker.close()
     }
 
     @Composable private fun Finder() {
@@ -104,7 +118,8 @@ class MainActivity : ComponentActivity() {
         var livePhoto by remember { mutableStateOf(false) }
         var photoSpec by remember { mutableStateOf(PhotoSpec()) }
         val photoInfo = remember { PhotoInfo() }
-        val rotation = observeRotation(photoView, binding != null, s)
+        val rotation = observeRotation(window.decorView, binding != null, s)
+        var shutterEvent by remember { mutableLongStateOf(0L) }
         SpeakCountdown(this, s, binding != null)
         val metrics = monitor(s, binding != null && !video && allowed)
         DisposableEffect(Unit) {
@@ -136,6 +151,7 @@ class MainActivity : ComponentActivity() {
                         color.reset()
                         message("此设备暂时无法预览调色，已恢复原色拍摄")
                     },
+                    onShutter = { shutterEvent++ },
                     onSaving = { s.saving = it },
                     onAlignment = { s.scene = it }, onPose = s::update,
                     onTiming = { ms, shown, cost -> s.stats?.analysis(ms, shown, cost) },
@@ -175,7 +191,8 @@ class MainActivity : ComponentActivity() {
         var recipeGear by remember { mutableStateOf<Gear?>(null) }
         val gear = recipeGear ?: profiles.last()
         val camera = if (s.front) "前置" else "后置"
-        var calibration by remember(prefs,s.front) { mutableStateOf(prefs.phoneCalibration(s.front)) }
+        val lensKey = photoInfo.effective.lens
+        var calibration by remember(prefs,s.front,lensKey) { mutableStateOf(prefs.phoneCalibration(s.front,lensKey)) }
         val lens = calibration.takeIf { s.mode == Mode.LENS }
         val scale = if (lens != null && s.viewport.width > 0 && s.viewport.height > 0)
             lens.widthScale(s.viewport,s.crop,horizontal,s.zoom.ratio) else 1.0
@@ -200,23 +217,33 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) {
             withContext(Dispatchers.IO) {
                 UpdateInstaller.cleanupDownloadedApks(applicationContext)
-                val cutoff = System.currentTimeMillis() - 3600000
-                cacheDir.listFiles()?.filter { file ->
-                    listOf("shot-", "crop-", "raw-", "live-", "motion-").any { file.name.startsWith(it) } &&
-                        file.lastModified() < cutoff
-                }?.forEach { it.delete() }
+                // Activity 重建时保留本进程中仍在编码或写入的文件。
+                val started = System.currentTimeMillis() -
+                    (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
+                cleanAbandonedCaptures(cacheDir, started)
+                PendingPhotos.cleanAbandonedCrops(noBackupFilesDir, started)
             }
         }
         val pick = rememberLauncherForActivityResult(PhotoPicker()) { uri ->
             if (uri != null) scope.launch {
+                if (s.loading) return@launch
                 s.loading = true
+                releaseImport?.cancel()
                 try {
-                    val ref = withContext(worker) { reader.importReference(uri) }
+                    val ref = withContext(importWorker) { importer.value.importReference(uri) }
                     s.load(ref.template, ref.bitmap)
                     message(ref.notice)
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { message("读取失败，请检查照片格式或重新选择") }
-                finally { s.loading = false }
+                catch (_: OutOfMemoryError) { message("内存不足，请选择较小的参考照") }
+                catch (_: LinkageError) { message("此设备无法加载识别模型") }
+                finally {
+                    s.loading = false
+                    releaseImport = scope.launch {
+                        delay(30_000)
+                        withContext(importWorker) { importer.value.releaseReferences() }
+                    }
+                }
             }
         }
         fun closeColor() {
@@ -235,8 +262,27 @@ class MainActivity : ComponentActivity() {
             else -> s.mode
         }
         val unlocked = !s.loading && !s.saving && !color.busy
-        var flash by remember { mutableStateOf(false) }
-        LaunchedEffect(s.saving) { if (s.saving) { flash = true; delay(90); flash = false } }
+        val pendingChange by PendingPhotos.changes.collectAsState()
+        var pending by remember { mutableStateOf(emptyList<java.io.File>()) }
+        LaunchedEffect(binding, pendingChange) {
+            if (binding != null) {
+                val files = withContext(Dispatchers.IO) { PendingPhotos.list(noBackupFilesDir) }
+                val fresh = files.any { it !in pending }
+                pending = files
+                if (fresh && !video && s.menu == null) open(Menu.RECOVERY)
+            }
+        }
+        LaunchedEffect(binding, pending) {
+            val first = pending.firstOrNull() ?: return@LaunchedEffect
+            if (binding != null) {
+                val expires = withContext(Dispatchers.IO) { first.lastModified() + PendingPhotos.TTL }
+                delay((expires - System.currentTimeMillis()).coerceAtLeast(1000L))
+                pending = withContext(Dispatchers.IO) { PendingPhotos.list(noBackupFilesDir) }
+            }
+        }
+        LaunchedEffect(s.menu, pending) {
+            if (s.menu == Menu.RECOVERY && pending.isEmpty()) close()
+        }
         BackHandler(!video && tray !is Mode) { finishTools() }
         BackHandler(s.seconds != 0) { s.cancel() }
 
@@ -245,7 +291,7 @@ class MainActivity : ComponentActivity() {
                 clipSpec,audioGranted,onSpec = { clipSpec = it },
                 onFlip = { s.disconnect(); s.front = !s.front },
                 onAudio = { askAudio.launch(RECORD_AUDIO) },
-                filters = color.filters, colorBar = { done -> VideoColorBar(color, done) }) { video = false }
+                filters = color.filters, colors = color, colorBar = { done -> VideoColorBar(color, done) }) { video = false }
             return
         }
 
@@ -265,13 +311,14 @@ class MainActivity : ComponentActivity() {
             val size = base?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()
             Box(size.clipToBounds().background(Color.Black).onSizeChanged { s.viewport = it }) {
                 if (allowed) AndroidView({ photoView },Modifier.fillMaxSize())
-                CaptureFlash(flash)
+                CaptureFlash(shutterEvent, binding != null)
                 if (allowed || quickFrame || s.mode != Mode.FRAME) {
                     FrameShade(geometry,settingsFrame.mask)
                     Box(Modifier.insideFrame(geometry).clipToBounds()
                         .then(if (quickFrame || !unlocked) Modifier else Modifier.finderGesture(s.zoom,s,rig))) {
                         Overlay(s,frame)
                     }
+                    if (s.ready && !quickFrame && unlocked) FocusIndicator(rig, s)
                     if (quickFrame) PositionHandle(geometry) { setFrame(settingsFrame.copy(offset = it)) }
                 }
             }
@@ -300,19 +347,18 @@ class MainActivity : ComponentActivity() {
             if (!allowed && !s.loading && s.mode == Mode.FRAME && tray is Mode) {
                 CameraPermission(settings,permissionRequest)
             } else {
-                if (quickFrame && s.error.isEmpty()) {
+                if (s.seconds == 0 && quickFrame && s.error.isEmpty()) {
                     val hint = if (s.box == s.viewport) "选择下方比例" else "拖动画面调整位置"
                     Text("${settingsFrame.ratio.label} · $hint",Modifier.align(Alignment.TopCenter).padding(8.dp)
                         .background(card,CircleShape).padding(14.dp,8.dp),color = Color.White)
-                } else Guidance(s,label)
+                } else if (s.seconds != 0 || !cameraTray || !s.ready || s.error.isNotEmpty()) Guidance(s,label)
                 if (!allowed && !s.loading && !quickFrame) Button(permissionRequest,bottom) {
                     Text(if (settings) "前往设置授权" else "开启相机")
                 } else if (s.error.isNotEmpty()) Button({ binding = Any() },bottom) { Text("重试") }
-                else if (s.seconds != 0) Button({ s.cancel() },bottom) { Text("取消自动拍摄 · ${s.seconds} 秒") }
-                else if (livePhoto && s.ready && !quickFrame && photoInfo.liveStatus.isNotBlank())
+                else if (s.seconds == 0 && livePhoto && s.ready && !quickFrame && !cameraTray && photoInfo.liveStatus.isNotBlank())
                     Text(photoInfo.liveStatus, bottom.background(Color.Black.copy(.65f),CircleShape).padding(10.dp,5.dp),
                         color = gold, style = MaterialTheme.typography.labelSmall)
-                else if (metrics.isNotEmpty()) Text(metrics,bottom.background(Color.Black.copy(.75f)).padding(5.dp),
+                else if (s.seconds == 0 && metrics.isNotEmpty()) Text(metrics,bottom.background(Color.Black.copy(.75f)).padding(5.dp),
                     style = MaterialTheme.typography.labelSmall)
             }
         },tray = {
@@ -347,7 +393,12 @@ class MainActivity : ComponentActivity() {
                 finishTools(); s.disconnect(); video = true
             }
         },dock = {
-            DockShortcut("导入参考照",Mark.PHOTO,unlocked,action = ::importPose)
+            Press("导入参考照", Modifier.size(64.dp), unlocked, action = ::importPose) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Glyph(Mark.PHOTO, Color.White, 22.dp)
+                    Text("参考照", fontSize = 12.sp, maxLines = 1)
+                }
+            }
             CaptureButton(s.ready && !s.zoom.pending && unlocked && !color.comparing,"拍照",s.canShootNow,s.saving) {
                 s.cancel(); s.session?.takePicture(s.shot)
             }
@@ -370,23 +421,26 @@ class MainActivity : ComponentActivity() {
             Menu.SAVE -> s.template?.let {
                 SavePanel(it, s.photo, ::close) { id -> s.templateId = id; close(); message("模板已保存") }
             }
-            Menu.LIBRARY -> LibraryPanel(::close, ::importPose, s::load)
+            Menu.LIBRARY -> LibraryPanel(::close, ::importPose, s::load, s::onTemplateDeleted)
             Menu.RECIPES -> RecipePanel(s, Recipe.capture(s,settingsFrame,gear,color),color,::close) { name, ready ->
                 ready.applyTo(s,color)
                 setFrame(ready.recipe.frameFor(settingsFrame))
                 recipeGear = ready.recipe.gear
                 message("已套用「$name」")
             }
-            Menu.GEAR -> GearPanel(profiles, gear, calibration, camera, horizontal, ::close) { list, chosen, measured ->
-                recipeGear = null
-                profiles = list.filterNot { it == chosen } + chosen
-                calibration = measured
-                prefs.edit().putString("gears", Json.encodeToString(profiles))
-                    .setPhoneCalibration(s.front, measured).apply()
-                close()
+            Menu.GEAR -> key(s.front, lensKey) {
+                GearPanel(profiles, gear, calibration, camera, horizontal, ::close) { list, chosen, measured ->
+                    recipeGear = null
+                    profiles = list.filterNot { it == chosen } + chosen
+                    calibration = measured
+                    prefs.edit().putString("gears", Json.encodeToString(profiles))
+                        .setPhoneCalibration(s.front, measured, lensKey).apply()
+                    close()
+                }
             }
             Menu.SELFIE -> Panel("自动自拍", ::close) {
-                Note("脸、双肩和髋部入框并站稳后开始倒数，只拍一张。")
+                Note(if (s.mode == Mode.POSE) "露出脸、双肩、髋部和模板里的手腕脚踝，站稳后倒数，只拍一张。"
+                    else "脸、双肩和髋部入框并站稳后开始倒数，只拍一张。")
                 Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (n in listOf(3,5)) Button({
                         s.seconds = n
@@ -398,11 +452,18 @@ class MainActivity : ComponentActivity() {
                 Choice("语音倒数（需离线中文语音）", s.voice) { s.voice = it }
             }
             Menu.FRAME -> Panel("画幅与保存",::close) {
-                FrameOptions(settingsFrame,s.viewport,horizontal,openCustom,::setFrame)
+                FrameOptions(settingsFrame,s.viewport,horizontal,openCustom,livePhoto,rig.companionVideo,photoSpec,::setFrame)
+            }
+            Menu.RECOVERY -> pending.firstOrNull()?.let { file ->
+                key(file) { RecoveryPanel(file, ::close, ::message) }
             }
             Menu.TOOLS -> Panel("相机设置",::close) {
                 SectionLabel("照片")
                 Group {
+                    if (pending.isNotEmpty()) {
+                        LinkRow(Mark.SAVE,"待恢复照片","${pending.size} 张") { open(Menu.RECOVERY) }
+                        HorizontalDivider()
+                    }
                     LinkRow(Mark.FRAME,"画幅与保存",settingsFrame.ratio.label) { open(Menu.FRAME) }
                     HorizontalDivider()
                     LinkRow(Mark.POSE,"模板库",enabled = unlocked) { open(Menu.LIBRARY) }

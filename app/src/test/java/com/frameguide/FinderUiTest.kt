@@ -31,39 +31,77 @@ import org.robolectric.annotation.Config
 @org.robolectric.annotation.SQLiteMode(org.robolectric.annotation.SQLiteMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w390dp-h844dp")
-class FinderUiTest {
+abstract class FinderFixture {
     @get:Rule val ui = createEmptyComposeRule()
 
-    private fun launch(block: () -> Unit) {
+    // Each Robolectric application owns its SQLite connections. Never reuse a prior sandbox's Room DAO.
+    @org.junit.After fun releaseTestDatabase() {
+        synchronized(StudioDatabase::class.java) {
+            val field = StudioDatabase::class.java.getDeclaredField("instance").apply { isAccessible = true }
+            (field.get(null) as? StudioDatabase)?.close()
+            field.set(null, null)
+        }
+    }
+
+    protected fun launch(block: () -> Unit) {
         shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.CAMERA)
-        ActivityScenario.launch(MainActivity::class.java).use {
-            ui.waitForIdle()
-            block()
-            // 最后一步常触发托盘动画。等待组合完成再销毁当前 Activity。
-            ui.waitForIdle()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            try {
+                ui.waitForIdle()
+                // Let the new Activity commit its first layout before injecting the first touch.
+                ui.mainClock.advanceTimeByFrame()
+                ui.waitForIdle()
+                block()
+                ui.waitForIdle()
+            } finally {
+                scenario.onActivity { it.setContentView(android.view.View(it)) }
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+            }
         }
     }
     // 单独测试控件时只创建一个组合，避免先启动相机页再替换它的内容。
-    private fun isolated(block: (ComponentActivity) -> Unit) {
+    protected fun isolated(block: (ComponentActivity) -> Unit) {
         Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
             val activity = controller.get()
-            block(activity)
-            // 最后一步常触发托盘动画。等待组合完成再销毁当前 Activity。
-            ui.waitForIdle()
-            // 显式拆掉组合。Robolectric 销毁活动时不会摘掉内容视图，
-            // 仍在运行的根会留给后续测试，让它们的等待永远无法空闲。
-            activity.setContentView(android.view.View(activity))
-            ui.waitForIdle()
+            try {
+                block(activity)
+                ui.waitForIdle()
+            } finally {
+                // 断言失败时也要摘掉根视图，避免遗留动画阻塞下一例。
+                activity.setContentView(android.view.View(activity))
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+            }
         }
     }
 
-    private fun label(text: String) = hasText(text) or hasContentDescription(text)
-    private fun button(text: String) = ui.onNode(label(text))
+    protected fun label(text: String) = hasText(text) or hasContentDescription(text)
+    protected fun button(text: String) = ui.onNode(label(text))
+    protected fun waitForEnabled(text: String) {
+        try {
+            ui.waitUntil(10000) {
+                ui.onAllNodes(label(text) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            throw AssertionError("等待控件超时 $text\n" + ui.onAllNodes(isRoot()).printToString(maxDepth = 7), timeout)
+        }
+    }
+
+    protected fun applyNamedRecipe(title: String) {
+        val target = hasContentDescription("套用配方「$title」") and isEnabled()
+        ui.waitUntil(10000) { ui.onAllNodes(target).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(target).performClick()
+    }
+
+}
+
+class FinderModesTest : FinderFixture() {
     @Test fun noPermissionStillAllowsTemplates() = launch {
         button("拍照").assertIsNotEnabled()
         button("开启相机").assertIsDisplayed()
         button("跟拍").performClick()
+        waitForEnabled("套用模板「自然站姿」")
         button("自然站姿").performClick()
+        waitForEnabled("镜像")
         button("镜像").performClick()
         button("撤销").assertIsEnabled().performClick()
         button("撤销").assertIsNotEnabled()
@@ -78,7 +116,9 @@ class FinderUiTest {
     @Test fun cameraModesAndCalibrationOpen() = launch {
         button("复刻").performClick()
         button("锁定无人背景").assertIsNotEnabled()
-        button("镜头").performClick()
+        waitForEnabled("镜头")
+        button("镜头").assertIsDisplayed().performClick()
+        waitForEnabled("器材与标定 · 后置")
         button("器材与标定 · 后置").performClick()
         button("镜头与标定").assertExists()
         button("关闭").performClick()
@@ -134,6 +174,9 @@ class FinderUiTest {
         button("关闭").performClick()
     }
 
+}
+
+class FinderZoomTest : FinderFixture() {
     @Test fun visibleReadyCueRetractsOnLoss() {
         val s = Studio().apply { ready = true; framing = Framing.CENTER }
         val pose = preset(false).joints
@@ -239,6 +282,9 @@ class FinderUiTest {
         }
     }
 
+}
+
+class FinderColorVideoTest : FinderFixture() {
     @Test fun offlineVideoScreenOffersSpecColorAndExitButNeverStarts() {
         val grade = Grade(CubeLut.preset("film"),.75f)
         var exited = false
@@ -313,8 +359,10 @@ class FinderUiTest {
             ui.runOnUiThread {
                 activity.setContent {
                     val scope = androidx.compose.runtime.rememberCoroutineScope()
-                    state = androidx.compose.runtime.remember { ColorState(activity,scope) {} }
-                    BindGrade(state) { actual, live -> photo = actual; preview = live }
+                    val create: () -> ColorState = { ColorState(activity,scope) { error(it) } }
+                    val color = androidx.compose.runtime.remember(scope, calculation = create)
+                    androidx.compose.runtime.SideEffect { state = color }
+                    BindGrade(color) { actual, live -> photo = actual; preview = live }
                 }
             }
             ui.runOnIdle { state.select(LutEntry.make("mono","黑白","内置",CubeLut.preset("mono"))) }
@@ -333,18 +381,9 @@ class FinderUiTest {
         }
     }
 
-    private fun waitForEnabled(text: String) {
-        ui.waitUntil(10000) {
-            ui.onAllNodes(label(text) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
-        }
-    }
+}
 
-    private fun applyNamedRecipe(title: String) {
-        val target = hasContentDescription("套用配方「$title」") and isEnabled()
-        ui.waitUntil(10000) { ui.onAllNodes(target).fetchSemanticsNodes().isNotEmpty() }
-        ui.onNode(target).performClick()
-    }
-
+class FinderRecipeTest : FinderFixture() {
     @Test fun sampleThenSaveAndReuseRecipe() = launch {
         button("摄影配方").performClick()
         waitForEnabled("保存当前设置为配方")
@@ -410,8 +449,13 @@ class FinderUiTest {
         }
     }
 
+}
+
+class FinderToolsTest : FinderFixture() {
     @Test fun sensorChoicesPopulateEditableFields() = launch {
-        button("镜头").performClick()
+        waitForEnabled("镜头")
+        button("镜头").assertIsDisplayed().performClick()
+        waitForEnabled("器材与标定 · 后置")
         button("器材与标定 · 后置").performClick()
         button("XPan").performScrollTo().performClick().assertIsSelected()
         ui.onAllNodes(hasSetTextAction())[1].assertTextContains("65.0")
@@ -433,7 +477,9 @@ class FinderUiTest {
 
     @Test fun poseAdjustmentAllowsRepeatedMovesWithoutReopening() = launch {
         button("跟拍").performClick()
+        waitForEnabled("套用模板「放松坐姿」")
         button("放松坐姿").performClick()
+        waitForEnabled("微调")
         button("微调").performClick()
         button("左移").performClick()
         button("放大").performClick()
@@ -455,16 +501,21 @@ class FinderUiTest {
         button("相机设置").assertExists()
     }
 
+}
+
+class FinderUiTest : FinderFixture() {
     @Test fun phoneCalibrationSurvivesCinemaRecipeAndCameraSwitch() = launch {
         fun openCalibration(camera: String) {
-            button("镜头").performClick()
+            waitForEnabled("镜头")
+            button("镜头").assertIsDisplayed().performClick()
+            waitForEnabled("器材与标定 · $camera")
             button("器材与标定 · $camera").performClick()
             button("标定").performClick()
         }
         fun angle() = ui.onAllNodes(hasSetTextAction())[2]
         openCalibration("后置")
         angle().performTextReplacement("65")
-        button("保存并预览").performScrollTo().performClick()
+        button("保存并预览").assertIsDisplayed().performClick()
         button("摄影配方").performClick()
         waitForEnabled("保存当前设置为配方")
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("电影宽幅"))
@@ -477,7 +528,7 @@ class FinderUiTest {
         openCalibration("前置")
         angle().assertTextContains("")
         angle().performTextReplacement("58")
-        button("保存并预览").performScrollTo().performClick()
+        button("保存并预览").assertIsDisplayed().performClick()
         button("切后置").performClick()
         button("画幅").performClick()
         button("1:1").performClick()
@@ -487,7 +538,9 @@ class FinderUiTest {
     }
 
     @Test fun gearFieldsSurviveChangingSections() = launch {
-        button("镜头").performClick()
+        waitForEnabled("镜头")
+        button("镜头").assertIsDisplayed().performClick()
+        waitForEnabled("器材与标定 · 后置")
         button("器材与标定 · 后置").performClick()
         button("标定").performClick()
         ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("120")

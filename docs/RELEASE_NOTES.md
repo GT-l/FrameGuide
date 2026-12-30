@@ -1,5 +1,11 @@
 # FrameGuide 发布说明
 
+## v0.3.6 · 拍摄界面与照片恢复
+
+[变更说明](releases/v0.3.6.md) · [下载内测版](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.6)
+
+版本代码 9。更新底部面板与滤镜操作，新增照片失败恢复和物理镜头独立标定，兼容 MP4 默认关闭。
+
 ## v0.3.5 · 稳定性与无障碍修复
 
 [下载与变更](releases/v0.3.5.md) · [GitHub Release](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.5)

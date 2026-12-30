@@ -174,6 +174,9 @@ object GithubUpdateChecker {
         target: File,
         onProgress: (DownloadProgress) -> Unit
     ): DownloadOutcome {
+        if (update.digest?.matches(Regex("sha256:[a-fA-F0-9]{64}")) != true) {
+            return DownloadOutcome(null, "发布页缺少有效的 SHA-256 摘要，已停止自动下载")
+        }
         val startedAt = System.currentTimeMillis()
         val part = partOf(target)
 
@@ -443,9 +446,9 @@ object GithubUpdateChecker {
     }
 
     /** APK 本质是 ZIP，头两个字节必须是 PK；顺带挡掉代理返回的 HTML 错误页。 */
-    // 较早的 Release 没有 digest，保留原有的大小、格式和系统安装检查。
+    // 自动更新拒绝没有可信摘要的附件。
     internal fun matchesDigest(file: File, expected: String?): Boolean {
-        if (expected == null) return true
+        if (expected == null) return false
         return runCatching {
             val sha = java.security.MessageDigest.getInstance("SHA-256")
             file.inputStream().buffered().use { stream ->

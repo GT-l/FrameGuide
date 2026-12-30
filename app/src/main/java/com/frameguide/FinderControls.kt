@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.*
 @Composable internal fun FinderArea(
     modifier: Modifier, reserve: Dp, finder: @Composable BoxScope.() -> Unit,
     hints: @Composable BoxScope.() -> Unit, controls: @Composable () -> Unit,
-    minHints: Dp = 0.dp
+    minToolSpace: Dp? = null
 ) {
     Layout(content = {
         Box(Modifier.fillMaxSize(),contentAlignment = Alignment.Center,content = finder)
@@ -35,10 +35,14 @@ import androidx.compose.ui.unit.*
         val width = bounds.maxWidth
         val height = bounds.maxHeight
         val fixed = (height-reserve.roundToPx()).coerceAtLeast(1)
-        // 先给提示层留出最小高度，再测工具区：横屏托盘展开时由工具区让位，
-        // 避免引导提示、倒计时和「取消自动拍摄」被压到 0 高度而裁切或重叠。
-        val minRoom = minHints.roundToPx().coerceAtMost(height)
-        val tools = children[2].measure(Constraints.fixedWidth(width).copy(maxHeight = (height-minRoom).coerceAtLeast(0)))
+        // 实测空间已扣除系统栏与快门区。给取景至少留 160 dp，超短窗口优先保证模式和滚动入口。
+        val toolLimit = if (minToolSpace == null) height else {
+            val minimum = if (minToolSpace > 112.dp) 96.dp else 48.dp
+            val budget = maxOf(minToolSpace.roundToPx(),height - 160.dp.roundToPx())
+            // 极短视口仍留出一行提示和一行取消按钮。模式列和托盘可以分别滚动。
+            minOf(budget,maxOf(minimum.roundToPx(),height - 112.dp.roundToPx()),height)
+        }
+        val tools = children[2].measure(Constraints.fixedWidth(width).copy(maxHeight = toolLimit))
         val room = (height-tools.height).coerceAtLeast(0)
         val view = children[0].measure(Constraints.fixed(width,fixed))
         val labels = children[1].measure(Constraints.fixed(width,room))
@@ -58,31 +62,35 @@ import androidx.compose.ui.unit.*
 @Composable internal fun CameraLayout(
     wide: Boolean,
     tools: @Composable () -> Unit, finder: @Composable BoxScope.() -> Unit,
-    hints: @Composable BoxScope.() -> Unit, tray: @Composable () -> Unit, modes: @Composable () -> Unit, dock: @Composable () -> Unit
+    hints: @Composable BoxScope.() -> Unit, tray: @Composable () -> Unit,
+    modes: (@Composable () -> Unit)? = null, dock: @Composable () -> Unit
 ) {
-    val root = Modifier.fillMaxSize().background(ink).systemBarsPadding()
+    val root = Modifier.fillMaxSize().background(ink).safeDrawingPadding()
     if (wide) {
         Row(root,verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.fillMaxHeight().width(61.dp).verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.SpaceEvenly) { tools() }
-            FinderArea(Modifier.weight(1f).fillMaxHeight(),54.dp,finder,hints,tray,minHints = 240.dp)
-            Column(Modifier.width(61.dp).verticalScroll(rememberScrollState()),
+            FinderArea(Modifier.weight(1f).fillMaxHeight(),54.dp,finder,hints,tray,minToolSpace = 112.dp)
+            if (modes != null) Column(Modifier.width(61.dp).verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally) { modes() }
             Column(Modifier.width(92.dp).fillMaxHeight(),horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceEvenly) { dock() }
         }
     } else {
         Column(root,horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 58.dp),horizontalArrangement = Arrangement.SpaceEvenly,
+            Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically) { tools() }
-            FinderArea(Modifier.fillMaxWidth().weight(1f),104.dp,finder,hints,controls = {
+            val reserve = if (modes == null) 54.dp else 104.dp
+            FinderArea(Modifier.fillMaxWidth().weight(1f),reserve,finder,hints,controls = {
                 Column(Modifier.fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally) {
                     // 先给底部模式/倍率控件分配空间，再约束可滚动托盘，避免展开后末排被压缩。
                     Box(Modifier.weight(1f,fill = false),contentAlignment = Alignment.Center) { tray() }
-                    Row(Modifier.widthIn(max = 440.dp).fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly,
+                    if (modes != null) Row(Modifier.widthIn(max = 440.dp).fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically) { modes() }
                 }
-            })
+            },minToolSpace = if (modes == null) 112.dp else 160.dp)
             Row(Modifier.widthIn(max = 470.dp).fillMaxWidth().height(100.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,verticalAlignment = Alignment.CenterVertically) { dock() }
         }
@@ -90,10 +98,11 @@ import androidx.compose.ui.unit.*
 }
 
 @Composable internal fun ModeKey(name: String, active: Boolean, enabled: Boolean, action: () -> Unit) {
+    val motion = LocalMotionEnabled.current
     val textColor by animateColorAsState(if (active) gold else if (enabled) Color.White else secondaryText.copy(.6f),
-        tween(160),label = "mode")
-    val w by animateDpAsState(if (active) 15.dp else 0.dp,spring(.86f,520f),label = "mode bar")
-    Box(Modifier.sizeIn(minWidth = 50.dp,minHeight = 48.dp).selectable(active,enabled,Role.Tab,action),
+        if (motion) Motion.color else snap(),label = "mode")
+    val w by animateDpAsState(if (active) 20.dp else 0.dp,if (motion) Motion.size else snap(),label = "mode bar")
+    Box(Modifier.sizeIn(minWidth = 50.dp,minHeight = 48.dp).namedAction(name).selectable(active,enabled,Role.Tab,action),
         contentAlignment = Alignment.Center) {
         Text(name,color = textColor,fontSize = 15.sp,maxLines = 1,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
@@ -103,7 +112,8 @@ import androidx.compose.ui.unit.*
 
 @Composable internal fun DockShortcut(label: String, mark: Mark, enabled: Boolean,
                                      flip: Boolean = false, action: () -> Unit) {
-    val rotation by animateFloatAsState(if (flip) 180f else 0f,spring(.77f,340f),label = "switch camera")
+    val rotation by animateFloatAsState(if (flip) 180f else 0f,
+        if (LocalMotionEnabled.current) spring(.77f,340f) else snap(),label = "switch camera")
     Press(label,Modifier.size(64.dp),enabled,action = action) {
         Box(Modifier.size(50.dp).background(card,CircleShape).graphicsLayer { rotationZ = rotation },
             contentAlignment = Alignment.Center) { Glyph(mark,Color.White,26.dp) }
@@ -178,16 +188,23 @@ import androidx.compose.ui.unit.*
 }
 
 @Composable internal fun AnimatedTray(key: Tray, content: @Composable (Tray) -> Unit) {
-    AnimatedContent(key,transitionSpec = {
-        (fadeIn(tween(Motion.quick)) + slideInVertically(tween(Motion.base)) { it/5 })
-            .togetherWith(fadeOut(tween(100))).using(SizeTransform(clip = true) { _,_ -> tween(Motion.base) })
-    },contentAlignment = Alignment.BottomCenter,label = "camera tools") { name ->
-        if (name is Mode || name == VideoTray.NONE)
-            Box(Modifier.heightIn(min = 54.dp),contentAlignment = Alignment.Center) { content(name) }
-        else Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()
-            .heightIn(max = if (LocalConfiguration.current.screenHeightDp < 450) 176.dp else 248.dp)
-            .background(Color(0xf21a1b1f),RoundedCornerShape(22.dp))
-            .verticalScroll(rememberScrollState()).padding(horizontal = 8.dp,vertical = 5.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) { content(name) }
+    if (!LocalMotionEnabled.current) {
+        androidx.compose.runtime.key(key) { TrayBody(key,content) }
+        return
     }
+    AnimatedContent(key,transitionSpec = {
+        (fadeIn(tween(Motion.quick)) + slideInVertically(tween(Motion.base)) { it/8 })
+            .togetherWith(fadeOut(tween(100))).using(SizeTransform(clip = true) { _,_ -> tween(Motion.base) })
+    },contentAlignment = Alignment.BottomCenter,label = "camera tools") { name -> TrayBody(name,content) }
+}
+
+@Composable private fun TrayBody(name: Tray, content: @Composable (Tray) -> Unit) {
+    if (name is Mode || name == VideoTray.NONE)
+        Box(Modifier.heightIn(min = 54.dp).verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.Center) { content(name) }
+    else Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()
+        .heightIn(max = if (LocalConfiguration.current.screenHeightDp < 450) 176.dp else 248.dp)
+        .background(MaterialTheme.colorScheme.surface,RoundedCornerShape(20.dp))
+        .verticalScroll(rememberScrollState()).padding(horizontal = 8.dp,vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) { content(name) }
 }

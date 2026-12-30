@@ -35,7 +35,7 @@ internal fun Modifier.finderGesture(
     val focus = rig != null && rig.limits.canFocus && studio?.ready == true && studio.menu == null &&
         area != null && viewWidth > 0 && viewHeight > 0
     if (!camera && !pose && !focus) return this
-    return pointerInput(zoom,pose,camera,studio?.photo,focus) {
+    return pointerInput(zoom,pose,camera,studio?.photo,focus,area,viewWidth,viewHeight) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             var started = false
@@ -121,7 +121,7 @@ internal fun Modifier.finderGesture(
             }
             // In both silhouette and skeleton modes, show the reference photo's measured fingers and facial features.
             // No realtime scoring or speculative features; invisible / offscreen points are skipped.
-            if (s.layer != Layer.PHOTO) s.mappedDetails?.let { details ->
+            if (s.layer != Layer.PHOTO && s.showReferenceDetails) s.mappedDetails?.let { details ->
                 fun features(paths: List<List<Joint>>, color: Color, width: Float) {
                     for (path in paths) {
                         for (i in 1 until path.size) {
@@ -178,45 +178,78 @@ internal fun Modifier.finderGesture(
     val text = when {
         s.saving -> "正在保存照片…"
         s.countdown != null -> "即将自动拍摄"
+        s.ready && s.error.isEmpty() && s.selfieHint != null -> s.selfieHint.orEmpty()
         s.canShootNow -> "可以拍了 · 点快门"
         s.phase != CapturePhase.ADJUST && s.ready && s.error.isEmpty() -> when {
-            s.seconds != 0 && listOf(0,11,12,23,24).any { (s.current.getOrNull(it)?.confidence ?: 0f) < .6f } ->
-                "自拍请露出脸、双肩和髋部"
-            s.seconds != 0 -> "保持不动 · 即将开始倒数"
+            s.seconds != 0 -> "保持不动 · 稳定后倒数"
             else -> "保持不动"
         }
         else -> label
     }
     val ready = s.canShootNow && !s.loading
-    val bg by animateColorAsState(if (ready) mint else Color(0xe51e1e22),tween(160),label = "guidance")
-    val pop by animateFloatAsState(if (ready) 1.04f else 1f,spring(.62f,480f),label = "ready")
-    val progress by animateFloatAsState(if (s.phase == CapturePhase.HOLD) s.progress else 0f,tween(90),label = "hold")
+    val motion = LocalMotionEnabled.current
+    if (s.seconds > 0) {
+        SelfieGuidance(s,text)
+        return
+    }
+    val edge by animateColorAsState(if (ready) mint else Color.Transparent,
+        if (motion) tween(140) else snap(), label = "ready")
+    val progress by animateFloatAsState(if (s.phase == CapturePhase.HOLD) s.progress else 0f,
+        if (motion) tween(90) else snap(),label = "hold")
     val badge = Modifier.background(Color.Black.copy(.72f),RoundedCornerShape(18.dp)).padding(13.dp,7.dp)
     Column(Modifier.align(Alignment.TopCenter).padding(9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.graphicsLayer { scaleX = pop; scaleY = pop }
-            .background(bg,RoundedCornerShape(22.dp)).padding(15.dp,9.dp)
+        Row(Modifier.background(Color(0xf51e1e22), RoundedCornerShape(22.dp))
+            .border(1.dp, edge, RoundedCornerShape(22.dp)).padding(15.dp,9.dp)
             .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            if (ready) Glyph(Mark.CHECK,Color.Black,18.dp)
+            if (ready) Glyph(Mark.CHECK,mint,18.dp)
             else if (s.phase == CapturePhase.HOLD && s.seconds == 0)
                 CircularProgressIndicator(progress = { progress },modifier = Modifier.size(18.dp),
                     color = gold,trackColor = Color.White.copy(.25f),strokeWidth = 2.dp)
-            Text(text,color = if (ready) Color.Black else Color.White,fontSize = 15.sp,
+            Text(text,color = Color.White,fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,textAlign = TextAlign.Center)
         }
         if (poseMode && s.showScore && s.tip.score != null && s.error.isEmpty()) {
             Text("${s.tip.score} 分 · ${s.tip.details}", badge, color = gold, style = MaterialTheme.typography.labelMedium)
         }
     }
-    s.countdown?.let { count ->
-        key(count) {
-            val pulse = remember { Animatable(1.24f) }
-            LaunchedEffect(Unit) { pulse.animateTo(1f,tween(270)) }
-            Text("$count",Modifier.align(Alignment.Center).graphicsLayer { scaleX=pulse.value;scaleY=pulse.value }
-                .then(badge).semantics {
+}
+
+/** 先测量取消键，倒数和提示只使用上方剩余空间，避免三层文字在小窗内相互覆盖。 */
+@Composable private fun SelfieGuidance(s: Studio, hint: String) {
+    val count = s.countdown
+    val motion = LocalMotionEnabled.current
+    BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment = Alignment.Center) {
+        val tiny = maxHeight < 104.dp
+        val compact = maxHeight < 260.dp
+        val showHint = count == null || maxHeight >= 80.dp + 60.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val status = if (count == null) hint else "倒计时 $count 秒"
+        val badge = Modifier.background(ink,panelShape).padding(10.dp,4.dp)
+        Column(Modifier.fillMaxSize(),horizontalAlignment = Alignment.CenterHorizontally) {
+            if (!tiny) Column(Modifier.weight(1f).fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceEvenly) {
+                if (showHint) Text(hint,Modifier
+                    .padding(3.dp).then(badge).semantics { liveRegion = LiveRegionMode.Polite }
+                    .horizontalScroll(rememberScrollState()),color = Color.White,fontSize = 14.sp,maxLines = 1)
+                if (count != null) {
+                    val pulse = remember(count,motion) { Animatable(if (motion && !compact) 1.12f else 1f) }
+                    LaunchedEffect(count,motion) { if (motion && !compact) pulse.animateTo(1f,tween(220)) }
+                    Text(if (compact) status else "$count",Modifier.graphicsLayer { scaleX=pulse.value;scaleY=pulse.value }
+                        .then(badge).semantics {
+                            contentDescription = status
+                            liveRegion = LiveRegionMode.Assertive
+                        },color = gold,fontWeight = FontWeight.Bold,fontSize = if (compact) 17.sp else 40.sp)
+                }
+            } else Spacer(Modifier.weight(1f))
+            Button({ s.cancel() },Modifier.heightIn(min = 48.dp).semantics {
+                if (tiny) {
+                    stateDescription = status
                     liveRegion = LiveRegionMode.Assertive
-                    contentDescription = "倒计时 $count 秒"
-                },color = gold, fontWeight = FontWeight.Bold,style = MaterialTheme.typography.displayLarge)
+                }
+            },contentPadding = PaddingValues(horizontal = 12.dp,vertical = 4.dp)) {
+                val action = if (tiny && count != null) "$count 秒 · 取消" else "取消自动拍摄"
+                Text(action,maxLines = 1)
+            }
         }
     }
 }
@@ -251,6 +284,9 @@ internal fun Modifier.finderGesture(
     Column(Modifier.fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally) {
         if (t.details.hasGeometry) Text(t.details.summary() + " · 仅作姿势参考",
             color = secondaryText, fontSize = 12.sp, textAlign = TextAlign.Center)
+        if (t.details.hasGeometry) Choice("显示手部与面部细节",s.showReferenceDetails) {
+            s.showReferenceDetails = it
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("透明度",fontSize = 14.sp)
             Slider(t.place.opacity,{ value ->
@@ -277,6 +313,49 @@ internal fun Modifier.finderGesture(
             TextButton({ s.undo() },enabled = s.canUndo) { Text("撤销") }
             TextButton({ s.checkpoint(); s.edit { Placement() } }) { Text("复位") }
             TextButton({ s.load(null,null) }) { Text("移除参考",color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+@Composable internal fun FocusIndicator(rig: CameraRig, studio: Studio) {
+    if (!rig.limits.canFocus) return
+    val mark = rig.focusMark
+    val label = when (mark?.success) {
+        true -> "已对焦"
+        false -> "未能确认对焦，请重试"
+        null -> null
+    }
+    val area = studio.crop
+    val viewport = studio.viewport
+    Box(Modifier.fillMaxSize().semantics {
+        contentDescription = "取景画面"
+        onClick("中央对焦并测光") {
+            rig.focus((area.x + area.width * .5f) / viewport.width.coerceAtLeast(1),
+                (area.y + area.height * .5f) / viewport.height.coerceAtLeast(1))
+            true
+        }
+        if (label != null) {
+            liveRegion = LiveRegionMode.Polite
+            stateDescription = label
+        }
+    }) {
+        if (mark != null) {
+            val color = when (mark.success) { true -> mint; false -> recordingRed; null -> gold }
+            Canvas(Modifier.fillMaxSize()) {
+                val side = 44.dp.toPx()
+                val offset = Offset(mark.x * size.width - side/2, mark.y * size.height - side/2)
+                drawRect(Color.Black, offset, Size(side,side),style = Stroke(4.dp.toPx()))
+                drawRect(color, offset, Size(side,side),style = Stroke(2.dp.toPx()))
+            }
+            if (label != null) {
+                Text(label, Modifier.align(Alignment.BottomCenter).padding(6.dp)
+                    .background(ink, panelShape).padding(8.dp,4.dp).clearAndSetSemantics {},
+                    color = Color.White, fontSize = 13.sp)
+                LaunchedEffect(mark) {
+                    kotlinx.coroutines.delay(1400)
+                    rig.dismissFocus(mark)
+                }
+            }
         }
     }
 }

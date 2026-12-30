@@ -37,6 +37,18 @@ class PoseAnalyzerTest {
         assertEquals(1, closed)
     }
 
+    @Test fun nativeRuntimeFailureNotifiesOnceAndClosesEveryFrame() {
+        for (error in listOf(OutOfMemoryError(),UnsatisfiedLinkError())) {
+            val before = closed
+            var failed = 0
+            val analyzer = PoseAnalyzer({ throw error },{ throw AssertionError() }, { failed++ }, { 12L })
+            analyzer.analyze(image())
+            analyzer.analyze(image())
+            assertEquals(1,failed)
+            assertEquals(before+2,closed)
+        }
+    }
+
     @Test fun closesFailedAndSkippedFramesWithoutRetryLoop() {
         var attempts = 0
         var failures = 0

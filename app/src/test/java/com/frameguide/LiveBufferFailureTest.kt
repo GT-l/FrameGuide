@@ -78,6 +78,9 @@ class LiveBufferFailureTest {
     private fun triggerMotion(buffer: LiveBuffer, still: File, clip: File,
                               publish: (LiveMedia?) -> Unit, fail: () -> Unit) {
         val segment = buffer.Segment(clip)
+        // Simulate Start and a positive Status before the shutter can claim a segment.
+        segment.javaClass.getDeclaredField("started").apply { isAccessible = true }.setBoolean(segment, true)
+        segment.javaClass.getDeclaredField("mediaUs").apply { isAccessible = true }.setLong(segment, 40000L)
         assertTrue(segment.claim(still, publish, fail))
         segment.photo(true)
         LiveBuffer.Segment::class.java

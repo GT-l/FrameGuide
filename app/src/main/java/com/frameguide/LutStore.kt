@@ -33,6 +33,7 @@ internal data class LutEntry(
 }
 
 internal class LutStore(context: Context) {
+    private companion object { val nameLock = Any() }
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("lut-library",Context.MODE_PRIVATE)
     private val folder = File(app.filesDir,"lut-library")
@@ -41,10 +42,12 @@ internal class LutStore(context: Context) {
         return File(folder,"$id.cube")
     }
 
+    private fun storedEntries() = prefs.all.values.mapNotNull { raw ->
+        runCatching { Json.decodeFromString<LutEntry>(raw as String) }.getOrNull()
+    }
+
     fun list(): List<LutEntry> {
-        val stored = prefs.all.values.mapNotNull { raw ->
-            runCatching { Json.decodeFromString<LutEntry>(raw as String) }.getOrNull()
-        }
+        val stored = storedEntries()
         val builtins = LutEntry.defaults.map { (id,name) ->
             stored.find { it.id == id } ?: LutEntry.make(id,name,"内置",CubeLut.preset(id))
         }
@@ -82,17 +85,26 @@ internal class LutStore(context: Context) {
     }
 
     fun addStyle(lut: CubeLut, requestedName: String, autoName: String): Pair<LutEntry,CubeLut> {
-        val label = requestedName.trim().ifBlank { autoName }.filterNot { it.isISOControl() }.trim()
-            .take(48).ifBlank { "照片风格" }
-        val existing = list().map { it.name.lowercase(java.util.Locale.ROOT) }.toSet()
+        val label = cleanName(requestedName).ifBlank { cleanName(autoName) }.ifBlank { "照片风格" }
+        return addGenerated(lut,label,"照片提取")
+    }
+
+    private fun cleanName(value: String): String = value.filterNot {
+        it.isISOControl() || it.category == CharCategory.FORMAT ||
+            it.category == CharCategory.LINE_SEPARATOR || it.category == CharCategory.PARAGRAPH_SEPARATOR
+    }.trim().take(48).trimEnd { it.isHighSurrogate() || it.isWhitespace() }
+
+    private fun uniqueName(label: String): String {
+        val existing = (LutEntry.defaults.values + storedEntries().map { it.name })
+            .map { it.lowercase(java.util.Locale.ROOT) }.toSet()
         var title = label
         var next = 2
         while (title.lowercase(java.util.Locale.ROOT) in existing) {
             val suffix = " ($next)"
-            title = label.take(48-suffix.length)+suffix
+            title = label.take(48-suffix.length).trimEnd { it.isHighSurrogate() || it.isWhitespace() } + suffix
             next++
         }
-        return addGenerated(lut,title,"照片提取")
+        return title
     }
 
     private fun addGenerated(lut: CubeLut, name: String, category: String): Pair<LutEntry,CubeLut> {
@@ -110,6 +122,7 @@ internal class LutStore(context: Context) {
         check(folder.isDirectory || folder.mkdirs())
         val id = UUID.randomUUID().toString()
         val dest = file(id)
+        var saved = false
         try {
             dest.outputStream().buffered().use { out ->
                 val bytes = ByteArray(16384)
@@ -123,13 +136,14 @@ internal class LutStore(context: Context) {
                 }
             }
             val cube = dest.inputStream().use(CubeLut::parse)
-            val label = cube.title?.takeIf { it.isNotBlank() } ?: name.substringBeforeLast('.')
-            val entry = LutEntry.make(id,label.trim().take(48).ifBlank { "导入色彩" },category,cube)
-            save(entry)
+            val label = cleanName(cube.title.orEmpty()).ifBlank { cleanName(name.substringBeforeLast('.')) }
+                .ifBlank { "导入色彩" }
+            val entry = synchronized(nameLock) {
+                LutEntry.make(id,uniqueName(label),category,cube).also { save(it); saved = true }
+            }
             return entry to cube
-        } catch (e: Exception) {
-            dest.delete()
-            throw e
+        } finally {
+            if (!saved) dest.delete()
         }
     }
 }
@@ -153,7 +167,10 @@ internal class ColorState(context: Context, private val scope: CoroutineScope, p
         if (progress.first < progress.second) extractionJob?.cancel()
     }
 
-    fun extractStyle(uris: List<Uri>, name: String) = launchTask("照片 LUT 提取失败") {
+    fun extractStyle(
+        uris: List<Uri>, name: String,
+        read: suspend (Uri) -> ColorProfile = { ColorProfile.read(resolver,it) }
+    ) = launchTask("照片 LUT 提取失败") {
         val sources = uris.distinct()
         require(sources.size in 1..STYLE_PHOTO_LIMIT) { "请选择 1–$STYLE_PHOTO_LIMIT 张照片" }
         extractionJob = currentCoroutineContext().job
@@ -163,7 +180,7 @@ internal class ColorState(context: Context, private val scope: CoroutineScope, p
             for ((index,uri) in sources.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 val profile = try {
-                    withContext(Dispatchers.IO) { ColorProfile.read(resolver,uri) }
+                    withContext(Dispatchers.IO) { read(uri) }
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { null }
                 if (profile != null) profiles.add(profile)

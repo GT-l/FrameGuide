@@ -78,16 +78,24 @@ internal data class ReadyRecipe(val recipe: Recipe, val template: Template?, val
 
 internal class MissingResource(val pose: Boolean, val color: Boolean) : Exception()
 
+// 配方不加载小图。保存、替换和套用必须都能仅凭模板数据重建叠加层。
+internal val Template.hasGeometry: Boolean
+    get() = joints.isNotEmpty() || outline.isNotEmpty() || details.hasGeometry
+
+internal fun StudioDatabase.Entry.recipeTemplate(): Template? = try {
+    Template.decode(version, geometry).takeIf { it.hasGeometry }
+} catch (_: IllegalArgumentException) {
+    null
+}
+
 internal fun resolveRecipe(
     recipe: Recipe, dao: StudioDatabase.Library, loadLut: (String) -> CubeLut?
 ): ReadyRecipe {
     val template = when (val id = recipe.templateId) {
         null -> null
         in poseCatalog -> poseCatalog[id]?.pose
-        else -> dao.withoutPhoto(id)?.let { entry ->
-            runCatching { Template.decode(entry.version, entry.geometry) }.getOrNull()
-        }
-    }?.takeIf { it.joints.isNotEmpty() || it.outline.isNotEmpty() || it.details.hasGeometry }?.copy(place = recipe.place)
+        else -> dao.withoutPhoto(id)?.recipeTemplate()
+    }?.copy(place = recipe.place)
     val lut = recipe.lutId?.let { id ->
         try { loadLut(id) } catch (_: java.io.IOException) { null }
         catch (_: IllegalArgumentException) { null }
@@ -109,7 +117,7 @@ internal fun storeRecipe(
     val dao = db.library()
     val data = if (newTemplate == null) recipe else {
         require(recipe.templateId == null && recipe.mode == Mode.POSE)
-        require(newTemplate.joints.isNotEmpty() || newTemplate.outline.isNotEmpty() || newTemplate.details.hasGeometry)
+        require(newTemplate.hasGeometry)
         val id = dao.insert(StudioDatabase.Entry().apply {
             this.title = name
             category = "配方"
@@ -119,7 +127,9 @@ internal fun storeRecipe(
         })
         recipe.copy(templateId = id)
     }
-    if (data.templateId != null && data.templateId > 0) checkNotNull(dao.withoutPhoto(data.templateId))
+    if (recipe.templateId != null && recipe.templateId > 0) {
+        checkNotNull(dao.withoutPhoto(recipe.templateId)?.recipeTemplate())
+    }
     val encoded = data.encode()
     if (updateId == null) dao.addRecipe(StudioDatabase.RecipeRow().apply {
         this.title = name

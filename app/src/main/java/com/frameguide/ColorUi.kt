@@ -1,6 +1,8 @@
 package com.frameguide
 
 import androidx.compose.animation.animateColorAsState
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.lazy.*
@@ -18,13 +20,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.FilterQuality
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -37,22 +43,30 @@ import kotlinx.coroutines.sync.withPermit
 }
 
 // 未授权或色彩库管理页只显示色表，不展示上一次取景画面。
-@Composable internal fun Swatch(entry: LutEntry?, modifier: Modifier = Modifier.size(58.dp,52.dp)) {
+@Composable internal fun Swatch(entry: LutEntry?, modifier: Modifier = Modifier) {
     val palette = remember(entry?.colors) {
         val table = entry?.colors?.takeIf { it.size == LutEntry.chart.size } ?: LutEntry.chart
         listOf(5, 4, 0, 1, 2, 3).map { Color(table[it] or (255 shl 24)) }
     }
-    Box(modifier.clip(RoundedCornerShape(11.dp)).background(Brush.linearGradient(palette)))
+    Box(modifier.size(58.dp,52.dp).clip(RoundedCornerShape(11.dp)).background(Brush.linearGradient(palette)))
 }
 
 @Composable private fun StyleStrip(state: ColorState) {
     DisposableEffect(state.filters) { onDispose { state.filters.frame.value = null } }
     val entries = remember(state.entries) { state.entries.sortedByDescending { it.favorite } }
     val list = rememberLazyListState()
-    LaunchedEffect(state.selected,entries) {
+    val motion = LocalMotionEnabled.current
+    LaunchedEffect(state.selected,entries,motion) {
         val index = entries.indexOfFirst { it.id == state.selected }+1
-        if (index == 0 || list.layoutInfo.visibleItemsInfo.none { it.index == index })
-            list.animateScrollToItem((index-1).coerceAtLeast(0))
+        val layout = list.layoutInfo
+        val visible = layout.visibleItemsInfo.any {
+            it.index == index && it.offset >= layout.viewportStartOffset &&
+                it.offset + it.size <= layout.viewportEndOffset
+        }
+        if (index == 0 || !visible) {
+            val target = (index-1).coerceAtLeast(0)
+            if (motion) list.animateScrollToItem(target) else list.scrollToItem(target)
+        }
     }
     LazyRow(Modifier.fillMaxWidth(),state = list,horizontalArrangement = Arrangement.spacedBy(6.dp),
         contentPadding = PaddingValues(horizontal = 6.dp)) {
@@ -63,30 +77,37 @@ import kotlinx.coroutines.sync.withPermit
 
 @Composable private fun StrengthRow(state: ColorState, note: String?) {
     if (note != null) Note(note)
-    val comparing = state.comparing
-    val current by rememberUpdatedState(comparing)
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp),verticalAlignment = Alignment.CenterVertically) {
-        Text("${(state.strength*100).roundToInt()}%",color = gold,fontSize = 14.sp)
+        Text("${(state.strength*100).roundToInt()}%",Modifier.widthIn(min = 44.dp),color = gold,fontSize = 14.sp)
         Slider(state.strength,{ state.strength = it },Modifier.weight(1f).padding(horizontal = 8.dp)
             .semantics { contentDescription = "调色强度" })
-        Text(if (comparing) "原色预览" else "按住对比",
-            Modifier.background(Color(0xff37383c),RoundedCornerShape(16.dp))
-                // 读屏双击只有 onClick 没有 release：用 Role.Switch 单一状态源显式切换；
-                // 指针按住只临时预览，松开恢复切换后的状态，避免两套逻辑互相打架。
-                .semantics(mergeDescendants = true) {
-                    role = Role.Switch
-                    toggleableState = ToggleableState(comparing)
-                    contentDescription = "原色对比"
-                    stateDescription = if (comparing) "已开启，显示原色预览" else "已关闭，显示调色效果"
-                    onClick("切换原色对比") { state.comparing = !comparing; true }
-                }
-                .pointerInput(state) {
-                    detectTapGestures(onPress = {
-                        val restore = current
-                        state.comparing = true
-                        try { tryAwaitRelease() } finally { state.comparing = restore }
-                    })
-                }.padding(12.dp),color = Color.White,fontSize = 13.sp)
+        CompareOriginal(state)
+    }
+}
+
+@Composable internal fun CompareOriginal(state: ColorState) {
+    val comparing = state.comparing
+    // 读屏双击没有按压结束事件，提供稳定名称、明确的开关状态和原路退出。
+    // 实体触摸仍按下即看原色，抬手、拖出、返回、离开托盘均恢复调色。
+    BackHandler(comparing) { state.comparing = false }
+    DisposableEffect(state) { onDispose { state.comparing = false } }
+    Box(Modifier.heightIn(min = 48.dp).background(Color(0xff37383c),RoundedCornerShape(16.dp))
+        .semantics(mergeDescendants = true) {
+            role = Role.Switch
+            contentDescription = "原色对比"
+            toggleableState = ToggleableState(comparing)
+            stateDescription = if (comparing) "已开启，正在显示原色，结束后可拍摄" else "已关闭，正在显示调色"
+            onClick(if (comparing) "结束对比并恢复调色" else "查看原色") {
+                state.comparing = !state.comparing
+                true
+            }
+        }.pointerInput(state) {
+            detectTapGestures(onPress = {
+                state.comparing = true
+                try { tryAwaitRelease() } finally { state.comparing = false }
+            })
+        }.padding(horizontal = 12.dp),contentAlignment = Alignment.Center) {
+        Text(if (comparing) "原色预览" else "按住对比",color = Color.White,fontSize = 13.sp)
     }
 }
 
@@ -97,7 +118,7 @@ import kotlinx.coroutines.sync.withPermit
     StyleStrip(state)
     if (state.selected != null) StrengthRow(state,null)
     Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
-        TextButton(done) { Text("完成") }
+        FilledTonalButton(done, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("完成") }
     }
 }
 
@@ -105,7 +126,7 @@ import kotlinx.coroutines.sync.withPermit
 private val thumbnailReader = Semaphore(1)
 private val thumbnailWorkers = Semaphore(2)
 
-@Composable private fun FilterWindow(entry: LutEntry?, state: ColorState) {
+@Composable private fun FilterWindow(entry: LutEntry?, state: ColorState, side: Dp) {
     val frames = state.filters
     val strength by rememberUpdatedState(if (entry?.id == state.selected) state.strength else 1f)
     val preview by produceState<android.graphics.Bitmap?>(null, entry?.id, frames) {
@@ -132,11 +153,12 @@ private val thumbnailWorkers = Semaphore(2)
                         val token = frames.generation
                         val current = frames.frame.value ?: return@withPermit
                         val level = strength
-                        if (session == token && last === current && lastStrength == level) return@withPermit
+                        if (session == token && lastStrength == level && last.contentEquals(current)) return@withPermit
                         val then = android.os.SystemClock.elapsedRealtime()
                         val bitmap = checkNotNull(colorizer).tile(current, level)
                         frames.recordWork(token, android.os.SystemClock.elapsedRealtime() - then)
-                        if (frames.generation == token && frames.frame.value != null) {
+                        if (currentCoroutineContext().isActive && frames.generation == token &&
+                            frames.frame.value != null) {
                             value = bitmap
                             last = current
                             lastStrength = level
@@ -150,19 +172,22 @@ private val thumbnailWorkers = Semaphore(2)
         }
     }
     val tile = preview
-    val shape = Modifier.size(62.dp,68.dp).clip(RoundedCornerShape(11.dp))
+    val shape = Modifier.size(side).clip(RoundedCornerShape(11.dp))
     if (tile == null) Swatch(entry,shape)
-    else Image(tile.asImageBitmap(), null, shape, contentScale = ContentScale.Crop)
+    else Image(tile.asImageBitmap(), null, shape, filterQuality = FilterQuality.Medium)
 }
 
 @Composable private fun StyleTile(entry: LutEntry?, state: ColorState) {
     val chosen = entry?.id == state.selected
-    val stroke by animateColorAsState(if (chosen) gold else Color.Transparent,tween(175),label = "filmstrip")
-    Column(Modifier.width(70.dp).selectable(chosen,enabled = !state.busy,role = Role.RadioButton) {
+    val side = with(LocalDensity.current) { FilterFrames.SIDE.toDp().coerceIn(48.dp,72.dp) }
+    val stroke by animateColorAsState(if (chosen) gold else Color.Transparent,
+        if (LocalMotionEnabled.current) tween(Motion.quick) else snap(),label = "filmstrip")
+    Column(Modifier.width(maxOf(70.dp,side+8.dp)).namedAction(entry?.name ?: "原色")
+        .selectable(chosen,enabled = !state.busy,role = Role.RadioButton) {
         if (entry == null) state.reset() else state.select(entry)
     },horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.border(2.dp,stroke,RoundedCornerShape(14.dp)).padding(4.dp)) { FilterWindow(entry,state) }
-        Text(entry?.name ?: "原色",color = if (chosen) gold else Color.White,style = MaterialTheme.typography.labelMedium,
+        Box(Modifier.border(2.dp,stroke,RoundedCornerShape(14.dp)).padding(4.dp)) { FilterWindow(entry,state,side) }
+        Text(entry?.name ?: "原色",color = if (chosen) gold else if (state.busy) secondaryText else Color.White,style = MaterialTheme.typography.labelMedium,
             maxLines = 1,overflow = TextOverflow.Ellipsis)
     }
 }
@@ -189,7 +214,7 @@ private val thumbnailWorkers = Semaphore(2)
             TextButton({ state.importing = true },enabled = !state.busy) { Text("导入 LUT") }
             TextButton({ state.managing = true },enabled = !state.busy) { Text("管理") }
         }
-        TextButton(done) { Text("完成") }
+        FilledTonalButton(done, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("完成") }
     }
 }
 
@@ -200,23 +225,26 @@ private val thumbnailWorkers = Semaphore(2)
         if (progress != null) state.cancelExtraction()
         else if (!state.busy) state.importing = false
     }
-    Panel("导入 LUT",dismiss) {
+    Panel("导入 LUT",dismiss, canDismiss = !state.busy || (progress != null && progress.first < progress.second), footer = {
+        Column(Modifier.fillMaxWidth()) {
+            if (progress != null) {
+                val (done,total) = progress
+                Text(if (done < total) "正在读取 ${done+1}/$total 张照片" else "正在生成并保存色表")
+                LinearProgressIndicator(progress = { done.toFloat() / total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
+                TextButton(state::cancelExtraction,Modifier.fillMaxWidth(),enabled = done < total) { Text("取消提取") }
+            } else Button({ pickPhotos(name) },Modifier.fillMaxWidth(),enabled = !state.busy) {
+                Text("选择照片并提取")
+            }
+        }
+    }) {
         Note("仅在本机处理并保存色表，不保存所选照片。")
-        Button(pickCube,Modifier.fillMaxWidth(),enabled = !state.busy) {
+        OutlinedButton(pickCube,Modifier.fillMaxWidth(),enabled = !state.busy) {
             Text("导入 .cube 文件")
         }
         SectionLabel("从照片提取风格")
         Note("选择 1–$STYLE_PHOTO_LIMIT 张风格相近的照片，按每张图等权提取整体色调、明暗与饱和度。没有原始照片时只能近似生成 LUT，不能还原原滤镜或局部修图。")
         OutlinedTextField(name,{ name = it.take(48) },Modifier.fillMaxWidth(),label = { Text("自定义名称（可选）") },
             placeholder = { Text("留空自动命名") },singleLine = true,enabled = !state.busy)
-        if (progress != null) {
-            val (done,total) = progress
-            Text(if (done < total) "正在读取 ${done+1}/$total 张照片" else "正在生成并保存色表")
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            TextButton(state::cancelExtraction,Modifier.fillMaxWidth(),enabled = done < total) { Text("取消提取") }
-        } else Button({ pickPhotos(name) },Modifier.fillMaxWidth(),enabled = !state.busy) {
-            Text("选择照片并提取")
-        }
     }
 }
 
@@ -249,15 +277,18 @@ private val thumbnailWorkers = Semaphore(2)
                     Text(entry.name)
                     Text("${entry.category} · ${entry.size} 阶", style = MaterialTheme.typography.labelSmall)
                 }
-                TextButton({ state.select(entry); state.managing = false }, enabled = !state.busy) { Text("应用") }
+                TextButton({ state.select(entry); state.managing = false },
+                    Modifier.namedAction("应用色彩「${entry.name}」"),enabled = !state.busy) { Text("应用") }
             }
             Strip {
-                TextButton({ state.update(entry.copy(favorite = !entry.favorite)) }, enabled = !state.busy) {
-                    Text(if (entry.favorite) "取消收藏" else "加入收藏")
+                val favorite = if (entry.favorite) "取消收藏" else "加入收藏"
+                TextButton({ state.update(entry.copy(favorite = !entry.favorite)) },
+                    Modifier.namedAction("${favorite}色彩「${entry.name}」"), enabled = !state.busy) {
+                    Text(favorite)
                 }
                 if (!entry.builtIn) {
-                    TextButton({ editing = entry }, enabled = !state.busy) { Text("编辑") }
-                    TextButton({ deleting = entry }, enabled = !state.busy) { Text("删除") }
+                    TextButton({ editing = entry },Modifier.namedAction("编辑色彩「${entry.name}」"),enabled = !state.busy) { Text("编辑") }
+                    TextButton({ deleting = entry },Modifier.namedAction("删除色彩「${entry.name}」"),enabled = !state.busy) { Text("删除") }
                 }
             }
             }
@@ -266,20 +297,21 @@ private val thumbnailWorkers = Semaphore(2)
     editing?.let { entry ->
         var name by remember { mutableStateOf(entry.name) }
         var group by remember { mutableStateOf(entry.category) }
-        Panel("编辑色彩",{ editing = null }) {
-            OutlinedTextField(name,{ name = it.take(48) },Modifier.fillMaxWidth(),label = { Text("名称") },singleLine = true)
-            OutlinedTextField(group,{ group = it.take(20) },Modifier.fillMaxWidth(),label = { Text("分类") },singleLine = true)
+        Panel("编辑色彩",{ editing = null }, footer = {
             Button({
                 state.update(entry.copy(name = name.trim(),category = group.trim()))
                 category = null
                 editing = null
             },Modifier.fillMaxWidth(),enabled = name.isNotBlank() && group.isNotBlank()) { Text("保存") }
+        }) {
+            OutlinedTextField(name,{ name = it.take(48) },Modifier.fillMaxWidth(),label = { Text("名称") },singleLine = true)
+            OutlinedTextField(group,{ group = it.take(20) },Modifier.fillMaxWidth(),label = { Text("分类") },singleLine = true)
         }
     }
     deleting?.let { entry ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除「${entry.name}」？") },
             text = { Text("仅删除应用内的副本，导入来源和已拍照片会保留。") },
-            confirmButton = { TextButton({ state.remove(entry); deleting = null; category = null }) { Text("确认删除") } },
+            confirmButton = { TextButton({ state.remove(entry); deleting = null; category = null }) { Text("确认删除",color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ deleting = null }) { Text("取消") } })
     }
 }

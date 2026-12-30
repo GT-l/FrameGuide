@@ -1,5 +1,7 @@
 # FrameGuide 开发计划 · Android 0.1 至 1.0
 
+当前先按 [整改报告](REMEDIATION.md) 复核两个 GitHub Issue，优先执行 T83、T84、T88、T89，再验收 T51、实况、录像和长期性能。进度见 [STATUS.md](STATUS.md)。
+
 ## v0.3.1 后的开发顺序
 
 |阶段|优先级|范围|验收依据|

@@ -32,6 +32,22 @@ class ColorMatchTest {
         assertThrows(IllegalArgumentException::class.java) { profile { gray(133) } }
     }
 
+    @Test fun lowContrastMatchingRespectsTheSamplingThreshold() {
+        fun scene(span: Int) = profile { gray(if (it < 128) 100 else 100 + span) }
+        assertThrows(IllegalArgumentException::class.java) { scene(12) }
+        val target = profile(::gray)
+        for (span in listOf(13,15,19,20)) {
+            val source = scene(span)
+            val lut = source.match(target)
+            assertTrue(lut.data.all { it in 0f..1f })
+            val ramp = (0..255).map { Color.red(lut.color(gray(it),1f)) }
+            assertEquals(0,ramp.first())
+            assertEquals(255,ramp.last())
+            assertTrue(ramp.zipWithNext().all { (a,b) -> a <= b })
+            assertEquals(gray(100),source.match(source).color(gray(100),1f))
+        }
+    }
+
     @Test fun matchShiftsMidtonesAndProtectsEndpoints() {
         val source = profile { gray(it/2+32) }
         val lut = source.match(profile { warm(it/2+64) })

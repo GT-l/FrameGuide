@@ -86,6 +86,10 @@ internal fun ClipSpec.attempts(mic: Boolean): List<ClipSpec> {
     }.distinct()
 }
 
+/** 高帧率必须由本次预览、录像和效果组合明确支持。无法确认时交给后续候选降档。 */
+internal fun ClipSpec.acceptsSessionRates(query: () -> Set<Range<Int>>): Boolean =
+    fps <= 30 || query().any { it.contains(fps) }
+
 internal fun measuredRate(frames: Long?, millis: Long?): String {
     if (frames == null || frames < 2 || millis == null || millis <= 0) return "帧率未知"
     return String.format(Locale.ROOT, "%.1ffps", frames * 1000.0 / millis)
@@ -134,7 +138,7 @@ internal class VideoSession(
     private var cameraState: LiveData<CameraState>? = null
     private var active: Recording? = null
     private var closed = false
-    /** 实际生效的规格。档位达不到请求帧率时会降帧率，界面按这个显示。 */
+    /** 本次绑定使用的目标规格，文件实测结果由 verify 单独回填。 */
     var effective by mutableStateOf(spec)
         private set
     var lastFile by mutableStateOf("")
@@ -186,6 +190,7 @@ internal class VideoSession(
             .setTargetFrameRate(rate).setVideoStabilizationEnabled(s.stabilization).build()
     }
 
+    @OptIn(ExperimentalSessionConfig::class)
     private fun attach(source: ProcessCameraProvider, s: ClipSpec) {
         provider = source
         val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
@@ -194,21 +199,18 @@ internal class VideoSession(
         check(caps.isQualitySupported(s.quality.quality, DynamicRange.SDR))
         if (s.stabilization) check(caps.isStabilizationSupported &&
             Preview.getPreviewCapabilities(info).isStabilizationSupported)
-        val rates = runCatching {
-            caps.getProfiles(s.quality.quality, DynamicRange.SDR)?.videoProfiles?.map { it.frameRate }
-        }.getOrNull().orEmpty()
         val ranges = runCatching { info.supportedFrameRateRanges }.getOrDefault(emptySet())
-        if (s.fps > 30) {
-            check(rates.any { it >= s.fps } && ranges.any { it.contains(s.fps) })
-        }
-        val maxRate = rates.filter { it > 0 }.maxOrNull() ?: s.fps
-        val target = s.copy(fps = minOf(s.fps, maxRate, ranges.maxOfOrNull { it.upper } ?: s.fps))
+        val target = if (s.fps > 30) s else s.copy(fps = minOf(s.fps, ranges.maxOfOrNull { it.upper } ?: s.fps))
         build(target)
         val p = checkNotNull(preview)
         val c = checkNotNull(capture)
         val rotation = view.display.rotation
         p.targetRotation = rotation
         c.targetRotation = rotation
+        check(target.acceptsSessionRates {
+            val session = SessionConfig(listOf(p, c), effects = listOfNotNull(effect?.effect))
+            info.getSupportedFrameRateRanges(session)
+        })
         p.setSurfaceProvider(view.surfaceProvider)
         // 不使用视图视口：画幅由用例自身决定，转屏时无需重新绑定。
         val group = UseCaseGroup.Builder()
@@ -249,10 +251,10 @@ internal class VideoSession(
         },main)
     }
 
-    /** 转屏时只更新方向，录制中的片段继续。 */
+    /** Update preview immediately, preserve the clip orientation until finalization. */
     fun setRotation(rotation: Int) {
         preview?.targetRotation = rotation
-        capture?.targetRotation = rotation
+        if (!clip.busy) capture?.targetRotation = rotation
     }
 
     private fun hasMic() = audioGranted && app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
@@ -325,12 +327,14 @@ internal class VideoSession(
                         handler.removeCallbacks(finalizeTimeout)
                         active = null
                         clip.finish()
+                        if (!closed) view.display?.let { setRotation(it.rotation) }
                         val uri = event.outputResults.outputUri
                         if (uri != Uri.EMPTY && event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) {
                             Dispatchers.IO.asExecutor().execute { runCatching { app.contentResolver.delete(uri,null,null) } }
                         }
-                        if (uri != Uri.EMPTY && event.error == VideoRecordEvent.Finalize.ERROR_NONE)
+                        if (uri != Uri.EMPTY && event.error == VideoRecordEvent.Finalize.ERROR_NONE) {
                             verify(uri, id, effective.audio, audioWarning)
+                        }
                         Toast.makeText(app,videoResult(event.error,uri != Uri.EMPTY),Toast.LENGTH_SHORT).show()
                     }
                 }

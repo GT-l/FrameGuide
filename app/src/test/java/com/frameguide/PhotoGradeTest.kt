@@ -34,4 +34,41 @@ class PhotoGradeTest {
             image.recycle()
         }
     }
+
+    @Test fun displayTerminatesOnlyAfterBothPreviewAndPhotoClose() {
+        var starts = 0
+        var stops = 0
+        val pool = DisplayPool({ starts++; Any() }, { stops++ })
+        val preview = pool.acquire()
+        val photo = pool.acquire()
+        assertSame(preview,photo)
+        pool.release(photo)
+        assertEquals(0,stops)
+        val next = pool.acquire()
+        pool.release(preview)
+        assertEquals(0,stops)
+        pool.release(next)
+        assertEquals(1,starts)
+        assertEquals(1,stops)
+        val reopened = pool.acquire()
+        assertNotSame(preview,reopened)
+        pool.release(reopened)
+        assertEquals(2,stops)
+    }
+
+    @Test fun aTransientReadbackFailureRetriesBeforeLimitedSynchronousFallback() {
+        val policy = ThumbnailReadback()
+        policy.failed(10)
+        assertTrue(policy.async)
+        assertFalse(policy.allowed(259))
+        assertTrue(policy.allowed(260))
+        policy.success()
+        policy.failed(400)
+        assertTrue(policy.async)
+        policy.failed(650)
+        assertFalse(policy.async)
+        assertTrue(policy.allowed(900))
+        assertFalse(policy.allowed(950))
+        assertTrue(policy.allowed(1150))
+    }
 }

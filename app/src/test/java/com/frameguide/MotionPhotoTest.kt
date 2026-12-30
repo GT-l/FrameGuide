@@ -139,4 +139,58 @@ class MotionPhotoTest {
         assertTrue(MotionPhoto.displayName(42).endsWith("MP.jpg"))
         assertEquals(MotionPhoto.displayName(42).substringBeforeLast('.'), MotionPhoto.videoName(42).substringBeforeLast('.'))
     }
+
+    private fun withPacket(jpeg: ByteArray, xml: String, extended: Boolean = false): ByteArray {
+        val ns = if (extended) "http://ns.adobe.com/xmp/extension/" else "http://ns.adobe.com/xap/1.0/"
+        return jpeg.copyOfRange(0,2) + app(0xffe1,(ns+"\u0000"+xml).toByteArray()) +
+            jpeg.copyOfRange(2,jpeg.size)
+    }
+
+    private fun metadata(label: String) =
+        """<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:t="urn:test" t:label="$label"/></rdf:RDF>"""
+
+    @Test fun rejectsDoctypesExtendedPacketsAndOversizedMetadataWithoutChangingSource() {
+        val (still,video,dest) = files()
+        try {
+            val initial = still.readBytes()
+            val unsafe = """<!DOCTYPE rdf:RDF [<!ENTITY sample SYSTEM "urn:test">]>""" + metadata("&sample;")
+            for (bytes in listOf(withPacket(initial,unsafe),withPacket(initial,"extended",true),
+                withPacket(initial,metadata("x".repeat(65000))))) {
+                still.writeBytes(bytes)
+                assertFalse(MotionPhoto.build(still,video,dest))
+                assertArrayEquals(bytes,still.readBytes())
+                assertFalse(dest.exists())
+            }
+        } finally { still.delete(); video.delete(); dest.delete() }
+    }
+
+    @Test fun multiplePacketsMergeAndOnlyConflictingOffsetsAreRejected() {
+        val (still,video,dest) = files()
+        try {
+            still.writeBytes(withPacket(withPacket(still.readBytes(),metadata("first")),metadata("second")))
+            assertTrue(MotionPhoto.build(still,video,dest))
+            val text = dest.readBytes().toString(Charsets.ISO_8859_1)
+            assertTrue(text.contains("first") && text.contains("second"))
+            dest.writeBytes(withPacket(dest.readBytes(),metadata("extra")))
+            assertEquals(video.length(),MotionPhoto.videoOffset(dest))
+            dest.writeBytes(withPacket(dest.readBytes(),MotionPhoto.xmp(video.length()+1)))
+            assertEquals(-1L,MotionPhoto.videoOffset(dest))
+        } finally { still.delete(); video.delete(); dest.delete() }
+    }
+
+    @Test fun multiScanJpegBoundariesAndWriteFailurePreserveInputs() {
+        val (still,video,dest) = files()
+        try {
+            val source = still.readBytes()
+            // 模拟第二个 SOS 及熵编码中的转义 0xff 和 restart 标记，仅验证容器边界。
+            val scans = source.copyOf(source.size-2) + app(0xffda,byteArrayOf(1,1,0,0,63,0)) +
+                byteArrayOf(7,-1,0,1,-1,-48,2,-1,-39)
+            still.writeBytes(scans)
+            assertTrue(MotionPhoto.build(still,video,dest))
+            assertEquals(video.length(),MotionPhoto.videoOffset(dest))
+            assertFalse(MotionPhoto.build(still,video,File(dest,"cannot-write.jpg")))
+            assertArrayEquals(scans,still.readBytes())
+            assertArrayEquals(clip(),video.readBytes())
+        } finally { still.delete(); video.delete(); dest.delete() }
+    }
 }

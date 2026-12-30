@@ -41,10 +41,15 @@ private val glass = Color(0xd917171a)
     if (expanded) {
         Column(modifier.widthIn(max = 354.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp))
             .background(glass),horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.fillMaxWidth(),contentAlignment = Alignment.Center) {
-                Text(listOfNotNull(reading,mm).joinToString("  ·  "),color = gold,
-                    fontWeight = FontWeight.SemiBold,fontSize = 16.sp)
-                TextButton({ expanded = false },Modifier.align(Alignment.CenterEnd)) { Text("收起",color = Color.White) }
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp,end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                // 读数与收起分列，大字号和高倍率只滚动读数，不挤占触区或改变拨盘高度。
+                Text(listOfNotNull(reading,mm).joinToString(" · "),
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),color = gold,
+                    fontWeight = FontWeight.SemiBold,fontSize = 16.sp,maxLines = 1)
+                TextButton({ expanded = false },Modifier.sizeIn(minWidth = 48.dp,minHeight = 48.dp)) {
+                    Text("收起",color = Color.White)
+                }
             }
             ZoomDial(zoom,bounds)
         }

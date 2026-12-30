@@ -9,7 +9,6 @@ import androidx.camera.video.Recorder
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoRecordEvent
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 
@@ -50,6 +49,29 @@ internal data class LiveMedia(val motion: File?, val video: File) {
     fun delete() {
         motion?.delete()
         video.delete()
+    }
+}
+
+/** Transfer ownership only after building the file. A failed container still leaves a valid JPEG. */
+internal fun settleLive(
+    clip: File, directory: File, valid: (File) -> Boolean,
+    build: (File) -> Boolean, publish: (LiveMedia?) -> Unit
+) {
+    var dest: File? = null
+    var result: LiveMedia? = null
+    try {
+        if (valid(clip)) {
+            result = LiveMedia(null, clip)
+            val output = File.createTempFile("motion-", ".jpg", directory)
+            dest = output
+            if (build(output)) result = LiveMedia(output, clip)
+        }
+    } catch (failure: Throwable) {
+        failure.checkRecoverable()
+    } finally {
+        if (result?.motion == null) dest?.delete()
+        if (result == null) clip.delete()
+        publish(result)
     }
 }
 
@@ -125,7 +147,7 @@ internal class LiveBuffer(
         }
 
         fun claim(file: File, save: (LiveMedia?) -> Unit, error: () -> Unit): Boolean {
-            if (stopping || finalized || still != null) return false
+            if (!started || mediaUs <= 0 || stopping || finalized || still != null) return false
             still = file
             publish = save
             fail = error
@@ -138,7 +160,7 @@ internal class LiveBuffer(
         fun shutter() {
             if (stopping || finalized) return
             val shutterMs = SystemClock.elapsedRealtime()
-            // 编码器启动前也可以抢拍；首帧尚未输出时无法知道真实曝光 PTS，按规范记为未指定。
+            // 已有编码进度才领取预录片段，准备期间按下快门直接保存静态照片。
             pts = if (started && mediaUs > 0) shutterUs(mediaUs, shutterMs - sampleMs, Long.MAX_VALUE) else -1L
             handler.removeCallbacks(stopTimer)
             handler.postDelayed(stopTimer, 1100)
@@ -182,43 +204,16 @@ internal class LiveBuffer(
                 MotionPair.Result.STILL -> { clip.delete(); publish(null) }
                 MotionPair.Result.MOTION -> {
                     val jpeg = checkNotNull(still)
+                    val timestamp = if (pts < 0L) -1L else shutterUs(pts, 0, durationUs)
                     try {
                         Dispatchers.IO.asExecutor().execute {
-                            // 单一结算出口：低内存等 Throwable 也必须回调，否则 CameraSession.saving 永久为 true。
-                            val settled = AtomicBoolean(false)
-                            fun settle(media: LiveMedia?) {
-                                if (settled.compareAndSet(false, true)) publish(media) else media?.delete()
-                            }
-                            val complete = try {
-                                MotionPhoto.isCompleteMp4(clip)
-                            } catch (_: Throwable) {
-                                false
-                            }
-                            if (!complete) {
-                                runCatching { clip.delete() }
-                                settle(null)
-                                return@execute
-                            }
-                            var motion: File? = null
-                            var dest: File? = null
-                            try {
-                                dest = File.createTempFile("motion-", ".jpg", app.cacheDir)
-                                val created = dest
-                                if (MotionPhoto.build(jpeg, clip, created,
-                                        if (pts < 0L) -1L else shutterUs(pts, 0, durationUs))) {
-                                    motion = created
-                                    dest = null
-                                }
-                            } catch (_: Throwable) {
-                                // OOM 等致命错误下退化为静态 JPEG + 伴随 MP4，不丢失用户照片。
-                                Unit
-                            } finally {
-                                dest?.delete()
-                            }
-                            // 即便原厂相册不识别或 JPEG 的容器不宜重写，也保留可直接播放的标准 MP4。
-                            settle(LiveMedia(motion, clip))
+                            settleLive(clip, app.cacheDir, MotionPhoto::isCompleteMp4,
+                                build = { dest -> MotionPhoto.build(jpeg, clip, dest, timestamp) },
+                                publish = publish)
                         }
-                    } catch (_: Throwable) {
+                    } catch (failure: Throwable) {
+                        failure.checkRecoverable()
+                        clip.delete()
                         fail()
                     }
                 }

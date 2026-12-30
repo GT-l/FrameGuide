@@ -90,4 +90,11 @@ class ReferenceDetailsTest {
         assertEquals(9, details.face.size)
         assertEquals(listOf(FaceAction.OPEN_MOUTH, FaceAction.CLOSED_EYES), details.actions)
     }
+
+    @Test fun optionalFutureFieldsDoNotInvalidateKnownGeometry() {
+        val photo = """{"width":10,"height":20,"joints":[],"details":{"handCount":1,"future":[1,2]},"future":{"version":42}}"""
+        assertEquals(1,Template.decode(1,photo).details.handCount)
+        assertThrows(IllegalArgumentException::class.java) { Template.decode(2,photo) }
+        assertThrows(IllegalArgumentException::class.java) { Template.decode(1,photo.replace("10","0")) }
+    }
 }

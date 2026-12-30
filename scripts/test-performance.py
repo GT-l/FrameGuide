@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-report = runpy.run_path(str(Path(__file__).with_name("check-performance.py")))["report"]
+diagnostics = runpy.run_path(str(Path(__file__).with_name("check-performance.py")))
+report, assess = diagnostics["report"], diagnostics["assess"]
 header = "mode,camera,width,height,interval_ms,window_fps,analysis_fps,p95_ms,pss_mb,thermal\n"
 
 
@@ -41,6 +42,15 @@ class DiagnosticsTest(unittest.TestCase):
     def test_full_buffer(self):
         data = self.summarize("FRAME,back,480,640,2000,40,12,100,200,0\n" * 600)
         self.assertEqual(1200, data["sampled_seconds"])
+        self.assertEqual("pass", assess(data, "person", True))
+
+    def test_occupancy_is_not_inferred_from_low_fps(self):
+        data = self.summarize("FRAME,back,480,640,2000,40,4.995,120,200,0\n" * 600)
+        self.assertEqual("record-only", assess(data, "empty", True))
+        self.assertEqual("fail", assess(data, "person", True))
+        self.assertEqual("record-only", assess(data, None, False))
+        with self.assertRaises(ValueError):
+            assess(data, None, True)
 
     def test_malformed(self):
         with self.assertRaises(ValueError):

@@ -53,9 +53,12 @@ internal data class Template(
     fun encode() = Json.encodeToString(serializer(), this)
 
     companion object {
+        // 同一格式内允许新增可选元数据；未知主版本仍不可套用。
+        private val decoder = Json { ignoreUnknownKeys = true }
+
         fun decode(version: Int, data: String): Template {
             require(version == 1) { "模板版本不兼容" }
-            return Json.decodeFromString(serializer(), data)
+            return decoder.decodeFromString(serializer(), data)
         }
     }
 }

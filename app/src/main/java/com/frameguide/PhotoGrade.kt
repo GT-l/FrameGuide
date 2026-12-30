@@ -3,15 +3,43 @@ package com.frameguide
 import android.graphics.Bitmap
 import android.opengl.EGL14
 import android.opengl.EGLConfig
+import android.opengl.EGLDisplay
 import android.opengl.GLES30
 import android.opengl.GLUtils
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+/** 预览和成片各有独立的 EGL 上下文。只有最后一个使用者才终止默认显示。 */
+internal class DisplayPool<T : Any>(private val initialize: () -> T, private val terminate: (T) -> Unit) {
+    private var display: T? = null
+    private var users = 0
+
+    @Synchronized fun acquire(): T {
+        val value = display ?: initialize().also { display = it }
+        users++
+        return value
+    }
+
+    @Synchronized fun release(value: T) {
+        check(value === display && users > 0)
+        if (--users == 0) {
+            display = null
+            terminate(value)
+        }
+    }
+}
+
+internal val lutDisplays = DisplayPool<EGLDisplay>({
+    val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    val version = IntArray(2)
+    check(display != EGL14.EGL_NO_DISPLAY && EGL14.eglInitialize(display, version, 0, version, 1))
+    display
+}, { EGL14.eglTerminate(it) })
+
 /** 与预览共用的 3D LUT 着色器，在离屏 GL 上处理整张照片。失败时返回 null，由调用方回退到 CPU。 */
 internal object PhotoGrade {
-    // LutPreview 关闭时会终止默认 EGL 显示。串行化可避免终止正在使用的离屏上下文。
-    internal val lock = Any()
+    // 只串行化整图调色以限制内存占用，预览和录像的 GL 线程不持有此锁。
+    private val lock = Any()
 
     // 避免高像素原图同时分配两个纹理、全尺寸读回和第二张位图。
     fun withinBudget(w: Int, h: Int) = w in 1..4096 && h in 1..4096 && w.toLong()*h <= 4_194_304
@@ -27,10 +55,9 @@ internal object PhotoGrade {
         val buffers = IntArray(1)
         var program = 0
         try {
-            display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-            if (display == EGL14.EGL_NO_DISPLAY) return null
-            val version = IntArray(2)
-            if (!EGL14.eglInitialize(display, version, 0, version, 1)) return null
+            // 离屏调色由 IO 线程调用，不能覆盖调用者已有的 EGL 上下文。
+            if (EGL14.eglGetCurrentContext() != EGL14.EGL_NO_CONTEXT) return null
+            display = lutDisplays.acquire()
             val configs = arrayOfNulls<EGLConfig>(1)
             val attributes = intArrayOf(
                 EGL14.EGL_RENDERABLE_TYPE, 0x40, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
@@ -133,13 +160,15 @@ internal object PhotoGrade {
         } catch (_: OutOfMemoryError) {
             null
         } finally {
-            if (display != EGL14.EGL_NO_DISPLAY) {
+            if (display != EGL14.EGL_NO_DISPLAY) try {
                 if (textures.any { it != 0 }) GLES30.glDeleteTextures(3, textures, 0)
                 if (buffers[0] != 0) GLES30.glDeleteFramebuffers(1, buffers, 0)
                 if (program != 0) GLES30.glDeleteProgram(program)
                 EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
                 if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
+            } finally {
+                lutDisplays.release(display)
             }
         }
     }

@@ -36,7 +36,7 @@ class SheetUiTest {
             val activity = controller.get()
             ui.runOnUiThread {
                 activity.setContent {
-                    MaterialTheme(colorScheme = cameraColors) {
+                    MaterialTheme(colorScheme = cameraColors, typography = cameraType) {
                         CompositionLocalProvider(LocalMotionEnabled provides false) { content() }
                     }
                 }
@@ -56,6 +56,62 @@ class SheetUiTest {
         assertTrue("measured height is zero", measuredHeight > 0)
         assertTrue("last control is clipped: ${node.boundsInRoot.height} < $measuredHeight",
             node.boundsInRoot.height >= measuredHeight - 1f)
+    }
+
+    @Test fun footerStaysVisibleAndLastFieldScrollsAboveIt() {
+        var confirmed = false
+        var height = 0
+        show(content = {
+            Panel("新建摄影配方", {}, footer = {
+                Button({ confirmed = true }, Modifier.fillMaxWidth().testTag("commit")) { Text("保存") }
+            }) {
+                repeat(18) { Text("选项 $it", Modifier.height(48.dp)) }
+                Text("末项", Modifier.height(48.dp).onSizeChanged { height = it.height }.testTag("end"))
+            }
+        }) {
+            val button = ui.onNodeWithTag("commit").assertIsDisplayed()
+            val initial = button.fetchSemanticsNode().boundsInRoot
+            ui.onNodeWithTag("end").performScrollTo()
+            assertFullyVisible("end", height)
+            assertTrue(initial == button.fetchSemanticsNode().boundsInRoot)
+            assertTrue(ui.onNodeWithTag("end").fetchSemanticsNode().boundsInRoot.bottom <= initial.top)
+            button.performClick()
+            ui.runOnIdle { assertTrue(confirmed) }
+        }
+    }
+
+    @Test @Config(qualifiers = "w480dp-h160dp-land")
+    fun tinyWindowScrollsActionIntoViewAndAllowsAccessibleDismiss() {
+        var dismissed = 0
+        var height = 0
+        show(content = {
+            Panel("编辑色彩", { dismissed++ }, footer = {
+                Button({}, Modifier.fillMaxWidth().height(48.dp)
+                    .onSizeChanged { height = it.height }.testTag("tiny-action")) { Text("保存") }
+            }) {
+                repeat(10) { Text("参数 $it", Modifier.height(48.dp)) }
+            }
+        }) {
+            ui.onNodeWithTag("tiny-action").performScrollTo()
+            assertFullyVisible("tiny-action", height)
+            ui.onNodeWithContentDescription("关闭").assertIsDisplayed()
+            val dismiss = androidx.compose.ui.semantics.SemanticsActions.Dismiss
+            ui.onNode(SemanticsMatcher.keyIsDefined(dismiss)).performSemanticsAction(dismiss) { it() }
+            ui.runOnIdle { assertTrue(dismissed == 1) }
+        }
+    }
+
+    @Test fun busySheetLocksDismissUntilReady() {
+        val busy = androidx.compose.runtime.mutableStateOf(true)
+        var dismissed = 0
+        show(content = {
+            Panel("保存", { dismissed++ }, canDismiss = !busy.value) { Text("内容") }
+        }) {
+            ui.onNodeWithContentDescription("关闭").assertIsNotEnabled()
+            ui.runOnIdle { busy.value = false }
+            ui.onNodeWithContentDescription("关闭").assertIsEnabled().performClick()
+            ui.runOnIdle { assertTrue(dismissed == 1) }
+        }
     }
 
     @Test fun longPanelShowsWholeLastButtonWithLargeText() {

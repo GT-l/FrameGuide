@@ -65,7 +65,9 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
     suspend fun refresh() {
         val (items, poses) = withContext(Dispatchers.IO) {
             val dao = StudioDatabase.open(context)
-            dao.recipes() to dao.list().associate { it.id to it.title }
+            dao.recipes() to dao.list().mapNotNull { entry ->
+                entry.recipeTemplate()?.let { entry.id to entry.title }
+            }.toMap()
         }
         rows = items
         templates = poseNames + poses
@@ -98,17 +100,8 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
         val original = editing
         var title by remember(original) { mutableStateOf(original?.title.orEmpty()) }
         val needsTemplate = current.mode == Mode.POSE && current.templateId !in templates
-        val canSave = !needsTemplate || studio.template?.let { it.joints.isNotEmpty() || it.outline.isNotEmpty() || it.details.hasGeometry } == true
-        Panel(if (original == null) "新建摄影配方" else "更新摄影配方", { saving = false }) {
-            if (original != null) Text("保存后会替换「${original.title}」的名称和拍摄设置。")
-            OutlinedTextField(title,{ title = it.take(40) }, Modifier.fillMaxWidth(),
-                singleLine = true, label = { Text("配方名称") })
-            Text(current.summary(colors.entries,templates))
-            Text(when {
-                !canSave -> "当前只有参考照片，请先选择有姿势或轮廓的模板。"
-                needsTemplate -> "同时将当前姿势和轮廓保存到模板库，不保存照片。"
-                else -> "仅在本机记录参数和资源引用，不附带参考照片。"
-            })
+        val canSave = current.mode != Mode.POSE || studio.template?.hasGeometry == true
+        Panel(if (original == null) "新建摄影配方" else "更新摄影配方", { saving = false }, footer = {
             Button({
                 val source = studio.template.takeIf { needsTemplate }
                 val draft = if (needsTemplate) current.copy(templateId = null) else current
@@ -123,15 +116,25 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
                     note = "已保存「$name」"
                 }
             },Modifier.fillMaxWidth(), enabled = enabled && title.isNotBlank() && canSave) {
-                Text(if (original != null) "确认替换" else if (needsTemplate) "保存姿势和配方" else "保存配方")
+                Text(if (original != null) "确认替换" else if (needsTemplate && canSave) "保存姿势和配方" else "保存配方")
             }
+        }) {
+            if (original != null) Text("保存后会替换「${original.title}」的名称和拍摄设置。")
+            OutlinedTextField(title,{ title = it.take(40) }, Modifier.fillMaxWidth(),
+                singleLine = true, label = { Text("配方名称") })
+            if (canSave) Text(current.summary(colors.entries,templates))
+            Text(when {
+                !canSave -> "纯图片参考不能用于配方。请换用带姿势或轮廓的模板，或切换到构图模式。"
+                needsTemplate -> "同时将姿势、轮廓和检测到的手部、面部特征点及动作提示存入本机模板库，不保存照片。"
+                else -> "仅在本机记录参数和资源引用，不附带参考照片。"
+            })
         }
         return
     }
 
-    Sheet("摄影配方", { if (!busy) close() }) { modifier ->
+    if (repair == null) Sheet("摄影配方", close, canDismiss = !busy) { modifier ->
         Column(modifier) {
-            if (note.isNotEmpty()) Text(note, color = lime)
+            if (note.isNotEmpty()) PanelStatus(note)
             if (!loaded) {
                 if (note.isEmpty()) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -165,19 +168,23 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
                         Text(recipe?.summary(colors.entries,templates) ?: "版本不兼容或内容损坏",
                             style = MaterialTheme.typography.bodyMedium)
                         Strip {
+                            val favorite = if (row.favorite) "取消收藏" else "收藏"
                             TextButton({ runTask {
                                 withContext(Dispatchers.IO) { StudioDatabase.open(context).favoriteRecipe(row.id) }
                                 refresh()
-                            } }, enabled = enabled) { Text(if (row.favorite) "取消收藏" else "收藏") }
-                            TextButton({ editing = row; saving = true }, enabled = enabled && recipe != null) { Text("用当前设置更新") }
-                            TextButton({ deleting = row }, enabled = enabled) { Text("删除",color = MaterialTheme.colorScheme.error) }
+                            } },Modifier.namedAction("${favorite}配方「${row.title}」"),enabled = enabled) { Text(favorite) }
+                            TextButton({ editing = row; saving = true },Modifier.namedAction("更新配方「${row.title}」"),
+                                enabled = enabled && recipe != null) { Text("用当前设置更新") }
+                            TextButton({ deleting = row },Modifier.namedAction("删除配方「${row.title}」"),
+                                enabled = enabled) { Text("删除",color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
                 item { SectionLabel("内置配方") }
                 items(sampleRecipes) { (name,recipe) ->
                     Row(Modifier.fillMaxWidth().clip(panelShape).background(card)
-                        .clickable(enabled = enabled) { activate(name,recipe) }.padding(14.dp),
+                        .namedAction("套用配方「$name」")
+                        .clickable(enabled = enabled,role = androidx.compose.ui.semantics.Role.Button) { activate(name,recipe) }.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Swatch(colors.entries.find { it.id == recipe.lutId })
                         Column(Modifier.weight(1f)) {
@@ -209,31 +216,31 @@ private fun Recipe.summary(colors: List<LutEntry>, templates: Map<Long,String>):
         val missing = problem.missing
         val valid = (!missing.pose || replacement.templateId != problem.recipe.templateId) &&
             (!missing.color || replacement.lutId != problem.recipe.lutId)
-        AlertDialog(onDismissRequest = { repair = null }, title = { Text("配方资源不可用") },
-            text = { Column {
-                if (missing.pose) {
-                    Text("请选择替代姿势")
-                    Strip {
-                        FilterChip(replacement.templateId == null, { replacement = replacement.replaceTemplate(null) }, { Text("改用构图") })
-                        for ((id,name) in templates) if (id != problem.recipe.templateId) {
-                            FilterChip(replacement.templateId == id, { replacement = replacement.replaceTemplate(id) }, { Text(name) })
-                        }
-                    }
-                }
-                if (missing.color) {
-                    Text("请选择替代色彩")
-                    Strip {
-                        FilterChip(replacement.lutId == null, { replacement = replacement.copy(lutId = null) }, { Text("原色") })
-                        for (entry in colors.entries) if (entry.id != problem.recipe.lutId) {
-                            FilterChip(replacement.lutId == entry.id, { replacement = replacement.copy(lutId = entry.id) }, { Text(entry.name) })
-                        }
-                    }
-                }
-            } },
-            dismissButton = { TextButton({ repair = null }) { Text("取消") } },
-            confirmButton = { Button({
+        Panel("配方资源不可用",{ repair = null }, footer = {
+            Button({
                 repair = null
                 activate(problem.row.title,replacement,problem.row,fix = true)
-            }, enabled = valid && enabled) { Text("保存替换并套用") } })
+            },Modifier.fillMaxWidth(),enabled = valid && enabled) { Text("保存替换并套用") }
+        }) {
+            if (missing.pose) {
+                Text("请选择替代姿势")
+                Strip {
+                    Segment("改用构图",replacement.templateId == null) { replacement = replacement.replaceTemplate(null) }
+                    for ((id,name) in templates) if (id != problem.recipe.templateId) {
+                        Segment(name,replacement.templateId == id) { replacement = replacement.replaceTemplate(id) }
+                    }
+                }
+            }
+            if (missing.color) {
+                Text("请选择替代色彩")
+                Strip {
+                    Segment("原色",replacement.lutId == null) { replacement = replacement.copy(lutId = null) }
+                    for (entry in colors.entries) if (entry.id != problem.recipe.lutId) {
+                        Segment(entry.name,replacement.lutId == entry.id) { replacement = replacement.copy(lutId = entry.id) }
+                    }
+                }
+            }
+            TextButton({ repair = null },Modifier.fillMaxWidth()) { Text("取消") }
+        }
     }
 }

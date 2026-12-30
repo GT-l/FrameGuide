@@ -95,6 +95,39 @@ class VirtualCaptureTest {
         } finally { image.recycle(); source.delete() }
     }
 
+    @Config(shadows = [PixelRegionDecoder::class])
+    @Test fun failedWriteRecoversOnlyTheRequestedSideOfTheJpeg() = chart { source ->
+        val root = RuntimeEnvironment.getApplication().noBackupFilesDir
+        val shot = Shot(FrameGeometry(.5f,1f),PhotoOutput.CROP)
+        var attempts = 0
+        savePhoto(shot,false,false,null,false, publish = { output,_ ->
+            attempts++
+            withPhotos(source,output) { files ->
+                assertNotEquals(source,files.single())
+                throw java.io.IOException("simulated media failure")
+            }
+        }, saveVideo = { error("unexpected video") }, recover = {
+            PendingPhotos.keep(root,source,shot)
+        })
+        assertEquals(1,attempts)
+        val held = PendingPhotos.list(root).single()
+        PendingPhotos.resolve(held) {
+            withPhotos(held,PendingPhotos.read(held)) { files ->
+                assertNotEquals(held,files.single())
+                val image = BitmapFactory.decodeFile(files.single().path)
+                try {
+                    assertEquals(160,image.width)
+                    assertEquals(320,image.height)
+                    for (x in listOf(0,80,159)) {
+                        assertTrue(Color.blue(image.getPixel(x,160)) > 240)
+                        assertTrue(Color.red(image.getPixel(x,160)) < 10)
+                    }
+                } finally { image.recycle() }
+            }
+        }
+        assertTrue(PendingPhotos.list(root).isEmpty())
+    }
+
     @Test fun fullFrameLutOnJpegKeepsTheOriginal() = chart { source ->
         normalizeExif(source)
         val original = source.readBytes()

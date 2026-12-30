@@ -13,6 +13,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -43,54 +50,86 @@ import java.util.Locale
 
 @Composable internal fun Sheet(
     title: String, dismiss: () -> Unit, secondary: @Composable () -> Unit = {},
+    canDismiss: Boolean = true,
     body: @Composable (Modifier) -> Unit
 ) {
     val latestDismiss by rememberUpdatedState(dismiss)
+    val motion = LocalMotionEnabled.current
+    var closing by remember { mutableStateOf(false) }
+    val allowed by rememberUpdatedState(canDismiss)
+    var clearInput by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun requestDismiss() {
+        if (!allowed || closing) return
+        clearInput?.invoke()
+        if (motion) closing = true else latestDismiss()
+    }
     // Dialog 使用完整窗口，由内容统一避开状态栏、导航栏、刘海和输入法。
-    Dialog(dismiss,DialogProperties(usePlatformDefaultWidth = false,decorFitsSystemWindows = false)) {
+    Dialog(::requestDismiss,DialogProperties(usePlatformDefaultWidth = false,decorFitsSystemWindows = false)) {
+        val focus = LocalFocusManager.current
+        DisposableEffect(focus) {
+            clearInput = { focus.clearFocus(force = true) }
+            onDispose { clearInput = null }
+        }
         val density = LocalDensity.current
         val threshold = with(density) { 75.dp.toPx() }
         var offset by remember { mutableFloatStateOf(0f) }
         var dragging by remember { mutableStateOf(false) }
-        val position by animateFloatAsState(offset,if (dragging) snap() else spring(.82f,560f),label = "sheet drag")
-        val motion = LocalMotionEnabled.current
+        val position by animateFloatAsState(offset,if (dragging || !motion) snap() else spring(.82f,560f),label = "sheet drag")
         val enter = remember { Animatable(if (motion) 0f else 1f) }
-        LaunchedEffect(motion) {
-            if (motion) enter.animateTo(1f,tween(235,easing = FastOutSlowInEasing)) else enter.snapTo(1f)
+        LaunchedEffect(motion,closing) {
+            if (closing) {
+                if (motion) enter.animateTo(0f,tween(130))
+                if (allowed) latestDismiss()
+                // 正在保存等状态可能拒绝关闭，恢复可见性。
+                offset = 0f
+                closing = false
+            } else if (motion) enter.animateTo(1f,tween(210,easing = FastOutSlowInEasing))
+            else enter.snapTo(1f)
         }
         Box(Modifier.fillMaxSize()) {
             Box(Modifier.matchParentSize().clickable(remember { MutableInteractionSource() },null) {
-                latestDismiss()
+                requestDismiss()
             }.clearAndSetSemantics {})
-            BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
+            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime)),
                 contentAlignment = Alignment.BottomCenter) {
-                val compact = maxHeight < 360.dp
-                val limit = if (compact) maxHeight else maxHeight * .93f
+                if (maxHeight <= 0.dp || maxWidth <= 0.dp) return@BoxWithConstraints
+                val compact = maxHeight < 360.dp || maxWidth < 360.dp
+                val short = maxHeight < 155.dp || maxHeight < 112.dp * density.fontScale
+                val limit = (if (compact) maxHeight else minOf(860.dp, maxHeight * .93f)).coerceAtLeast(1.dp)
                 // 先限制可用高度，再让内容自然确定短弹窗高度。滚动区只分配剩下的空间。
-                Surface(Modifier.widthIn(max = 580.dp).fillMaxWidth().heightIn(max = limit)
+                Surface(Modifier.widthIn(max = 600.dp).fillMaxWidth().heightIn(max = limit)
+                    .semantics {
+                        paneTitle = title
+                        if (canDismiss && !closing) dismiss { requestDismiss(); true }
+                    }
                     .graphicsLayer { translationY = (1-enter.value)*threshold+position; alpha = enter.value },
-                    color = MaterialTheme.colorScheme.surface,shape = RoundedCornerShape(topStart = 29.dp,topEnd = 29.dp)) {
-                    Column(Modifier.padding(horizontal = if (compact) 12.dp else 18.dp)
+                    color = MaterialTheme.colorScheme.surface,shape = RoundedCornerShape(topStart = 24.dp,topEnd = 24.dp)) {
+                    Column(Modifier.padding(horizontal = if (compact) 12.dp else 20.dp)
                         .padding(bottom = if (compact) 6.dp else 12.dp)) {
-                        Column(Modifier.fillMaxWidth().pointerInput(threshold) {
+                        Column(Modifier.fillMaxWidth().pointerInput(threshold,motion) {
                             detectVerticalDragGestures(
                                 onDragStart = { dragging = true },
                                 onDragEnd = {
                                     dragging = false
-                                    if (offset >= threshold) latestDismiss()
-                                    offset = 0f
+                                    if (offset >= threshold && allowed) requestDismiss()
+                                    if (!closing) offset = 0f
                                 },
                                 onDragCancel = { dragging = false; offset = 0f }
-                            ) { change,dy -> change.consume(); offset = (offset+dy).coerceAtLeast(0f) }
+                            ) { change,dy -> change.consume(); if (allowed && !closing) offset = (offset+dy).coerceAtLeast(0f) }
                         },horizontalAlignment = Alignment.CenterHorizontally) {
-                            Spacer(Modifier.height(if (compact) 4.dp else 9.dp))
-                            Box(Modifier.size(38.dp,5.dp).background(Color(0xff616167),CircleShape))
+                            if (!short) {
+                                Spacer(Modifier.height(if (compact) 4.dp else 9.dp))
+                                Box(Modifier.size(38.dp,5.dp).background(Color(0xff616167),CircleShape))
+                            }
                             Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 2.dp else 6.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                Text(title,Modifier.weight(1f),fontSize = 22.sp,fontWeight = FontWeight.Bold,
-                                    maxLines = if (compact) 1 else 2,overflow = TextOverflow.Ellipsis)
+                                val titleStyle = if (compact || density.fontScale > 1.3f) 17.sp else 20.sp
+                                Text(title,Modifier.weight(1f).semantics { heading() }
+                                    .then(if (short) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                                    fontSize = titleStyle,lineHeight = titleStyle * 1.22f,fontWeight = FontWeight.Bold,
+                                    maxLines = if (short) 1 else 2,overflow = TextOverflow.Ellipsis)
                                 secondary()
-                                SymbolButton(Mark.CLOSE,"关闭") { latestDismiss() }
+                                SymbolButton(Mark.CLOSE,"关闭",enabled = canDismiss && !closing) { requestDismiss() }
                             }
                         }
                         body(Modifier.weight(1f,fill = false).fillMaxWidth())
@@ -101,15 +140,40 @@ import java.util.Locale
     }
 }
 
-@Composable internal fun Panel(title: String, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Sheet(title, dismiss) { modifier ->
-        Column(modifier.verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+@Composable internal fun Panel(
+    title: String, dismiss: () -> Unit, canDismiss: Boolean = true,
+    footer: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit
+) {
+    Sheet(title, dismiss, canDismiss = canDismiss) { modifier ->
+        BoxWithConstraints(modifier) {
+            // Keep one scroll owner on very short windows. Never pin an action over a field.
+            val pinned = footer != null && maxHeight >= (148 * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
+            val scroll = rememberScrollState()
+            Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll)
+                    .padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    content()
+                    if (!pinned) footer?.invoke()
+                }
+                if (pinned) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Box(Modifier.fillMaxWidth().padding(top = 8.dp)) { footer?.invoke() }
+                }
+            }
+        }
     }
 }
 
+@Composable internal fun PanelStatus(text: String, error: Boolean = false) {
+    Text(text, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+        .background(if (error) MaterialTheme.colorScheme.error.copy(alpha = .1f) else card, panelShape)
+        .padding(12.dp), color = if (error) MaterialTheme.colorScheme.error else secondaryText,
+        style = MaterialTheme.typography.bodyMedium)
+}
+
 @Composable internal fun Choice(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).toggleable(checked, role = Role.Switch, onValueChange = change),
+    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).namedAction(label)
+        .toggleable(checked, role = Role.Switch, onValueChange = change),
         verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         Switch(checked,null,colors = SwitchDefaults.colors(checkedTrackColor = mint,checkedThumbColor = Color.Black))
@@ -128,12 +192,7 @@ import java.util.Locale
     var thumb by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
-    Panel("保存到模板库", { if (!busy) close() }) {
-        OutlinedTextField(title, { title = it.take(40) }, Modifier.fillMaxWidth(), shape = panelShape, label = { Text("模板名称") }, singleLine = true)
-        Categories(category, categories) { category = it }
-        Note("默认只保存姿势和编辑参数，原图留在相册。")
-        if (photo != null) Choice("附带参考小图（最长边 384 px）", thumb) { thumb = it }
-        if (error) Text("保存失败，请检查存储空间。原有模板已保留。")
+    Panel("保存到模板库", close, canDismiss = !busy, footer = {
         Button({
             busy = true
             val entry = StudioDatabase.Entry().also {
@@ -155,11 +214,25 @@ import java.util.Locale
                 catch (_: Exception) { error = true }
                 finally { busy = false }
             }
-        }, Modifier.fillMaxWidth().heightIn(min = 50.dp), enabled = !busy && title.isNotBlank() && (template.joints.isNotEmpty() || template.outline.isNotEmpty() || template.details.hasGeometry || thumb)) { Text("保存") }
+        }, Modifier.fillMaxWidth().heightIn(min = 50.dp), enabled = !busy && title.isNotBlank() && (template.hasGeometry || thumb)) { Text(if (busy) "正在保存…" else "保存") }
+    }) {
+        OutlinedTextField(title, { title = it.take(40) }, Modifier.fillMaxWidth(), shape = panelShape, label = { Text("模板名称") }, singleLine = true)
+        Categories(category, categories) { category = it }
+        Note(when {
+            !template.hasGeometry -> "未提取到姿势或轮廓。勾选小图后可保存为图片参考，不能用于摄影配方。"
+            template.details.hasGeometry || template.details.actions.isNotEmpty() ->
+                "本机会保存姿势、轮廓、编辑参数及检测到的手部、面部特征点和动作提示。"
+            else -> "本机会保存姿势、轮廓和编辑参数。"
+        })
+        if (photo != null) Choice("附带参考小图（最长边 384 px）", thumb) { thumb = it }
+        if (error) PanelStatus("保存失败，请检查存储空间。原有模板已保留。", error = true)
     }
 }
 
-@Composable internal fun LibraryPanel(close: () -> Unit, importPhoto: () -> Unit, apply: (Template, Bitmap?, Long) -> Unit) {
+@Composable internal fun LibraryPanel(
+    close: () -> Unit, importPhoto: () -> Unit, apply: (Template, Bitmap?, Long) -> Unit,
+    onDeleted: (Long?) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf(emptyList<StudioDatabase.Entry>()) }
@@ -168,7 +241,7 @@ import java.util.Locale
     var confirm by remember { mutableStateOf<Long?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
-    fun access(task: StudioDatabase.Library.() -> Triple<Template, Bitmap?, Long>?) {
+    fun access(deleting: Long? = null, task: StudioDatabase.Library.() -> Triple<Template, Bitmap?, Long>?) {
         if (busy) return
         busy = true
         error = false
@@ -177,11 +250,15 @@ import java.util.Locale
                 val (result, list) = withContext(Dispatchers.IO) {
                     val store = StudioDatabase.open(context)
                     val result = store.task()
-                    result to if (result == null) store.list() else emptyList()
+                    result to if (result == null && deleting == null) store.list() else emptyList()
                 }
                 if (result != null) apply(result.first, result.second, result.third) else {
-                    entries = list
-                    if (list.isEmpty()) {
+                    entries = if (deleting == null) list else {
+                        // 删除成功即同步取景页，不让后续读取失败留下已删的小图。
+                        onDeleted(deleting.takeUnless { it == 0L })
+                        if (deleting == 0L) emptyList() else entries.filterNot { it.id == deleting }
+                    }
+                    if (entries.isEmpty()) {
                         query = ""
                         category = "全部"
                     }
@@ -198,8 +275,8 @@ import java.util.Locale
     var stars by remember { mutableStateOf(prefs.getStringSet("ids", null).orEmpty().toSet()) }
     val examples = poseCatalog.values.filter { show(it.name, it.category, it.id.toString() in stars) }
     val matches = entries.filter { show(it.title,it.category,it.favorite) }
-    Sheet("模板库", close, secondary = {
-        if (entries.isNotEmpty()) TextButton({ confirm = 0L }) { Text("清空自定义") }
+    Sheet("模板库", close, canDismiss = !busy, secondary = {
+        if (entries.isNotEmpty()) TextButton({ confirm = 0L },enabled = !busy) { Text("清空自定义") }
     }) { modifier ->
         LazyColumn(modifier) {
             item {
@@ -208,11 +285,11 @@ import java.util.Locale
                     Spacer(Modifier.width(8.dp))
                     Text("导入单人参考照")
                 }
-                Note("选择关节清晰的单人照片，仅在本机分析。")
+                Note("请选择关节清晰的单人照片。仅在本机分析姿势、手部和面部特征，保存模板或配方时才入库。")
                 OutlinedTextField(query,{ query = it },Modifier.fillMaxWidth(),shape = panelShape,
                     label = { Text("搜索名称") },singleLine = true)
                 Categories(category,listOf("全部","收藏") + categories.filter { it != "配方" || entries.any { row -> row.category == it } }) { category = it }
-                if (error) Text("模板读取或写入失败，请检查版本和剩余空间。")
+                if (error) PanelStatus("模板读取或写入失败，请检查版本和剩余空间。", error = true)
             }
             if (examples.isEmpty() && matches.isEmpty() && !busy) item { Note("没有符合条件的模板") }
             items(examples, key = { it.id }) { example ->
@@ -221,16 +298,18 @@ import java.util.Locale
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth().clip(panelShape).background(card)
                     .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).clickable(enabled = !busy) { apply(example.pose, null, example.id) }
+                    Row(Modifier.weight(1f).namedAction("套用模板「${example.name}」")
+                        .clickable(enabled = !busy,role = Role.Button) { apply(example.pose, null, example.id) }
                         .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         PoseSymbol(example.pose)
                         Spacer(Modifier.width(12.dp))
                         Text(example.name, fontWeight = FontWeight.SemiBold)
                     }
+                    val favorite = if (starred) "取消收藏" else "收藏"
                     TextButton({
                         stars = if (starred) stars - id else stars + id
                         prefs.edit().putStringSet("ids", stars).apply()
-                    }) { Text(if (starred) "取消收藏" else "收藏") }
+                    },Modifier.namedAction("${favorite}模板「${example.name}」")) { Text(favorite) }
                 }
             }
             items(matches, key = { it.id }) { row ->
@@ -246,10 +325,12 @@ import java.util.Locale
                     }
                     HorizontalDivider()
                     Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton({ access { toggle(row.id); null } },enabled = !busy) {
-                            Text(if (row.favorite) "取消收藏" else "收藏")
+                        val favorite = if (row.favorite) "取消收藏" else "收藏"
+                        TextButton({ access { toggle(row.id); null } },
+                            Modifier.namedAction("${favorite}模板「${row.title}」"),enabled = !busy) {
+                            Text(favorite)
                         }
-                        TextButton({ confirm = row.id },enabled = !busy) {
+                        TextButton({ confirm = row.id },Modifier.namedAction("删除模板「${row.title}」"),enabled = !busy) {
                             Text("删除",color = MaterialTheme.colorScheme.error)
                         }
                     }
@@ -261,10 +342,11 @@ import java.util.Locale
     confirm?.let { id ->
         AlertDialog(onDismissRequest = { confirm = null },
             title = { Text(if (id == 0L) "清空全部自定义模板和小图？" else "删除该模板和小图？") },
+            text = { Text("手部和面部特征点将一起删除，正在使用的对应参考也会移除。关联配方需重新选择模板。相册原图保留。") },
             dismissButton = { TextButton({ confirm = null }) { Text("取消") } },
             confirmButton = { Button({
                 confirm = null
-                access { if (id == 0L) clear() else remove(id); null }
+                access(deleting = id) { if (id == 0L) clear() else remove(id); null }
             }, enabled = !busy) { Text("确认删除") } })
     }
 }
@@ -287,26 +369,33 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
         measuredWide = horizontal
         edited = true
     }
-    Panel("镜头与标定", close) {
-        if (profiles.size > 1 || selected !in profiles) Strip { profiles.forEach { item ->
-            Segment(item.name,selected == item) { selected = item }
-        } }
-        key(selected) {
-            val labels = listOf("名称", "传感器宽 mm", "传感器高 mm", "实际焦距 mm", "最大光圈 f/",
-                "画幅裁切倍数", "拍摄光圈 f/", "弥散圈 mm", "拍摄距离 m（选填）", "测光 EV100（选填）")
-            val values = remember { listOf(selected.name, selected.width, selected.height, selected.focal,
-                selected.fastest, selected.crop, selected.aperture, selected.coc, selected.distance,
-                selected.ev).map { it?.toString().orEmpty() }.toMutableStateList() }
-            var portrait by remember { mutableStateOf(selected.portrait) }
-            var moving by remember { mutableStateOf(selected.moving) }
-            lateinit var gear: Gear
-            val valid = runCatching {
-                gear = Gear(values[0].trim(), values[1].toDouble(), values[2].toDouble(), values[3].toDouble(),
-                    values[4].toDouble(), values[5].toDouble(), portrait, values[6].toDouble(), values[7].toDouble(),
-                    values[8].takeIf { it.isNotBlank() }?.toDouble(), values[9].takeIf { it.isNotBlank() }?.toDouble(), moving)
-            }.isSuccess
-            var page by remember { mutableIntStateOf(0) }
-            var confirm by remember { mutableStateOf(false) }
+    key(selected) {
+        val labels = listOf("名称", "传感器宽 mm", "传感器高 mm", "实际焦距 mm", "最大光圈 f/",
+            "画幅裁切倍数", "拍摄光圈 f/", "弥散圈 mm", "拍摄距离 m（选填）", "测光 EV100（选填）")
+        val values = remember { listOf(selected.name, selected.width, selected.height, selected.focal,
+            selected.fastest, selected.crop, selected.aperture, selected.coc, selected.distance,
+            selected.ev).map { it?.toString().orEmpty() }.toMutableStateList() }
+        var portrait by remember { mutableStateOf(selected.portrait) }
+        var moving by remember { mutableStateOf(selected.moving) }
+        lateinit var gear: Gear
+        val valid = runCatching {
+            gear = Gear(values[0].trim(), values[1].toDouble(), values[2].toDouble(), values[3].toDouble(),
+                values[4].toDouble(), values[5].toDouble(), portrait, values[6].toDouble(), values[7].toDouble(),
+                values[8].takeIf { it.isNotBlank() }?.toDouble(), values[9].takeIf { it.isNotBlank() }?.toDouble(), moving)
+        }.isSuccess
+        var page by remember { mutableIntStateOf(0) }
+        var confirm by remember { mutableStateOf(false) }
+        val angleValid = angle.isBlank() || angle.toDoubleOrNull()?.let { it in 1.0..175.0 } == true
+        Panel("镜头与标定", close, footer = {
+            Button({
+                val measured = if (edited) angle.toDoubleOrNull()?.let { PhoneCalibration(it,measuredWide) } else calibration
+                save(profiles.filterNot { it.name == gear.name } + gear,gear,measured)
+            },
+                Modifier.fillMaxWidth().heightIn(min = 50.dp),enabled = valid && angleValid) { Text("保存并预览") }
+        }) {
+            if (profiles.size > 1 || selected !in profiles) Strip { profiles.forEach { item ->
+                Segment(item.name,selected == item) { selected = item }
+            } }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceEvenly) {
                 listOf("器材","标定","景深与曝光").forEachIndexed { index,label ->
                     Segment(label,index == page) { page = index }
@@ -372,15 +461,9 @@ internal fun Double.pretty() = String.format(Locale.ROOT, "%.2f", this)
                     }
                 }
             }
-            val angleValid = angle.isBlank() || angle.toDoubleOrNull()?.let { it in 1.0..175.0 } == true
             if (!valid) Text("请检查器材数值、拍摄距离和光圈范围",color = MaterialTheme.colorScheme.error)
             else if (!angleValid) Text("请在标定中输入 1° 至 175° 的视场",color = MaterialTheme.colorScheme.error)
             else Note("目标视场 ${gear.horizontal.pretty()}° × ${gear.vertical.pretty()}°")
-            Button({
-                val measured = if (edited) angle.toDoubleOrNull()?.let { PhoneCalibration(it,measuredWide) } else calibration
-                save(profiles.filterNot { it.name == gear.name } + gear,gear,measured)
-            },
-                Modifier.fillMaxWidth().heightIn(min = 50.dp),enabled = valid && angleValid) { Text("保存并预览") }
             if (page == 0 && selected in profiles && profiles.size > 1)
                 TextButton({ confirm = true }) { Text("删除当前器材",color = MaterialTheme.colorScheme.error) }
             if (confirm) ConfirmRemoval("删除「${selected.name}」？",{ confirm = false }) {

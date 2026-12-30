@@ -18,8 +18,15 @@ import java.io.FileOutputStream
 object UpdateInstaller {
 
     fun install(context: Context, apk: File): Boolean = runCatching {
-        val archive = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
-        if (archive?.packageName != context.packageName) return@runCatching false
+        val packages = context.packageManager
+        val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        val archive = packages.getPackageArchiveInfo(apk.absolutePath, flags) ?: return@runCatching false
+        if (archive.packageName != context.packageName) return@runCatching false
+        val installed = packages.getPackageInfo(context.packageName, flags)
+        val expected = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+        val actual = archive.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+        if (expected.isEmpty() || expected != actual || archive.longVersionCode < installed.longVersionCode)
+            return@runCatching false
         val uri: Uri = FileProvider.getUriForFile(
             context, "${context.packageName}.fileprovider", apk
         )

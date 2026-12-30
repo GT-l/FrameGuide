@@ -1,6 +1,7 @@
 package com.frameguide
 
 import androidx.camera.core.Camera
+import androidx.camera.view.PreviewView
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
@@ -35,10 +36,13 @@ internal data class RigLimits(
 )
 
 /** 手动相机能力：闪光、常亮补光、曝光补偿与点按对焦。状态只在主线程读写。 */
+internal data class FocusMark(val x: Float, val y: Float, val success: Boolean? = null)
+
 internal class CameraRig(
     private val changed: () -> Unit = {},
     private val message: (String) -> Unit = {}
 ) {
+    var companionVideo by mutableStateOf(false)
     var flash by mutableStateOf(FlashChoice.OFF)
         private set
     var torch by mutableStateOf(false)
@@ -48,6 +52,8 @@ internal class CameraRig(
     var limits by mutableStateOf(RigLimits())
         private set
     var focusing by mutableStateOf(false)
+        private set
+    var focusMark by mutableStateOf<FocusMark?>(null, referentialEqualityPolicy())
         private set
     private var token: Any? = null
     private var applyFlash: ((Int) -> Unit)? = null
@@ -69,6 +75,8 @@ internal class CameraRig(
     ): () -> Unit {
         val mine = Any()
         token = mine
+        focusMark = null
+        focusing = false
         this.limits = limits
         applyFlash = flash
         applyTorch = torch
@@ -80,6 +88,7 @@ internal class CameraRig(
         return {
             if (token === mine) {
                 token = null
+                focusMark = null
                 applyFlash = null
                 applyTorch = null
                 applyEv = null
@@ -124,44 +133,56 @@ internal class CameraRig(
     fun focus(x: Float, y: Float) {
         val action = applyFocus
         if (action == null || !limits.canFocus) { message("当前镜头不支持点按对焦"); return }
+        val point = FocusMark(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+        focusMark = point
         focusing = true
         changed()
-        if (!action(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))) { focusing = false; changed() }
+        if (!runCatching { action(point.x, point.y) }.getOrDefault(false)) focusSettled(point, false)
     }
 
-    fun focusSettled() {
-        if (!focusing) return
+    fun focusSettled(point: FocusMark? = focusMark, success: Boolean = false) {
+        if (!focusing || point == null || focusMark !== point) return
         focusing = false
+        focusMark = point.copy(success = success)
         changed()
+    }
+
+    fun dismissFocus(point: FocusMark) {
+        if (focusMark === point && !focusing) focusMark = null
     }
 }
 
 /** 读取镜头能力并把当前设置推给 CameraX。返回解绑函数。 */
 internal fun CameraRig.bindTo(
-    camera: Camera, capture: ImageCapture, viewWidth: Int, viewHeight: Int, main: Executor
+    camera: Camera, capture: ImageCapture, view: PreviewView, main: Executor
 ): () -> Unit {
     val info = camera.cameraInfo
     val state = info.exposureState
     val supported = state.isExposureCompensationSupported
     val range = if (supported) state.exposureCompensationRange.lower..state.exposureCompensationRange.upper else 0..0
     val step = if (supported) state.exposureCompensationStep.toFloat() else 0f
-    val width = viewWidth.coerceAtLeast(1).toFloat()
-    val height = viewHeight.coerceAtLeast(1).toFloat()
-    val factory = SurfaceOrientedMeteringPointFactory(width, height)
-    fun action(x: Float, y: Float) = FocusMeteringAction.Builder(
-        factory.createPoint(x * width, y * height),
-        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+    fun action(point: androidx.camera.core.MeteringPoint) = FocusMeteringAction.Builder(
+        point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
     ).setAutoCancelDuration(4, TimeUnit.SECONDS).build()
-    val canFocus = runCatching { info.isFocusMeteringSupported(action(.5f, .5f)) }.getOrDefault(false)
+    // The preview transformation is only available once streaming starts. Probe capability independently.
+    val center = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(.5f, .5f)
+    val canFocus = runCatching { info.isFocusMeteringSupported(action(center)) }.getOrDefault(false)
     return attach(
         RigLimits(info.hasFlashUnit(), range, step, canFocus),
         flash = { capture.flashMode = it },
         torch = { on -> camera.cameraControl.enableTorch(on) },
         ev = { camera.cameraControl.setExposureCompensationIndex(it) },
         focus = { x, y ->
-            camera.cameraControl.startFocusAndMetering(action(x, y))
-                .addListener({ focusSettled() }, main)
-            true
+            val mark = focusMark
+            val point = view.meteringPointFactory.createPoint(x * view.width, y * view.height)
+            val request = action(point)
+            if (!info.isFocusMeteringSupported(request)) false else {
+                val result = camera.cameraControl.startFocusAndMetering(request)
+                result.addListener({
+                    focusSettled(mark, runCatching { result.get().isFocusSuccessful }.getOrDefault(false))
+                }, main)
+                true
+            }
         }
     )
 }
@@ -194,20 +215,27 @@ internal fun CameraRig.bindTo(
         Note(if (rig.limits.canFocus) "点按取景画面可对焦并测光" else "当前镜头不支持点按对焦")
         Choice("实况照片", live) {
             if (it && photo.hdr) onPhoto(photo.copy(hdr = false))
+            if (!it) rig.companionVideo = false
             onLive(it)
         }
         Note(if (live) "前台循环预录无声画面，快门后再录约 1 秒，保留未裁切的实况原图。准备中可拍静态照片。"
             else "开启后在取景时预录无声短片，会保留未裁切的实况原图，同时关闭 HDR。")
+        if (live) {
+            Choice("另存兼容短片", rig.companionVideo) { rig.companionVideo = it }
+            Note(if (rig.companionVideo) "另存独立 MP4，删除照片后短片仍会保留。裁切或调色时可能生成三份文件。"
+                else "只保存实况照片和所选成片。相册不支持实况播放时可开启另存。")
+        }
         SectionLabel("拍照规格")
         Choice("高像素输出", photo.highRes) { onPhoto(photo.copy(highRes = it)) }
         if (info.limits.raw || info.limits.hdr) {
             Strip {
                 Text("格式", color = secondaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 Segment("JPEG", !photo.raw && !photo.hdr) { onPhoto(photo.copy(raw = false, hdr = false)) }
-                if (info.limits.hdr) Segment("HDR", photo.hdr) { onLive(false); onPhoto(photo.copy(raw = false, hdr = true)) }
+                if (info.limits.hdr) Segment("HDR", photo.hdr) { rig.companionVideo = false; onLive(false); onPhoto(photo.copy(raw = false, hdr = true)) }
                 if (info.limits.raw) Segment("RAW", photo.raw) { onPhoto(photo.copy(raw = true, hdr = false)) }
             }
         }
+        if (photo.raw) Note("RAW 另存为 DNG 文件，包含裁切框外的内容。")
         if (info.limits.lenses.size > 1) {
             Strip {
                 Text("镜头", color = secondaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)

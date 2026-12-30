@@ -34,7 +34,10 @@ class GithubUpdateCheckerTest {
             assertTrue(GithubUpdateChecker.matchesDigest(file, info.digest))
             file.writeText("abd")
             assertFalse(GithubUpdateChecker.matchesDigest(file, info.digest))
-            assertTrue(GithubUpdateChecker.matchesDigest(file, null))
+            assertFalse(GithubUpdateChecker.matchesDigest(file, null))
+            val missing = GithubUpdateChecker.download(info.copy(digest = null), file) { error("unexpected download") }
+            assertFalse(missing.ok)
+            assertTrue(missing.error.orEmpty().contains("SHA-256"))
         } finally { file.delete() }
     }
 

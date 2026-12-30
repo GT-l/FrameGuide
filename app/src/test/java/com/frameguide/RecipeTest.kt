@@ -1,6 +1,7 @@
 package com.frameguide
 
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.room.Room
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -117,6 +118,93 @@ class RecipeTest {
         assertNull(manual.template)
         assertNull(manual.lut)
         assertEquals(Mode.FRAME,manual.recipe.mode)
+    }
+
+    @Test fun photoOnlyTemplatesCannotCreateOrOverwriteRecipes() = inDb { db ->
+        val dao = db.library()
+        val photoOnly = Template(100,200,emptyList())
+        val id = dao.insert(StudioDatabase.Entry().apply {
+            title = "图片参考"
+            geometry = photoOnly.encode()
+            thumbnail = byteArrayOf(1,2,3)
+        })
+        val invalid = sample.copy(templateId = id)
+        assertNull(dao.withoutPhoto(id).recipeTemplate())
+        assertThrows(IllegalArgumentException::class.java) {
+            storeRecipe(db,"未入库",sample.copy(templateId = null),photoOnly)
+        }
+        assertThrows(IllegalStateException::class.java) { storeRecipe(db,"已入库",invalid) }
+        assertTrue(dao.recipes().isEmpty())
+        storeRecipe(db,"原配方",sample)
+        val originalId = dao.recipes().single().id
+        assertThrows(IllegalStateException::class.java) {
+            storeRecipe(db,"替换",invalid,updateId = originalId)
+        }
+        assertEquals(sample,Recipe.decode(dao.recipes().single()))
+        val missing = assertThrows(MissingResource::class.java) {
+            resolveRecipe(invalid,dao,CubeLut::preset)
+        }
+        assertTrue(missing.pose)
+        assertArrayEquals(byteArrayOf(1,2,3),dao.load(id).thumbnail)
+    }
+
+    @Test fun handOrFaceGeometryCanBeReusedWithoutAnyPhoto() = inDb { db ->
+        val paths = listOf(listOf(Joint(.3f,.2f), Joint(.4f,.2f)))
+        for (details in listOf(ReferenceDetails(hands = paths), ReferenceDetails(face = paths))) {
+            val template = Template(100,200,emptyList(),details = details)
+            val saved = storeRecipe(db,"细节",sample.copy(templateId = null),template)
+            val row = db.library().load(checkNotNull(saved.templateId))
+            assertNull(row.thumbnail)
+            assertEquals(template,row.recipeTemplate())
+            assertEquals(template,resolveRecipe(saved,db.library(),CubeLut::preset).template)
+        }
+    }
+
+    @Test fun deletingAnActiveTemplateClearsItsImageHistoryAndCountdown() {
+        val image = Bitmap.createBitmap(2,2,Bitmap.Config.ARGB_8888)
+        try {
+            for (deleted in listOf(42L,null)) {
+                val studio = Studio().apply {
+                    load(preset(false),image,42L)
+                    checkpoint()
+                    edit { it.copy(mirror = true) }
+                    menu = Menu.LIBRARY
+                    seconds = 3
+                    countdown = 2
+                }
+                studio.onTemplateDeleted(41L)
+                assertSame(image,studio.photo)
+                assertTrue(studio.canUndo)
+                studio.onTemplateDeleted(deleted)
+                assertNull(studio.templateId)
+                assertNull(studio.photo)
+                assertNull(studio.template)
+                assertFalse(studio.canUndo)
+                assertNull(studio.countdown)
+                assertEquals(0,studio.seconds)
+                assertEquals(Mode.FRAME,studio.mode)
+                assertEquals(Menu.LIBRARY,studio.menu)
+            }
+        } finally { image.recycle() }
+    }
+
+    @Test fun clearingCustomTemplatesPreservesOtherModesBuiltInsAndUnsavedReferences() {
+        val studio = Studio()
+        val pose = preset(true)
+        for (id in listOf(SITTING,null)) {
+            studio.load(pose,null,id)
+            studio.onTemplateDeleted(null)
+            assertEquals(pose,studio.template)
+            assertEquals(id,studio.templateId)
+            assertEquals(Mode.POSE,studio.mode)
+        }
+        studio.load(pose,null,42L)
+        studio.select(Mode.SCENE)
+        studio.lock(true)
+        studio.onTemplateDeleted(null)
+        assertNull(studio.template)
+        assertEquals(Mode.SCENE,studio.mode)
+        assertTrue(studio.locked)
     }
 
     @Test fun missingZoomDefaultsToOneAndInvalidMultipliersAreRejected() {

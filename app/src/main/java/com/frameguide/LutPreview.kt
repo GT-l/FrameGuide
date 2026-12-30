@@ -57,8 +57,7 @@ internal class LutPreview(initial: Grade, private val video: Boolean = false,
             stream.setDefaultBufferSize(request.resolution.width, request.resolution.height)
             val input = Surface(stream)
             surface = input
-            // 跨 glExecutor/frameHandler 发布，使用原子容器保证小窗读到的方向与相机变换一致。
-            val rotation = AtomicInteger(0)
+            val rotation = AtomicInteger(-1)
             if (filters != null) request.setTransformationInfoListener(glExecutor) { rotation.set(it.rotationDegrees) }
             val matrix = FloatArray(16)
             val queued = AtomicBoolean(false)
@@ -77,7 +76,8 @@ internal class LutPreview(initial: Grade, private val video: Boolean = false,
                         for ((output, window) in windows) gl.draw(output, window, name, matrix, snapshot, timestamp)
                         if (windows.isNotEmpty()) filters?.sample(this@LutPreview) {
                             // 小窗只是可选辅助，读回失败不能中断主取景/录像。
-                            gl.thumbnail(name, matrix, request.resolution, front, rotation.get())
+                            val degrees = rotation.get()
+                            if (degrees < 0) null else gl.thumbnail(name, matrix, request.resolution, front, degrees)
                         }
                     } catch (_: Exception) { fail() }
                     catch (_: OutOfMemoryError) { fail() }
@@ -126,7 +126,7 @@ internal class LutPreview(initial: Grade, private val video: Boolean = false,
     }
 
     fun close() { glExecutor.execute { release() } }
-    private fun release() = synchronized(PhotoGrade.lock) {
+    private fun release() {
         stopping = true
         windows.keys.toList().forEach(::remove)
         finishIfIdle()
@@ -139,8 +139,22 @@ internal class LutPreview(initial: Grade, private val video: Boolean = false,
     }
 }
 
+/** 临时 fence 错误先重建一次 PBO；连续失败才转到每秒最多四次的同步读回。 */
+internal class ThumbnailReadback {
+    private var failures = 0
+    private var retryAt = 0L
+    val async get() = failures < 2
+    fun success() { failures = 0 }
+    fun failed(now: Long) { failures++; retryAt = now + 250L }
+    fun allowed(now: Long): Boolean {
+        if (now < retryAt) return false
+        if (!async) retryAt = now + 250L
+        return true
+    }
+}
+
 private class LutRenderer(private val video: Boolean) {
-    private val display = eglGetDisplay(EGL_DEFAULT_DISPLAY)
+    private var display = EGL_NO_DISPLAY
     private lateinit var config: EGLConfig
     private var context = EGL_NO_CONTEXT
     private var buffer = EGL_NO_SURFACE
@@ -156,7 +170,7 @@ private class LutRenderer(private val video: Boolean) {
     private var high = 0
 
     fun start() {
-        check(display != EGL_NO_DISPLAY && eglInitialize(display, IntArray(1), 0, IntArray(1), 0))
+        display = lutDisplays.acquire()
         val configs = arrayOfNulls<EGLConfig>(1)
         val args = intArrayOf(EGL_RENDERABLE_TYPE, 0x40, EGL_SURFACE_TYPE, EGL_WINDOW_BIT or EGL_PBUFFER_BIT,
             EGL_RED_SIZE,8, EGL_GREEN_SIZE,8, EGL_BLUE_SIZE,8, EGL_ALPHA_SIZE,8) +
@@ -280,11 +294,11 @@ private class LutRenderer(private val video: Boolean) {
 
     // PBO + fence：先让 GPU 异步读回，后续采样只检查已完成的缓冲。最多一张待处理，
     // 不等待 GPU、不排队截帧。驱动不支持时降级为限频同步路径；小窗失败不影响主取景。
-    private data class PendingThumbnail(val fence: Long, val front: Boolean, val rotation: Int)
+    private data class PendingThumbnail(val fence: Long, val front: Boolean, val rotation: Int, val started: Long)
     private val thumbBytes = FilterFrames.SIDE * FilterFrames.SIDE * 4
     private var thumbPbo = 0
     private var pendingThumb: PendingThumbnail? = null
-    private var asyncThumb = true
+    private val readback = ThumbnailReadback()
     private var thumbnailEnabled = true
     private val syncThumb by lazy { ByteBuffer.allocateDirect(thumbBytes) }
 
@@ -316,12 +330,20 @@ private class LutRenderer(private val video: Boolean) {
         check(glGetError() == GL_NO_ERROR)
     }
 
-    private fun pollThumb(): IntArray? {
+    private fun pollThumb(rotation: Int, now: Long): IntArray? {
         val waiting = pendingThumb ?: return null
         when (glClientWaitSync(waiting.fence,0,0)) {
-            GL_TIMEOUT_EXPIRED -> return null
+            GL_TIMEOUT_EXPIRED -> {
+                check(now - waiting.started < 500L) { "thumbnail fence stalled" }
+                return null
+            }
             GL_ALREADY_SIGNALED, GL_CONDITION_SATISFIED -> Unit
             else -> error("thumbnail fence failed")
+        }
+        if (waiting.rotation != rotation) {
+            glDeleteSync(waiting.fence)
+            pendingThumb = null
+            return null
         }
         glBindBuffer(GL_PIXEL_PACK_BUFFER,thumbPbo)
         val bytes = glMapBufferRange(GL_PIXEL_PACK_BUFFER,0,thumbBytes,GL_MAP_READ_BIT) as? ByteBuffer
@@ -329,9 +351,11 @@ private class LutRenderer(private val video: Boolean) {
         return try {
             FilterFrames.fromRgba(bytes, waiting.front, waiting.rotation)
         } finally {
-            glUnmapBuffer(GL_PIXEL_PACK_BUFFER)
+            val valid = glUnmapBuffer(GL_PIXEL_PACK_BUFFER)
             glDeleteSync(waiting.fence)
             pendingThumb = null
+            check(valid)
+            readback.success()
         }
     }
 
@@ -345,10 +369,12 @@ private class LutRenderer(private val video: Boolean) {
 
     fun thumbnail(name: Int, camera: FloatArray, size: android.util.Size, front: Boolean, rotation: Int): IntArray? {
         if (!thumbnailEnabled) return null
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!readback.allowed(now)) return null
+        current()
         try {
-            current()
-            if (asyncThumb) {
-                val pixels = pollThumb()
+            if (readback.async) {
+                val pixels = pollThumb(rotation,now)
                 if (pendingThumb != null) return null // GPU 忙，丢掉当前帧而不是等它
                 ensurePbo()
                 drawThumbnail(name,camera,size)
@@ -357,7 +383,7 @@ private class LutRenderer(private val video: Boolean) {
                 check(glGetError() == GL_NO_ERROR)
                 val fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0)
                 check(fence != 0L)
-                pendingThumb = PendingThumbnail(fence,front,rotation)
+                pendingThumb = PendingThumbnail(fence,front,rotation,now)
                 glFlush()
                 return pixels
             }
@@ -367,9 +393,9 @@ private class LutRenderer(private val video: Boolean) {
             check(glGetError() == GL_NO_ERROR)
             return FilterFrames.fromRgba(syncThumb,front,rotation)
         } catch (_: Exception) {
-            if (asyncThumb) {
+            if (readback.async) {
                 clearThumb()
-                asyncThumb = false
+                readback.failed(now)
             } else thumbnailEnabled = false
             return null
         } catch (_: OutOfMemoryError) {
@@ -390,17 +416,19 @@ private class LutRenderer(private val video: Boolean) {
 
     fun close() {
         if (display == EGL_NO_DISPLAY) return
-        if (eglGetCurrentContext() == context) {
-            if (buffer != EGL_NO_SURFACE) {
-                runCatching { current(); clearThumb() }
+        try {
+            if (context != EGL_NO_CONTEXT && eglGetCurrentContext() == context) {
+                if (buffer != EGL_NO_SURFACE) runCatching { current(); clearThumb() }
+                eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)
             }
-            eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)
+            if (buffer != EGL_NO_SURFACE) eglDestroySurface(display,buffer)
+            if (context != EGL_NO_CONTEXT) eglDestroyContext(display,context)
+        } finally {
+            lutDisplays.release(display)
+            display = EGL_NO_DISPLAY
+            uploaded = null
+            uploadBuffer = null
         }
-        if (buffer != EGL_NO_SURFACE) eglDestroySurface(display,buffer)
-        if (context != EGL_NO_CONTEXT) eglDestroyContext(display,context)
-        eglTerminate(display)
-        uploaded = null
-        uploadBuffer = null
     }
 
     companion object {

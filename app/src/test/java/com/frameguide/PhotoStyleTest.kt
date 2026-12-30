@@ -133,4 +133,37 @@ class PhotoStyleTest {
             folder.deleteRecursively()
         }
     }
+
+    @Test fun invalidCountsCancellationAndOomKeepTheActiveStyleAndLibrary() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val messages = mutableListOf<String>()
+        val state = ColorState(context,this) { messages += it }
+        val store = LutStore(context)
+        val initial = store.list()
+        suspend fun idle() {
+            withTimeout(10_000) { while (state.busy) yield() }
+            assertNull(state.extractionProgress)
+            assertEquals(initial.first().id,state.selected)
+            assertEquals(initial,store.list())
+        }
+        state.select(initial.first())
+        idle()
+        val uris = List(STYLE_PHOTO_LIMIT+1) { Uri.parse("content://test/$it") }
+        for (bad in listOf(emptyList(),uris)) {
+            state.extractStyle(bad,"无效") { throw AssertionError("unexpected decode") }
+            idle()
+            assertTrue(messages.last().contains("请选择"))
+        }
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        state.extractStyle(uris.take(STYLE_PHOTO_LIMIT),"取消") {
+            started.complete(Unit)
+            kotlinx.coroutines.awaitCancellation()
+        }
+        withTimeout(10_000) { started.await() }
+        state.cancelExtraction()
+        idle()
+        state.extractStyle(uris.take(1),"内存不足") { throw OutOfMemoryError("simulated") }
+        idle()
+        assertTrue(messages.last().contains("内存不足"))
+    }
 }

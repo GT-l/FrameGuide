@@ -8,7 +8,7 @@ import androidx.compose.ui.unit.IntSize
 internal sealed interface Tray
 internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST, CAMERA }
 internal enum class Mode(val label: String) : Tray { FRAME("构图"), POSE("跟拍"), SCENE("复刻"), LENS("镜头") }
-internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, RECIPES, GEAR, ABOUT, FRAME, EDIT, DIAGNOSTICS }
+internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, RECIPES, GEAR, ABOUT, FRAME, EDIT, DIAGNOSTICS, RECOVERY }
 
 internal class Studio(private val message: (String) -> Unit = {}) {
     private fun zoomChanged() {
@@ -55,6 +55,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     var scene by mutableStateOf<Alignment?>(null)
     var locked by mutableStateOf(false)
     var showScore by mutableStateOf(false)
+    var showReferenceDetails by mutableStateOf(true)
     var showLevel by mutableStateOf(true)
     var level by mutableStateOf<Float?>(null)
     var tip by mutableStateOf(Tip("请让人物进入画面"))
@@ -72,7 +73,10 @@ internal class Studio(private val message: (String) -> Unit = {}) {
         private set
 
     val free get() = mode == Mode.FRAME && framing == Framing.FREE
-    val canShootNow get() = phase == CapturePhase.READY && seconds == 0 && ready && !saving && error.isEmpty()
+    val selfieHint get() = if (seconds == 0) null else missingForSelfie(current,
+        if (mode == Mode.POSE) mapped?.first else null)
+    val canShootNow get() = (mode != Mode.SCENE || (locked && scene?.matched == true)) &&
+        phase == CapturePhase.READY && seconds == 0 && ready && !saving && error.isEmpty()
 
     private fun clearReadiness() {
         readiness.clear()
@@ -113,6 +117,21 @@ internal class Studio(private val message: (String) -> Unit = {}) {
             else -> Layer.PHOTO
         }
         select(if (value == null) Mode.FRAME else Mode.POSE)
+    }
+
+    fun onTemplateDeleted(id: Long?) {
+        val active = templateId ?: return
+        if (active <= 0L || (id != null && active != id)) return
+        templateId = null
+        photo = null
+        template = null
+        history = emptyList()
+        layer = Layer.BONES
+        if (mode == Mode.POSE) {
+            cancel()
+            mode = Mode.FRAME
+            resetHint()
+        }
     }
 
     fun checkpoint() {
@@ -179,8 +198,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
             Mode.LENS -> Tip("")
         }
         tip = filter.update(raw, now)
-        val target = mapped?.first
-        val aligned = ready && !saving && error.isEmpty() && menu == null && !loading && raw.aligned
+        val aligned = selfieHint == null && ready && !saving && error.isEmpty() && menu == null && !loading && raw.aligned
         val anchors = when (mode) {
             Mode.FRAME -> pose.take(1)
             Mode.SCENE -> scene?.corners.orEmpty()
@@ -193,10 +211,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
             progress >= 1f -> CapturePhase.READY
             else -> CapturePhase.HOLD
         }
-        val eligible = aligned && tip.aligned &&
-            (mode != Mode.POSE || (target != null && listOf(15,16,27,28).all { i ->
-                target[i].confidence < .6f || pose[i].confidence >= .6f
-            }))
+        val eligible = aligned && tip.aligned
         if (countdown != null && !eligible) cancel()
         if (shutter.frame(pose, eligible, seconds, now)) {
             seconds = 0

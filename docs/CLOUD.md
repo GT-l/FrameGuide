@@ -1,6 +1,8 @@
 # 云端构建与交接
 
-正式流水线在 GitHub Actions 的 `.github/workflows/android.yml`。推送到 main 或在 main 上手动运行会按 `RELEASE_TAG`（当前 v0.3.5，须与 `v` + versionName 一致）检查标签。只有标签尚不存在时才创建 Release，已有版本保留原附件。若创建标签后上传中断，核对标签提交与工件来源后仅补传缺少的附件。其他分支手动运行只生成工件。发布前会检查 APK 输出元数据与 RELEASE_TAG 是否一致。仅验证开发进度时，在独立云工作区运行同一构建脚本。发布前需确认授权，并同步版本号、versionCode、工作流标签与发布说明。发布说明从 docs/releases/ 下与标签同名的 Markdown 文件读取。图标和 SHA256SUMS 随 APK 一同发布。更新检查依赖固定附件名 `frameguide-release.apk`。
+当前内部自测版为 v0.3.6，版本代码 9。推送到 main 或在 main 上手动运行 `.github/workflows/android.yml` 会构建自测 APK 并尝试创建同名 GitHub Release。其他分支手动运行只生成工件。拉取请求由 `review.yml` 只读验证，不接触签名凭据，也不发布。
+
+发布前同步修改 `app/build.gradle` 的 versionName、versionCode、工作流的 RELEASE_TAG 和 `docs/releases/<标签>.md`。说明正文需包含完整标签及「版本代码 9」这样的实际版本代码。发布检查会读取 APK 元数据和已有版本标签，要求名称与代码都递增。已存在的标签指向其他提交时构建失败。同提交重跑仅在该 Release 为正式可见且三项附件均非空时保留原件。上传中断时核对标签提交与归档来源后仅补传缺失附件，禁止覆盖旧版。安装包固定名为 `frameguide-release.apk`，另附 `icon.png` 和 `SHA256SUMS`。
 
 ## 环境准备
 
@@ -17,15 +19,35 @@ bash scripts/setup-cloud.sh
 bash scripts/cloud-build.sh --offline clean
 ```
 
-第一次检查工具、补齐依赖并构建。第二次禁止 Gradle 联网解析依赖，清除已有构建输出后重建。两次都会校验 3 个模型的 SHA-256，执行 `:app:testDebugUnitTest` 和 `:app:assembleRelease`，随后检查签名、ZIP 4 字节与 16 KiB 页对齐（`zipalign -c -P 16 4`）、12 个 64 位原生库 ELF 加载段的 16 KB 对齐（`check-apk.py`）、包内模型一致性、压缩完整性和四项 Android 权限白名单（`CAMERA`、`RECORD_AUDIO`、`INTERNET`、`REQUEST_INSTALL_PACKAGES`）。
+首次准备依赖并构建，第二次清除输出后离线重建。脚本仅接受 `clean`、`--offline`、`--rerun-tasks`、`--stacktrace` 和 `--max-workers=N`。例如资源较少时可执行 `bash scripts/cloud-build.sh --offline --max-workers=2 clean`。不接受排除任务、试运行或注入额外任务的参数。
+
+每次核对模型清单并执行 `:app:lintDebug`、`:app:testDebugUnitTest` 和 `:app:assembleRelease`。构建后验证 APK 签名与预期证书、ZIP 完整性和以下项目。
+
+- `zipalign -c -P 16 4` 检查未压缩条目。当前使用压缩原生库，脚本会逐项报告实际压缩数量、各 ABI 体积和 APK 总体积。解压后另查所有 ELF 的位数、架构和 PT_LOAD 对齐。arm64-v8a、x86_64 至少 16 KiB，armeabi-v7a、x86 至少 4 KiB。四种 ABI 都保留并检查核心视觉库。
+- `scripts/models.sha256`、源码 assets 和 APK 内全部 .task 文件必须一一对应，摘要相同，包内未压缩且数据起点按 4 字节对齐。新增模型须更新清单和 NOTICE。
+- 系统权限限定 CAMERA、RECORD_AUDIO、INTERNET、REQUEST_INSTALL_PACKAGES。另允许 AndroidX 生成的 `com.frameguide.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，同时检查其 signature 声明。其他命名空间和混合大小写权限同样检查。
+- 在 PR 与发布任务中，`python3 scripts/test-build.py` 和 `python3 scripts/test-performance.py` 验证门禁本身。
 
 |证据|位置|
 |---|---|
+|Android Lint|app/build/reports/lint-results-debug.html|
 |测试 XML|app/build/test-results/testDebugUnitTest/TEST-*.xml|
 |HTML 报告|app/build/reports/tests/testDebugUnitTest/index.html|
 |自用签名安装包|app/build/outputs/apk/release/app-release.apk|
 |APK SHA256 和权限|脚本末尾的输出|
 |Actions 归档|build-log-and-reports、frameguide-release-apk|
+
+## 签名边界和包体
+
+默认 `FRAMEGUIDE_SIGNING=internal`。仓库内公开自测签名只保证覆盖安装兼容性，任何持有该密钥的人都能生成同签名 APK。不要用于正式分发。私有签名与公开签名不能互相覆盖安装，切换前应确认模板和数据迁移方案。
+
+正式签名为独立的手动工作流 `private-signing.yml`，仅在 main 的 production 环境运行。由仓库所有者配置受保护环境及审批规则，并通过环境 Secrets 提供 `FRAMEGUIDE_PKCS12_BASE64`、`FRAMEGUIDE_STORE_PASSWORD`、`FRAMEGUIDE_KEY_ALIAS`、`FRAMEGUIDE_KEY_PASSWORD`，通过环境变量配置 `FRAMEGUIDE_CERT_SHA256`（不带冒号的 64 位十六进制证书摘要）。工作流显式选择 `FRAMEGUIDE_SIGNING=production`，在 runner 临时目录创建仅当前用户可读的密钥文件，传入 `FRAMEGUIDE_KEYSTORE`，退出时清理。配置缺失、证书不符或与自测证书相同时失败。该流程仅归档 APK 三天，不创建 Release，也不向公开更新渠道上传。仅在仓库访问权限满足成品分发要求时运行，公开仓库的工件可被他人下载。
+
+兼容版继续保留四种 ABI。可在独立工作区设 `FRAMEGUIDE_SHRINK=true` 试验 R8 与资源精简，保留规则在 `scripts/proguard-rules.pro`。此选项默认关闭，需实机回归 JNI、模型加载、Room 和序列化后再决定是否启用。未经验证不得宣称包体已经缩小。
+
+## T45 场景记录
+
+分别采集单人和无人场景，导出前分开记录。CSV 不包含人物标签，脚本依据操作者指定的场景判定。单人固定机位使用 `python3 scripts/check-performance.py person.csv --scene person --check-20min`，要求至少 1200 秒，加权分析帧率不低于 10 FPS，每个区间都有滚动 P95 且不超过 300 ms。另查 PSS 是否持续增长，窗口 FPS 不能代替实际预览帧率。无人桌面使用 `python3 scripts/check-performance.py empty.csv --scene empty`，只记录指标，不判定通过或失败。未注明场景时仅能汇总数据。
 
 ## 交接与恢复
 

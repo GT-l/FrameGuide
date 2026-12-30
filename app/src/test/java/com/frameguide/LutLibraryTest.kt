@@ -78,4 +78,32 @@ class LutLibraryTest {
         assertThrows(IllegalArgumentException::class.java) { store.add(file,"huge.cube") }
         assertTrue(store.list().all { it.builtIn })
     }
+
+    @Test fun titleAndFileNamesShareSanitizationAndCollisionHandling() {
+        val store = LutStore(context)
+        val added = mutableListOf<LutEntry>()
+        fun add(title: String): String {
+            val cube = sampleCube().replace("色卡",title)
+            val entry = store.add(cube.byteInputStream(),"Fi\u0001le.cube").first
+            added += entry
+            return entry.name
+        }
+        try {
+            assertEquals("清透 (2)",add(" 清\u202e透\u0007 "))
+            assertEquals("File",add("\u202e"))
+            assertEquals("file (2)",add("file"))
+            assertEquals(47,add("a".repeat(47)+"🌄").length)
+            assertEquals(48,add("a".repeat(47)+"🌄").length)
+        } finally { added.forEach(store::remove) }
+    }
+
+    @Test fun allocationFailureDuringCopyDoesNotLeaveAnOrphan() {
+        val folder = File(context.filesDir,"lut-library")
+        val before = folder.list().orEmpty().toSet()
+        val stream = object : java.io.InputStream() {
+            override fun read(): Int = throw OutOfMemoryError("simulated")
+        }
+        assertThrows(OutOfMemoryError::class.java) { LutStore(context).add(stream,"out.cube") }
+        assertEquals(before,folder.list().orEmpty().toSet())
+    }
 }

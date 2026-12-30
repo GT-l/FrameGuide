@@ -1,4 +1,4 @@
-FrameGuide 0.3.1 — third-party components
+FrameGuide 0.3.6 — third-party components
 
 AndroidX (CameraX, Compose, Room, Activity, Core, ExifInterface)
 https://developer.android.com/jetpack/androidx
@@ -6,27 +6,36 @@ Kotlin, kotlinx.coroutines and kotlinx.serialization
 https://github.com/Kotlin
 MediaPipe Tasks Vision 0.10.32
 https://github.com/google-ai-edge/mediapipe
+TensorFlow Lite (LiteRT), bundled through MediaPipe Tasks Vision for local inference
+Copyright The TensorFlow Authors
+https://github.com/tensorflow/tensorflow/tree/master/tensorflow/lite
+https://github.com/google-ai-edge/LiteRT
+https://github.com/google-ai-edge/LiteRT/blob/main/LICENSE
 OpenCV Android 4.13.0
 https://github.com/opencv/opencv/tree/4.13.0
 
 These projects use the Apache License 2.0. See Apache-2.0.txt.
 Third-party components included by upstream projects retain their own terms.
 
-Model: MediaPipe Pose Landmarker Lite float16 v1
-https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker
+Model: MediaPipe Pose Landmarker Lite float16 v1 (pose.task, unmodified)
+https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker#models
 https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
+SHA-256 59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a
+Pose model card: https://storage.googleapis.com/mediapipe-assets/Model%20Card%20BlazePose%20GHUM%203D.pdf
+MediaPipe license: https://github.com/google-ai-edge/mediapipe/blob/master/LICENSE
 
 Model: MediaPipe Hand Landmarker Full float16 v1 (unmodified)
 https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker#models
 https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
 https://huggingface.co/litert-community/MediaPipe-HandLandmarker-Full
 SHA-256 fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1
+
 Model: MediaPipe Face Landmarker float16 v1 (unmodified)
 https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker#models
 https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 https://huggingface.co/litert-community/MediaPipe-FaceLandmarker
 SHA-256 64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff
-The linked publisher model cards identify these exact SHA-256 bundles as Apache-2.0; the MediaPipe
+The linked hand and face publisher model cards identify these bundles as Apache-2.0. A MediaPipe
 repository collaborator also confirms models use Apache-2.0 except where separately identified:
 https://github.com/google-ai-edge/mediapipe/issues/6355
-See Apache-2.0.txt. Both models run on-device only for reference photo import.
+See Apache-2.0.txt. All three models run locally. Hand and face models are only used for reference imports.

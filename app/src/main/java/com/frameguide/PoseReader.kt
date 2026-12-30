@@ -36,9 +36,36 @@ internal fun Bitmap.thumbnail(): ByteArray {
     }
 }
 
+// Closing MPImage also releases the backing Bitmap. Keep both delegates inside one use block.
+internal inline fun <T> detectWithFallback(
+    bitmap: Bitmap, detect: (MPImage) -> T, retry: (MPImage, Throwable) -> T
+): T = BitmapImageBuilder(bitmap).build().use { image ->
+    try { detect(image) } catch (failure: Throwable) {
+        failure.checkRecoverable()
+        retry(image, failure)
+    }
+}
+
+/** Owned by the import dispatcher. Invalidate a failed model before trying another image. */
+internal class ModelSlot<T : AutoCloseable>(private val create: () -> T) {
+    private var current: T? = null
+    fun <R> run(detect: (T) -> R): R {
+        val detector = current ?: create().also { current = it }
+        try { return detect(detector) }
+        catch (failure: Throwable) {
+            close()
+            throw failure
+        }
+    }
+    fun close() {
+        val detector = current ?: return
+        current = null
+        runCatching { detector.close() }
+    }
+}
+
 class PoseReader(private val context: Context) {
     private fun create(reference: Boolean, video: Boolean = false, gpu: Boolean = false): PoseLandmarker {
-        check(!closed) { "PoseReader 已关闭" }
         val base = BaseOptions.builder().setModelAssetPath("pose.task")
         if (gpu) base.setDelegate(Delegate.GPU)
         val options = PoseLandmarker.PoseLandmarkerOptions.builder()
@@ -48,49 +75,44 @@ class PoseReader(private val context: Context) {
         return PoseLandmarker.createFromOptions(context, options)
     }
 
-    private val model = lazy { create(false) }
+    private val model = ModelSlot { create(false) }
+    private val referencePose = ModelSlot { create(true) }
+    private val referenceHands = ModelSlot {
+        val options = HandLandmarker.HandLandmarkerOptions.builder()
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand.task").build())
+            .setRunningMode(RunningMode.IMAGE).setNumHands(2).setMinHandDetectionConfidence(.45f)
+            .setMinHandPresenceConfidence(.45f).build()
+        HandLandmarker.createFromOptions(context, options)
+    }
+    private val referenceFace = ModelSlot {
+        val options = FaceLandmarker.FaceLandmarkerOptions.builder()
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("face.task").build())
+            .setRunningMode(RunningMode.IMAGE).setNumFaces(2).setMinFaceDetectionConfidence(.45f)
+            .setMinFacePresenceConfidence(.45f).setOutputFaceBlendshapes(true).build()
+        FaceLandmarker.createFromOptions(context, options)
+    }
 
     /** 相机帧专用：VIDEO 模式配合 GPU 委托；初始化失败或运行中异常都回退到 CPU。 */
+    @Volatile private var closed = false
+    private fun controllable(t: Throwable): Throwable {
+        t.checkRecoverable()
+        return if (t is Exception) t else IllegalStateException("姿态分析失败", t)
+    }
     private var stream: PoseLandmarker? = null
     private var streamGpu = false
     @Volatile private var gpuFallback = false
-    @Volatile private var closed = false
     private var lastStamp = 0L
 
     /** GPU 运行中失败并已回退到 CPU 时置位；调用方读一次后清除，用于提示用户。 */
     fun consumeGpuFallback(): Boolean = gpuFallback.also { gpuFallback = false }
 
-    private fun closeQuietly(instance: PoseLandmarker?) {
-        runCatching { instance?.close() }
-    }
-
-    /** 致命错误转为可控异常交给 PoseAnalyzer 处理，避免终止 CameraX 分析线程。 */
-    private fun controllable(t: Throwable): Throwable =
-        if (t is Exception) t else IllegalStateException("姿态分析失败", t)
-
     private fun ensureStream(): PoseLandmarker {
         stream?.let { return it }
-        val gpu = try {
-            create(false, video = true, gpu = true)
-        } catch (_: Throwable) {
-            // 部分设备的 GPU 委托初始化会抛 OOM / UnsatisfiedLinkError，静默回退 CPU。
-            null
-        }
-        if (gpu != null) {
-            stream = gpu
-            streamGpu = true
-            return gpu
-        }
-        val cpu = try {
-            create(false, video = true)
-        } catch (t: Throwable) {
-            closeQuietly(gpu)
-            throw controllable(t)
-        }
-        stream = cpu
-        streamGpu = false
-        gpuFallback = true
-        return cpu
+        val gpu = try { create(false, video = true, gpu = true) }
+        catch (failure: Throwable) { failure.checkRecoverable(); null }
+        val active = gpu ?: create(false, video = true)
+        streamGpu = gpu != null
+        return active.also { stream = it }
     }
 
     private fun PoseLandmarkerResult.poses() = landmarks().map { person ->
@@ -99,45 +121,41 @@ class PoseReader(private val context: Context) {
 
     @Synchronized fun read(bitmap: Bitmap): List<Joint> {
         check(!closed) { "PoseReader 已关闭" }
-        return BitmapImageBuilder(bitmap).build().use { model.value.detect(it).poses().firstOrNull().orEmpty() }
+        return BitmapImageBuilder(bitmap).build().use { model.run { detector -> detector.detect(it).poses().firstOrNull().orEmpty() } }
+
     }
 
     /** 时间戳必须递增。VIDEO 模式带跟踪，比逐帧 IMAGE 推理更省。 */
     @Synchronized fun readFrame(bitmap: Bitmap, timestampMs: Long): List<Joint> {
+        check(!closed) { "PoseReader 已关闭" }
         val stamp = maxOf(timestampMs, lastStamp + 1)
         lastStamp = stamp
-        fun detect(landmarker: PoseLandmarker) = BitmapImageBuilder(bitmap).build().use {
-            landmarker.detectForVideo(it, stamp).poses().firstOrNull().orEmpty()
-        }
-        return try {
-            detect(ensureStream())
-        } catch (t: Throwable) {
-            // 运行中 GPU 异常（含 OOM / UnsatisfiedLinkError）：先关失败实例再回退 CPU 一次。
-            val wasGpu = streamGpu
+        return detectWithFallback(bitmap, detect = { image ->
+            ensureStream().detectForVideo(image, stamp).poses().firstOrNull().orEmpty()
+        }, retry = { image, error ->
+            val retryCpu = streamGpu
             val failed = stream
             stream = null
             streamGpu = false
-            closeQuietly(failed)
-            if (!wasGpu || closed) throw controllable(t)
+            runCatching { failed?.close() }
+            if (!retryCpu) throw controllable(error)
             gpuFallback = true
-            val cpu = try {
-                create(false, video = true)
-            } catch (cpuFailure: Throwable) {
-                throw controllable(cpuFailure)
-            }
-            stream = cpu
+            val cpu = try { create(false, video = true) }
+            catch (failure: Throwable) { throw controllable(failure) }
             try {
-                detect(cpu)
-            } catch (detectFailure: Throwable) {
-                stream = null
-                closeQuietly(cpu)
-                throw controllable(detectFailure)
+                val result = cpu.detectForVideo(image, stamp).poses().firstOrNull().orEmpty()
+                stream = cpu
+                result
+            } catch (failure: Throwable) {
+                runCatching { cpu.close() }
+                throw controllable(failure)
             }
-        }
+        })
     }
 
     // ImageDecoder 按 EXIF 方向解码。只在导入时启用多人和分割，避免每帧产生掩膜。
     @Synchronized internal fun importReference(uri: Uri): Reference {
+        check(!closed) { "PoseReader 已关闭" }
         val src = ImageDecoder.createSource(context.contentResolver, uri)
         val photo = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -148,8 +166,7 @@ class PoseReader(private val context: Context) {
             Reference(photo, Template(photo.width, photo.height, joints, line), note)
         var singlePerson = true
         val basic = try {
-            val detector = create(true)
-            try {
+            referencePose.run { detector ->
                 BitmapImageBuilder(photo.copy(Bitmap.Config.ARGB_8888, false)).build().use {
                     val detection = detector.detect(it)
                     val masks = detection.segmentationMasks().orElse(emptyList())
@@ -164,10 +181,9 @@ class PoseReader(private val context: Context) {
                         masks.forEach { mask -> mask.close() }
                     }
                 }
-            } finally {
-                detector.close()
             }
-        } catch (_: Exception) {
+        } catch (failure: Throwable) {
+            failure.checkRecoverable()
             val joints = runCatching { read(photo.copy(Bitmap.Config.ARGB_8888, false)) }.getOrNull()
             result(joints.orEmpty(), emptyList(), if (joints.isNullOrEmpty()) "分析失败，可使用透明参考图" else "轮廓不可用，已切换到骨架")
         }
@@ -211,7 +227,8 @@ class PoseReader(private val context: Context) {
         // BitmapImageContainer.close recycles its source. Always hand the detector an owned copy.
         fun <T> withInput(rect: Rect, detect: (MPImage) -> T): T {
             val region = if (rect == full) photo else Bitmap.createBitmap(photo, rect.left, rect.top, rect.width(), rect.height())
-            val bitmap = try { region.copy(Bitmap.Config.ARGB_8888, false) } finally {
+            val bitmap = if (region !== photo && region.config == Bitmap.Config.ARGB_8888) region
+            else try { region.copy(Bitmap.Config.ARGB_8888, false) } finally {
                 if (region !== photo) region.recycle()
             }
             return try {
@@ -221,13 +238,8 @@ class PoseReader(private val context: Context) {
             }
         }
 
-        fun handBase() = BaseOptions.builder().setModelAssetPath("hand.task").build()
-        fun faceBase() = BaseOptions.builder().setModelAssetPath("face.task").build()
         if (pose.size == 33) runCatching {
-            val options = HandLandmarker.HandLandmarkerOptions.builder().setBaseOptions(handBase())
-                .setRunningMode(RunningMode.IMAGE).setNumHands(2).setMinHandDetectionConfidence(.45f)
-                .setMinHandPresenceConfidence(.45f).build()
-            HandLandmarker.createFromOptions(context, options).use { detector ->
+            referenceHands.run { detector ->
                 fun detect(rect: Rect) = withInput(rect) { image ->
                     detector.detect(image).landmarks().map { hand ->
                         hand.map { mapped(it.x(), it.y(), rect) }
@@ -255,10 +267,7 @@ class PoseReader(private val context: Context) {
             }
         }
         runCatching {
-            val options = FaceLandmarker.FaceLandmarkerOptions.builder().setBaseOptions(faceBase())
-                .setRunningMode(RunningMode.IMAGE).setNumFaces(2).setMinFaceDetectionConfidence(.45f)
-                .setMinFacePresenceConfidence(.45f).setOutputFaceBlendshapes(true).build()
-            FaceLandmarker.createFromOptions(context, options).use { detector ->
+            referenceFace.run { detector ->
                 fun detect(rect: Rect) = withInput(rect) { image ->
                     val result = detector.detect(image)
                     val blends = result.faceBlendshapes().orElse(emptyList())
@@ -286,12 +295,19 @@ class PoseReader(private val context: Context) {
         return extractContour(mask.width, mask.height, pixels)
     }
 
+    @Synchronized internal fun releaseReferences() {
+        model.close()
+        referencePose.close()
+        referenceHands.close()
+        referenceFace.close()
+    }
+
     @Synchronized fun close() {
         if (closed) return
         closed = true
-        if (model.isInitialized()) closeQuietly(model.value)
-        closeQuietly(stream)
-        stream = null
         streamGpu = false
+        releaseReferences()
+        runCatching { stream?.close() }
+        stream = null
     }
 }

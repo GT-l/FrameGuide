@@ -69,16 +69,29 @@ def report(path):
     return result
 
 
+def assess(result, scene, check):
+    # CSV has no person labels. The operator identifies the scene when exporting each run.
+    if not check or scene == "empty":
+        return "record-only"
+    if scene != "person":
+        raise ValueError("--check-20min requires --scene person or --scene empty")
+    if (result["sampled_seconds"] < 1200 or result["analysis_fps"] < 10 or
+            result["seconds_without_p95"] or result["worst_rolling_analysis_p95_ms"] > 300):
+        return "fail"
+    return "pass"
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", type=Path)
+    parser.add_argument("--scene", choices=("person", "empty"), help="Single person test or empty scene (record only)")
     parser.add_argument("--check-20min", action="store_true", help="Require 20 min, 10 analysis FPS, rolling P95 <= 300 ms")
     args = parser.parse_args()
     try:
         result = report(args.csv)
+        result.update(scene=args.scene, t45=assess(result, args.scene, args.check_20min))
     except (ValueError, TypeError, KeyError, OSError, csv.Error) as exc:
         sys.exit(f"Invalid diagnostics: {exc}")
     print(json.dumps(result, indent=2))
-    if args.check_20min and (result["sampled_seconds"] < 1200 or result["analysis_fps"] < 10 or
-                             result["seconds_without_p95"] or result["worst_rolling_analysis_p95_ms"] > 300):
+    if result["t45"] == "fail":
         sys.exit("Duration, analysis FPS or latency requirement not met")
