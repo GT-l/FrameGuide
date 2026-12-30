@@ -38,6 +38,7 @@ internal fun Bitmap.thumbnail(): ByteArray {
 
 class PoseReader(private val context: Context) {
     private fun create(reference: Boolean, video: Boolean = false, gpu: Boolean = false): PoseLandmarker {
+        check(!closed) { "PoseReader 已关闭" }
         val base = BaseOptions.builder().setModelAssetPath("pose.task")
         if (gpu) base.setDelegate(Delegate.GPU)
         val options = PoseLandmarker.PoseLandmarkerOptions.builder()
@@ -53,24 +54,53 @@ class PoseReader(private val context: Context) {
     private var stream: PoseLandmarker? = null
     private var streamGpu = false
     @Volatile private var gpuFallback = false
+    @Volatile private var closed = false
     private var lastStamp = 0L
 
     /** GPU 运行中失败并已回退到 CPU 时置位；调用方读一次后清除，用于提示用户。 */
     fun consumeGpuFallback(): Boolean = gpuFallback.also { gpuFallback = false }
 
+    private fun closeQuietly(instance: PoseLandmarker?) {
+        runCatching { instance?.close() }
+    }
+
+    /** 致命错误转为可控异常交给 PoseAnalyzer 处理，避免终止 CameraX 分析线程。 */
+    private fun controllable(t: Throwable): Throwable =
+        if (t is Exception) t else IllegalStateException("姿态分析失败", t)
+
     private fun ensureStream(): PoseLandmarker {
         stream?.let { return it }
-        val gpu = runCatching { create(false, video = true, gpu = true) }.getOrNull()
-        streamGpu = gpu != null
-        return (gpu ?: create(false, video = true)).also { stream = it }
+        val gpu = try {
+            create(false, video = true, gpu = true)
+        } catch (_: Throwable) {
+            // 部分设备的 GPU 委托初始化会抛 OOM / UnsatisfiedLinkError，静默回退 CPU。
+            null
+        }
+        if (gpu != null) {
+            stream = gpu
+            streamGpu = true
+            return gpu
+        }
+        val cpu = try {
+            create(false, video = true)
+        } catch (t: Throwable) {
+            closeQuietly(gpu)
+            throw controllable(t)
+        }
+        stream = cpu
+        streamGpu = false
+        gpuFallback = true
+        return cpu
     }
 
     private fun PoseLandmarkerResult.poses() = landmarks().map { person ->
         person.map { Joint(it.x(), it.y(), it.visibility().orElse(0f)) }
     }
 
-    @Synchronized fun read(bitmap: Bitmap): List<Joint> =
-        BitmapImageBuilder(bitmap).build().use { model.value.detect(it).poses().firstOrNull().orEmpty() }
+    @Synchronized fun read(bitmap: Bitmap): List<Joint> {
+        check(!closed) { "PoseReader 已关闭" }
+        return BitmapImageBuilder(bitmap).build().use { model.value.detect(it).poses().firstOrNull().orEmpty() }
+    }
 
     /** 时间戳必须递增。VIDEO 模式带跟踪，比逐帧 IMAGE 推理更省。 */
     @Synchronized fun readFrame(bitmap: Bitmap, timestampMs: Long): List<Joint> {
@@ -81,15 +111,28 @@ class PoseReader(private val context: Context) {
         }
         return try {
             detect(ensureStream())
-        } catch (e: Exception) {
-            // 运行中 GPU 异常：关掉当前实例，重建为 CPU 委托再试一次，避免姿势分析整体停摆。
-            if (!streamGpu) throw e
+        } catch (t: Throwable) {
+            // 运行中 GPU 异常（含 OOM / UnsatisfiedLinkError）：先关失败实例再回退 CPU 一次。
+            val wasGpu = streamGpu
             val failed = stream
             stream = null
             streamGpu = false
+            closeQuietly(failed)
+            if (!wasGpu || closed) throw controllable(t)
             gpuFallback = true
-            runCatching { failed?.close() }
-            detect(create(false, video = true).also { stream = it })
+            val cpu = try {
+                create(false, video = true)
+            } catch (cpuFailure: Throwable) {
+                throw controllable(cpuFailure)
+            }
+            stream = cpu
+            try {
+                detect(cpu)
+            } catch (detectFailure: Throwable) {
+                stream = null
+                closeQuietly(cpu)
+                throw controllable(detectFailure)
+            }
         }
     }
 
@@ -244,8 +287,11 @@ class PoseReader(private val context: Context) {
     }
 
     @Synchronized fun close() {
-        if (model.isInitialized()) model.value.close()
-        runCatching { stream?.close() }
+        if (closed) return
+        closed = true
+        if (model.isInitialized()) closeQuietly(model.value)
+        closeQuietly(stream)
         stream = null
+        streamGpu = false
     }
 }

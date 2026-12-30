@@ -24,7 +24,8 @@ import androidx.compose.ui.unit.*
 /** 工具区展开时只变换取景图层。相机、裁切框、手势共享稳定坐标，提示文字保留系统字号。 */
 @Composable internal fun FinderArea(
     modifier: Modifier, reserve: Dp, finder: @Composable BoxScope.() -> Unit,
-    hints: @Composable BoxScope.() -> Unit, controls: @Composable () -> Unit
+    hints: @Composable BoxScope.() -> Unit, controls: @Composable () -> Unit,
+    minHints: Dp = 0.dp
 ) {
     Layout(content = {
         Box(Modifier.fillMaxSize(),contentAlignment = Alignment.Center,content = finder)
@@ -34,7 +35,10 @@ import androidx.compose.ui.unit.*
         val width = bounds.maxWidth
         val height = bounds.maxHeight
         val fixed = (height-reserve.roundToPx()).coerceAtLeast(1)
-        val tools = children[2].measure(Constraints.fixedWidth(width).copy(maxHeight = height))
+        // 先给提示层留出最小高度，再测工具区：横屏托盘展开时由工具区让位，
+        // 避免引导提示、倒计时和「取消自动拍摄」被压到 0 高度而裁切或重叠。
+        val minRoom = minHints.roundToPx().coerceAtMost(height)
+        val tools = children[2].measure(Constraints.fixedWidth(width).copy(maxHeight = (height-minRoom).coerceAtLeast(0)))
         val room = (height-tools.height).coerceAtLeast(0)
         val view = children[0].measure(Constraints.fixed(width,fixed))
         val labels = children[1].measure(Constraints.fixed(width,room))
@@ -61,7 +65,7 @@ import androidx.compose.ui.unit.*
         Row(root,verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.fillMaxHeight().width(61.dp).verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.SpaceEvenly) { tools() }
-            FinderArea(Modifier.weight(1f).fillMaxHeight(),54.dp,finder,hints,tray)
+            FinderArea(Modifier.weight(1f).fillMaxHeight(),54.dp,finder,hints,tray,minHints = 240.dp)
             Column(Modifier.width(61.dp).verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally) { modes() }
             Column(Modifier.width(92.dp).fillMaxHeight(),horizontalAlignment = Alignment.CenterHorizontally,
@@ -71,14 +75,14 @@ import androidx.compose.ui.unit.*
         Column(root,horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().heightIn(min = 58.dp),horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically) { tools() }
-            FinderArea(Modifier.fillMaxWidth().weight(1f),104.dp,finder,hints) {
+            FinderArea(Modifier.fillMaxWidth().weight(1f),104.dp,finder,hints,controls = {
                 Column(Modifier.fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally) {
                     // 先给底部模式/倍率控件分配空间，再约束可滚动托盘，避免展开后末排被压缩。
                     Box(Modifier.weight(1f,fill = false),contentAlignment = Alignment.Center) { tray() }
                     Row(Modifier.widthIn(max = 440.dp).fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically) { modes() }
                 }
-            }
+            })
             Row(Modifier.widthIn(max = 470.dp).fillMaxWidth().height(100.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,verticalAlignment = Alignment.CenterVertically) { dock() }
         }

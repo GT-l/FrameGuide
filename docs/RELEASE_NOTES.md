@@ -1,5 +1,11 @@
 # FrameGuide 发布说明
 
+## v0.3.5 · 稳定性与无障碍修复
+
+[下载与变更](releases/v0.3.5.md) · [GitHub Release](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.5)
+
+修复横屏工具托盘遮挡提示、TalkBack 下「原色对比」卡死导致无法拍照，加固实况照片低内存结算与姿态分析 GPU 回退，并保证滤镜小窗旋转方向跨线程一致。版本代码 8；沿用公开自测签名，仅供内部自测、不可上架，且不可降级。真机性能与原厂相册实况识别仍待验收。
+
 ## v0.3.4 · 实况兼容、高清滤镜与参考细节
 
 [下载与变更](releases/v0.3.4.md) · [GitHub Release](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.4)

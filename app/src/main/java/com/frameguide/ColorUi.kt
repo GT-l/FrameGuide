@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.asImageBitmap
@@ -62,17 +63,28 @@ import kotlinx.coroutines.sync.withPermit
 
 @Composable private fun StrengthRow(state: ColorState, note: String?) {
     if (note != null) Note(note)
+    val comparing = state.comparing
+    val current by rememberUpdatedState(comparing)
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp),verticalAlignment = Alignment.CenterVertically) {
         Text("${(state.strength*100).roundToInt()}%",color = gold,fontSize = 14.sp)
         Slider(state.strength,{ state.strength = it },Modifier.weight(1f).padding(horizontal = 8.dp)
             .semantics { contentDescription = "调色强度" })
-        Text(if (state.comparing) "原色预览" else "按住对比",
+        Text(if (comparing) "原色预览" else "按住对比",
             Modifier.background(Color(0xff37383c),RoundedCornerShape(16.dp))
-                .semantics { onClick("切换原色对比") { state.comparing = !state.comparing; true } }
+                // 读屏双击只有 onClick 没有 release：用 Role.Switch 单一状态源显式切换；
+                // 指针按住只临时预览，松开恢复切换后的状态，避免两套逻辑互相打架。
+                .semantics(mergeDescendants = true) {
+                    role = Role.Switch
+                    toggleableState = ToggleableState(comparing)
+                    contentDescription = "原色对比"
+                    stateDescription = if (comparing) "已开启，显示原色预览" else "已关闭，显示调色效果"
+                    onClick("切换原色对比") { state.comparing = !comparing; true }
+                }
                 .pointerInput(state) {
                     detectTapGestures(onPress = {
+                        val restore = current
                         state.comparing = true
-                        try { tryAwaitRelease() } finally { state.comparing = false }
+                        try { tryAwaitRelease() } finally { state.comparing = restore }
                     })
                 }.padding(12.dp),color = Color.White,fontSize = 13.sp)
     }

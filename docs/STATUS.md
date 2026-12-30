@@ -1,5 +1,12 @@
 # 当前执行进度
 
+## v0.3.5 发版准备（2026-12-30）
+
+- 版本：`versionName` 0.3.5、`versionCode` 8，工作流 `RELEASE_TAG=v0.3.5`，新建 `docs/releases/v0.3.5.md`；`RELEASE_NOTES.md`、`CLOUD.md` 同步更新。基于 v0.3.4（基线 `84825478`，Release 资产 SHA-256 `4e0fe712…4b63c`）修复 P0-1 横屏托盘裁切、P0-2 TalkBack 按住对比卡死，以及 P1-7/P1-8/P1-9 稳定性问题。
+- 本轮仅完成本地版本与发布文档准备，未执行 git push、未触发远端发布；新包 SHA-256 待 CI 产出后由主理人核对并追加到本节及发布说明。
+- 发布说明已包含公开自测签名禁止上架、Room v2 不可降级与勿卸载、四项权限用途、本机处理不上传与离线手脸导入推理、模型许可归属与真机待验。上架前阻塞项（正式 keystore、隐私政策与 Play 数据安全表单等）留作团队内部待办。
+- 待办顺序：android-ui / android-runtime 完成修复 → 补回归测试并跑全量 `scripts/cloud-build.sh` → 真机复测（T78/T79、TalkBack、横屏）→ 推送 main 触发 CI 创建 v0.3.5 Release → 核对资产哈希与覆盖安装。
+
 ## v0.3.4 发版候选（2026-12-29）
 
 - 发版版本名称 0.3.4、versionCode 7，工作流 RELEASE_TAG 与 docs/releases/v0.3.4.md 配套。基于 v0.3.3 main 02150c8 的五项体验整改；已独立验证的开发包沿用版本号 0.3.3，详细记录见下。正式 APK 由本次 GitHub Actions 重新构建与校验，哈希以新 Release 的 SHA256SUMS 为准。

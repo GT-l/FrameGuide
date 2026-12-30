@@ -24,9 +24,10 @@ internal class PoseAnalyzer(
             val timestamp = image.imageInfo.timestamp
             val joints = detect(image)
             onFrame(FrameResult(timestamp, started, joints))
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             // 输出到 logcat（System.err），避免静默失败难以定位，同时停止反复初始化失败的模型。
-            e.printStackTrace()
+            // 包含 OOM / UnsatisfiedLinkError 等 Error，防止 CameraX 分析线程终止。
+            t.printStackTrace()
             // 停止反复初始化失败的模型，仍允许拍照，重试时创建新分析器。
             failed = true
             onFailure()

@@ -18,6 +18,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 // CameraX 在解绑后仍可归还输入 Surface。共享一个串行线程，最后一个输入归还时释放会话的 EGL 资源。
 private val glHandler by lazy { Handler(HandlerThread("FrameGuide-LUT").apply { start() }.looper) }
@@ -56,8 +57,9 @@ internal class LutPreview(initial: Grade, private val video: Boolean = false,
             stream.setDefaultBufferSize(request.resolution.width, request.resolution.height)
             val input = Surface(stream)
             surface = input
-            var rotation = 0
-            if (filters != null) request.setTransformationInfoListener(glExecutor) { rotation = it.rotationDegrees }
+            // 跨 glExecutor/frameHandler 发布，使用原子容器保证小窗读到的方向与相机变换一致。
+            val rotation = AtomicInteger(0)
+            if (filters != null) request.setTransformationInfoListener(glExecutor) { rotation.set(it.rotationDegrees) }
             val matrix = FloatArray(16)
             val queued = AtomicBoolean(false)
             var lastTimestamp = Long.MIN_VALUE
@@ -75,7 +77,7 @@ internal class LutPreview(initial: Grade, private val video: Boolean = false,
                         for ((output, window) in windows) gl.draw(output, window, name, matrix, snapshot, timestamp)
                         if (windows.isNotEmpty()) filters?.sample(this@LutPreview) {
                             // 小窗只是可选辅助，读回失败不能中断主取景/录像。
-                            gl.thumbnail(name, matrix, request.resolution, front, rotation)
+                            gl.thumbnail(name, matrix, request.resolution, front, rotation.get())
                         }
                     } catch (_: Exception) { fail() }
                     catch (_: OutOfMemoryError) { fail() }
