@@ -31,6 +31,9 @@ import androidx.lifecycle.LifecycleOwner
 import java.util.Locale
 import kotlin.math.roundToInt
 
+// The microphone is enabled on PendingRecording, never on a camera surface.
+internal fun ClipSpec.videoBinding() = copy(audio = false)
+
 internal enum class VideoTray : Tray { NONE, COLOR, SPEC }
 internal val videoRecordingBadge = Color(0xffa01629)
 
@@ -72,7 +75,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     grade: Grade?, name: String, zoom: CameraZoom, spec: ClipSpec, audioGranted: Boolean,
     onSpec: (ClipSpec) -> Unit, onFlip: () -> Unit, onAudio: () -> Unit,
     filters: FilterFrames? = null, colors: ColorState? = null,
-    recent: Recent? = null, onClip: (android.net.Uri) -> Unit = {}, review: () -> Unit = {},
+    recent: Recent? = null, captures: CaptureJournal = remember { CaptureJournal() }, review: () -> Unit = {},
     colorBar: @Composable (() -> Unit) -> Unit, exit: () -> Unit
 ) {
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -88,21 +91,23 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     LaunchedEffect(tray, colors) {
         if (tray == VideoTray.COLOR && colors != null && colors.entries.isEmpty()) colors.initialize()
     }
-    val recordingLook = remember(binding,front,lensKey,bypass,retry,zoom,spec,audioGranted) { RecordingLook() }
-    var effectBound by remember(binding,front,lensKey,bypass,retry,spec,audioGranted) { mutableStateOf(false) }
+    val config = spec.videoBinding()
+    val recordingLook = remember(binding,front,lensKey,bypass,retry,zoom,config,audioGranted) { RecordingLook() }
+    var effectBound by remember(binding,front,lensKey,bypass,retry,config,audioGranted) { mutableStateOf(false) }
     val wantsEffect = !bypass && (tray == VideoTray.COLOR || grade?.active == true)
     val preview = if (wantsEffect || effectBound) grade ?: passthrough.value else null
     SideEffect { if (wantsEffect) effectBound = true }
     val look = recordingLook.current(VideoLook(preview,name))
     val render = look.render
-    val session = remember(binding,front,lensKey,bypass,render != null,retry,zoom,spec,audioGranted) {
-        if (binding == null) null else VideoSession(owner,view,front,render,zoom,spec,audioGranted,filters,lensKey,history, onPublished = { onClip(it) }) {
+    val session = remember(binding,front,lensKey,bypass,render != null,retry,zoom,config,audioGranted) {
+        if (binding == null) null else VideoSession(owner,view,front,render,zoom,spec,audioGranted,filters,lensKey,history,captures) {
             Toast.makeText(view.context,it,Toast.LENGTH_SHORT).show()
         }
     }
     SideEffect {
         if (session?.clip?.busy != true) {
             recordingLook.clear()
+            session?.updateAudio(spec.audio)
             if (render != null) session?.updateGrade(render)
         }
     }
@@ -128,7 +133,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     val error = session?.error.orEmpty()
     BackHandler {
         when {
-            busy -> session?.stop()
+            session?.clip?.busy == true -> session.stop()
             tray != VideoTray.NONE -> tray = VideoTray.NONE
             else -> exit()
         }
@@ -138,6 +143,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     val label = clipLabel(phase,session?.clip?.seconds ?: 0L)
     val hint = when {
         error.isNotEmpty() -> error
+        !busy && captures.busy -> "正在保存上一次拍摄…"
         phase == ClipPhase.STARTING -> "正在启动…"
         phase == ClipPhase.RECORDING -> label.removePrefix("停止 ")
         phase == ClipPhase.FINISHING -> "正在保存视频…"
@@ -146,17 +152,19 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
         history.summary.isNotEmpty() -> "上次 · ${history.summary}"
         else -> "点红色按钮开始 · 切后台会结束录制"
     }
-    val canRecord = canUseRecorder(phase,session?.ready == true,zoom.pending,warning)
+    val canRecord = (busy || !captures.busy) && canUseRecorder(phase,session?.ready == true,zoom.pending,warning)
     CameraLayout(wide,
         tools = {
-            SymbolButton(Mark.BACK,"返回拍照",enabled = !busy,action = exit)
+            SymbolButton(Mark.BACK,"返回拍照",enabled = !busy,action = { if (session?.clip?.busy != true) exit() })
             val audio = audioGranted && (if (busy) session?.effective?.audio == true else spec.audio)
             SymbolButton(if (audio) Mark.MIC else Mark.SOUND_OFF,
                 if (audio) "关闭录音" else "开启录音", audio, enabled = !busy) {
+                if (session?.clip?.busy == true) return@SymbolButton
                 if (!audioGranted) onAudio()
                 else onSpec(spec.copy(audio = !audio))
             }
             SymbolButton(Mark.PALETTE,"色彩",active = tray == VideoTray.COLOR || look.active != null,enabled = !busy) {
+                if (session?.clip?.busy == true) return@SymbolButton
                 bypass = false
                 tray = if (tray == VideoTray.COLOR) VideoTray.NONE else VideoTray.COLOR
             }
@@ -196,7 +204,11 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             AnimatedTray(if (busy) VideoTray.NONE else tray) { current ->
                 when (current) {
                     VideoTray.COLOR -> if (!busy) colorBar { if (session?.clip?.busy != true) tray = VideoTray.NONE }
-                    VideoTray.SPEC -> VideoSpecPanel(spec,audioGranted,!busy,onSpec,onAudio) { diagnostics = true }
+                    VideoTray.SPEC -> VideoSpecPanel(spec,audioGranted,!busy,
+                        { if (session?.clip?.busy != true) onSpec(it) },
+                        { if (session?.clip?.busy != true) onAudio() }) {
+                        if (session?.clip?.busy != true) diagnostics = true
+                    }
                     VideoTray.NONE -> if (session?.ready == true && zoom.available &&
                         (phase == ClipPhase.IDLE || phase == ClipPhase.RECORDING)) ZoomBar(zoom)
                     else -> Unit
@@ -204,7 +216,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             }
         },
         dock = {
-            RecentButton(recent,!busy,review)
+            RecentButton(recent,!busy && !captures.busy,review)
             CaptureButton(canRecord,label,saving = phase == ClipPhase.FINISHING,video = true,
                 recording = busy,pulse = session?.clip?.seconds?.toInt() ?: 0) {
                 // 两指操作和读屏点击可能早于下一次重组，按下时再次核对实际状态及预览。

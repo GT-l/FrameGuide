@@ -90,4 +90,39 @@ class MediaRecoveryTest {
     @Test fun unrelatedFatalErrorsAreNotSilenced() {
         assertThrows(AssertionError::class.java) { AssertionError().checkRecoverable() }
     }
+
+    @Test fun expiredMotionSettingsAndOrphansAreClearedTogether() {
+        val root = directory.root
+        val source = directory.newFile("shot-ttl.jpg").apply { writeText("frame") }
+        val mp = directory.newFile("motion-ttl.jpg").apply { writeText("embedded") }
+        assertTrue(PendingPhotos.keep(root,source,Shot(FrameGeometry(),PhotoOutput.CROP),mp))
+        val held = PendingPhotos.list(root).single()
+        assertNotNull(PendingPhotos.motion(held))
+        val folder = held.parentFile!!
+        File(folder,"lost.jpg.motion").writeText("orphan")
+        File(folder,"lost.jpg.settings").writeText("orphan")
+        assertTrue(PendingPhotos.list(root,held.lastModified() + PendingPhotos.TTL).isEmpty())
+        assertTrue(folder.listFiles()!!.isEmpty())
+    }
+
+    @Test fun refusedMoveCopiesVerifiedBytesAndInterruptedCopiesNeverEnterRecovery() {
+        val shot = Shot(FrameGeometry(),PhotoOutput.CROP)
+        val normal = directory.newFile("shot-other-volume.jpg").apply { writeText("complete") }
+        val foreign = object : File(normal.path) {
+            override fun renameTo(dest: File) = false
+        }
+        assertTrue(PendingPhotos.keep(directory.root,foreign,shot))
+        val held = PendingPhotos.list(directory.root).single()
+        assertEquals("complete",held.readText())
+        PendingPhotos.resolve(held) {}
+        val short = directory.newFile("shot-short.jpg").apply { writeText("incomplete") }
+        val truncated = object : File(short.path) {
+            override fun renameTo(dest: File) = false
+            override fun length() = 1024L
+        }
+        assertFalse(PendingPhotos.keep(directory.root,truncated,shot))
+        assertTrue(short.isFile)
+        assertTrue(PendingPhotos.list(directory.root).isEmpty())
+        assertTrue(held.parentFile!!.listFiles()!!.isEmpty())
+    }
 }

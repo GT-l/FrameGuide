@@ -139,7 +139,7 @@ class VirtualCaptureTest {
         for (time in 100L..1100L step 100L) studio.updateAt(studio.mapped!!.first,time)
         assertEquals(Mode.POSE,studio.mode)
         take()
-        studio.saving = true
+        checkNotNull(studio.captures.begin())
         take()
         assertEquals(2,captured)
     }

@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.camera.view.PreviewView
@@ -38,6 +39,7 @@ import kotlinx.serialization.json.Json
 import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
+    private val captures by viewModels<CaptureJournal>()
     private val reader by lazy { PoseReader(applicationContext) }
     // Import uses its own CPU models and queue. It never waits for the live VIDEO detector's lock.
     private val importWorker = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
@@ -51,6 +53,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         getSharedPreferences("optics",MODE_PRIVATE).migratePhoneCalibration()
+        captures.restore(getSharedPreferences("recentCapture",MODE_PRIVATE))
         setContent {
             var motion by remember { mutableStateOf(motionEnabled(this)) }
             DisposableEffect(Unit) {
@@ -78,7 +81,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable private fun Finder() {
         val guidePrefs = remember { getSharedPreferences("finderControls", MODE_PRIVATE) }
-        val s = remember { Studio(::message).apply {
+        val s = remember { Studio(::message,captures).apply {
             chooseGuide(GuideChoice.entries.firstOrNull { it.name == guidePrefs.getString("guide",null) } ?: GuideChoice.AUTO)
             framing = Framing.entries.firstOrNull { it.name == guidePrefs.getString("grid",null) } ?: Framing.THIRD
             showLevel = guidePrefs.getBoolean("level",true)
@@ -142,33 +145,32 @@ class MainActivity : ComponentActivity() {
                 motionFormat = MotionFormat.restore(prefs.getString(MotionFormat.KEY, null))
             }
         }
-        val recentStore = remember { getSharedPreferences("recentCapture",MODE_PRIVATE) }
-        var recent by remember { mutableStateOf(recentStore.getString("uri",null)?.let {
-            Recent(Uri.parse(it),recentStore.getBoolean("video",false))
-        }) }
-        fun rememberRecent(item: Recent?) {
-            recent = item
-            recentStore.edit().putString("uri",item?.uri?.toString()).putBoolean("video",item?.video == true).apply()
-        }
+        val recent = captures.recent
+        var reviewing by remember { mutableStateOf(false) }
         fun reviewRecent() {
-            val item = recent ?: return
+            val item = captures.recent ?: return
+            val foreground = binding ?: return
+            if (reviewing || captures.busy) return
+            reviewing = true
             scope.launch {
-                val readable = withContext(Dispatchers.IO) {
-                    try {
-                        contentResolver.openAssetFileDescriptor(item.uri,"r")?.use { true } ?: false
-                    } catch (_: java.io.FileNotFoundException) { false }
-                    catch (_: SecurityException) { false }
-                    catch (_: java.io.IOException) { null }
-                }
-                if (recent != item) return@launch
-                when (readable) {
-                    true -> reviewMedia(item.uri,item.video) { rememberRecent(null) }
-                    false -> {
-                        rememberRecent(null)
-                        message("最近拍摄的文件已无法访问，请到系统相册查看")
+                try {
+                    val readable = withContext(Dispatchers.IO) {
+                        try {
+                            contentResolver.openAssetFileDescriptor(item.uri,"r")?.use { true } ?: false
+                        } catch (_: java.io.FileNotFoundException) { false }
+                        catch (_: SecurityException) { false }
+                        catch (_: Exception) { null }
                     }
-                    null -> message("暂时无法读取，请稍后再试")
-                }
+                    if (captures.recent != item || binding !== foreground || captures.busy) return@launch
+                    when (readable) {
+                        true -> reviewMedia(item.uri,item.video) { captures.forget(item) }
+                        false -> {
+                            captures.forget(item)
+                            message("最近拍摄的文件已无法访问，请到系统相册查看")
+                        }
+                        null -> message("暂时无法读取，请稍后再试")
+                    }
+                } finally { reviewing = false }
             }
         }
         var livePhoto by remember { mutableStateOf(false) }
@@ -218,10 +220,9 @@ class MainActivity : ComponentActivity() {
                         color.reset()
                         message("此设备暂时无法预览调色，已恢复原色拍摄")
                     },
-                    onPublished = { rememberRecent(Recent(it,false)) },
+                    captures = captures,
                     onCaptureTiming = captureLog::record,
                     onShutter = { shutterEvent++ },
-                    onSaving = { s.saving = it },
                     onAlignment = { s.scene = it }, onPose = s::update,
                     onTiming = { ms, shown, cost -> s.stats?.analysis(ms, shown, cost) },
                     onStatus = { ready, reason ->
@@ -419,7 +420,7 @@ class MainActivity : ComponentActivity() {
         if (video) {
             VideoFinder(this@MainActivity,videoView,binding,rotation,s.front,color.preview,color.name,s.zoom,
                 clipSpec,audioGranted,onSpec = { clipSpec = it },
-                onFlip = { s.disconnect(); s.front = !s.front },
+                onFlip = { s.front = !s.front },
                 onAudio = {
                     if (!microphoneBlocked) askAudio.launch(RECORD_AUDIO)
                     else {
@@ -428,7 +429,7 @@ class MainActivity : ComponentActivity() {
                             Uri.fromParts("package",packageName,null))) }
                     }
                 },
-                recent = recent, onClip = { rememberRecent(Recent(it,true)) }, review = ::reviewRecent,
+                recent = recent, captures = captures, review = ::reviewRecent,
                 filters = color.filters, colors = color, colorBar = { done -> VideoColorBar(color, done) }) { video = false }
             return
         }
@@ -469,7 +470,8 @@ class MainActivity : ComponentActivity() {
                 FinderTools(s,livePhoto,settingsFrame,quickFrame,::open,ratio = {
                     val show = !quickFrame
                     finishTools(); s.cancel(); quickFrame = show
-                },toggleLive = {
+                },toggleLive = toggle@{
+                    if (s.saving || s.loading) return@toggle
                     finishTools()
                     s.cancel()
                     if (!livePhoto && photoSpec.hdr) photoSpec = photoSpec.copy(hdr = false)
@@ -664,7 +666,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ModeKey("视频",false,unlocked && allowed) {
-                finishTools(); s.professional = false; s.disconnect(); video = true
+                if (!s.saving && allowed) { finishTools(); s.professional = false; video = true }
             }
         },dock = {
             RecentButton(recent,unlocked) { s.cancel(); reviewRecent() }
@@ -674,7 +676,7 @@ class MainActivity : ComponentActivity() {
             }
             if (wideDock) filterButton()
             DockShortcut(if (s.front) "切后置" else "切前置",Mark.FLIP,unlocked,s.front) {
-                s.disconnect(); s.front = !s.front
+                if (!s.saving) { s.front = !s.front }
             }
         })
         if (color.choosingReference) Panel("参考照片配色", { color.choosingReference = false }) {
@@ -726,7 +728,7 @@ class MainActivity : ComponentActivity() {
                 FrameOptions(settingsFrame,s.viewport,horizontal,openCustom,livePhoto,rig.companionVideo,photoSpec,::setFrame)
             }
             Menu.RECOVERY -> pending.firstOrNull()?.let { file ->
-                key(file) { RecoveryPanel(file, ::close, ::message) }
+                key(file) { RecoveryPanel(file, ::close, ::message, captures) }
             }
             Menu.TOOLS -> Panel("相机设置",::close) {
                 if (pending.isNotEmpty()) Group {

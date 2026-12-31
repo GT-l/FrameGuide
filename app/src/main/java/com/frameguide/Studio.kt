@@ -10,7 +10,7 @@ internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST, CAMERA, FORMAT, GRID
 internal enum class Mode(val label: String) : Tray { FRAME("照片"), POSE("参考拍摄"), SCENE("锁定背景"), LENS("镜头模拟") }
 internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, RECIPES, GEAR, ABOUT, FRAME, EDIT, DIAGNOSTICS, RECOVERY }
 
-internal class Studio(private val message: (String) -> Unit = {}) {
+internal class Studio(private val message: (String) -> Unit = {}, val captures: CaptureJournal = CaptureJournal()) {
     private fun zoomChanged() {
         cancel()
         if (locked) {
@@ -88,7 +88,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     }
     var front by mutableStateOf(false)
     var ready by mutableStateOf(false)
-    var saving by mutableStateOf(false)
+    val saving get() = captures.busy
     var error by mutableStateOf("")
     var loading by mutableStateOf(false)
     var current by mutableStateOf(emptyList<Joint>())
@@ -224,7 +224,6 @@ internal class Studio(private val message: (String) -> Unit = {}) {
         session?.close()
         session = null
         ready = false
-        saving = false
         locked = false
         scene = null
         current = emptyList()

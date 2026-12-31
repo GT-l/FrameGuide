@@ -78,4 +78,17 @@ class VideoTest {
         assertEquals("video/mp4",values.getAsString(MediaStore.Video.Media.MIME_TYPE))
         assertEquals("Movies/FrameGuide",values.getAsString(MediaStore.Video.Media.RELATIVE_PATH))
     }
+
+    @Test fun microphoneToggleKeepsSurfaceConfigurationAndRecoveryLabelsRequireEvidence() {
+        val spec = ClipSpec(ClipQuality.UHD,60,true)
+        assertEquals(spec.videoBinding(),spec.copy(audio = true).videoBinding())
+        assertNotEquals(spec.videoBinding(),spec.copy(fps = 30).videoBinding())
+        assertNotEquals(spec.videoBinding(),spec.copy(stabilization = false).videoBinding())
+        for (code in listOf(Finalize.ERROR_INSUFFICIENT_STORAGE,Finalize.ERROR_SOURCE_INACTIVE)) {
+            assertTrue(verifiedResult(code,true).contains("部分视频"))
+            assertFalse(verifiedResult(code,false).contains("保留"))
+        }
+        assertFalse(verifiedResult(Finalize.ERROR_NONE,false).contains("已保存"))
+        assertFalse(verifiedResult(Finalize.ERROR_NO_VALID_DATA,true).contains("保留"))
+    }
 }

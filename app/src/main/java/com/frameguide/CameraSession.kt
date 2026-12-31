@@ -37,7 +37,6 @@ import androidx.camera.video.Recorder
 import androidx.camera.video.VideoCapture
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.core.view.doOnLayout
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
@@ -61,8 +60,7 @@ internal class CameraSession(
     private val onPreviewFailure: () -> Unit,
     private val onCaptureTiming: (String) -> Unit,
     private val onShutter: () -> Unit,
-    private val onPublished: (android.net.Uri) -> Unit,
-    private val onSaving: (Boolean) -> Unit,
+    private val captures: CaptureJournal,
     private val onAlignment: (Alignment?) -> Unit,
     private val onTiming: (Long, Boolean, AnalysisCost) -> Unit,
     private val onPose: (List<Joint>) -> Unit,
@@ -167,6 +165,12 @@ internal class CameraSession(
     private var closed = false
     private var ready = false
     private var saving = false
+    private var pendingShot: Long? = null
+    // Unbind normally delivers cancellation. Release only this ticket if a driver loses the callback.
+    private val abandoned = Runnable {
+        pendingShot?.let { captures.finish(it) }
+        pendingShot = null
+    }
     @Volatile private var tracker: SceneTracker? = null
 
     fun lockBackground(lock: Boolean, geometry: FrameGeometry) {
@@ -176,39 +180,66 @@ internal class CameraSession(
         onAlignment(null)
     }
     private var analysisError = ""
+    private val binding = PreviewBinding(view,owner)
+    private val timeout = Runnable {
+        if (!closed && !ready) connectionFailed("取景连接超时，请重试或切换镜头")
+    }
+    private var device: CameraState? = null
+    private var streaming = false
+    private val stream = Observer<PreviewView.StreamState> {
+        streaming = it == PreviewView.StreamState.STREAMING
+        updateReady()
+    }
     private val observer = Observer<CameraState> { state ->
-        ready = state.type == CameraState.Type.OPEN && state.error == null
+        device = state
+        updateReady()
+    }
+
+    private fun updateReady() {
+        if (closed) return
+        val state = device
+        val wasReady = ready
+        ready = streaming && state?.type == CameraState.Type.OPEN && state.error == null
+        if (ready) handler.removeCallbacks(timeout)
+        else if (wasReady) handler.postDelayed(timeout,12_000)
         liveBuffer?.setRunning(ready)
-        if (!ready) {
+        if (!ready && wasReady) {
             handler.removeCallbacks(clearPose)
             clearPose.run()
         }
         onStatus(ready, when {
-            state.error != null -> "相机暂不可用，请关闭其他相机应用后重试"
-            state.type == CameraState.Type.PENDING_OPEN -> "等待相机可用，请关闭其他相机应用"
+            state?.error != null -> "相机暂不可用，请关闭其他相机应用后重试"
+            state?.type == CameraState.Type.PENDING_OPEN -> "等待相机可用，请关闭其他相机应用"
             ready -> analysisError
             else -> ""
         })
     }
 
+    private fun connectionFailed(reason: String) {
+        if (closed) return
+        close()
+        onStatus(false,reason)
+        if (lut != null) onPreviewFailure()
+    }
+
     fun start() {
-        val future = ProcessCameraProvider.getInstance(view.context)
+        if (closed) return
+        handler.postDelayed(timeout,12_000)
+        val failure = "无法连接相机，请检查权限后重试"
+        val future = try { ProcessCameraProvider.getInstance(view.context) }
+            catch (_: Exception) { connectionFailed(failure); return }
         future.addListener({
-            if (!closed) view.doOnLayout {
-                if (!closed) try {
-                    bind(future.get())
-                } catch (_: Exception) {
-                    close()
-                    if (lut != null) onPreviewFailure()
-                    else onStatus(false, "无法连接相机，请检查权限后重试")
-                }
+            binding.schedule {
+                try { bind(future.get()) }
+                catch (_: Exception) { connectionFailed(failure) }
             }
-        }, main)
+        },main)
     }
 
     private fun bind(cameraProvider: ProcessCameraProvider) {
         val base = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
         if (!cameraProvider.hasCamera(base)) {
+            handler.removeCallbacks(timeout)
             onStatus(false, "未找到此镜头，请切换相机")
             return
         }
@@ -334,6 +365,7 @@ internal class CameraSession(
         photoInfo.actual = ""
         photoInfo.liveStatus = if (live) "实况暂不可用" else ""
         for ((candidate, withVideo) in spec.plans(live)) {
+            val owned = mutableListOf<UseCase>(preview,analysis)
             try {
                 val cap = PhotoCapability.capture(candidate, withVideo)
                 cap.targetRotation = rotation
@@ -343,6 +375,8 @@ internal class CameraSession(
                     .build() else null
                 val vid = rec?.let { VideoCapture.Builder(it)
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY).build().apply { targetRotation = rotation } }
+                owned.add(cap)
+                if (vid != null) owned.add(vid)
                 val group = UseCaseGroup.Builder()
                     .setViewPort(checkNotNull(view.viewPort))
                     .addUseCase(preview).addUseCase(analysis).addUseCase(cap)
@@ -367,7 +401,11 @@ internal class CameraSession(
                 if (live && !withVideo) message("当前组合不支持实况，拍摄静态照片")
                 break
             } catch (_: Exception) {
-                runCatching { cameraProvider.unbindAll() }
+                bound = null
+                capture = null
+                video = null
+                liveBuffer = null
+                runCatching { cameraProvider.unbind(*owned.toTypedArray()) }
             }
         }
         val camera = bound ?: throw IllegalStateException("相机绑定失败")
@@ -378,6 +416,7 @@ internal class CameraSession(
         }.getOrNull()
         detachRig = { detachPro?.invoke(); detach() }
         states = camera.cameraInfo.cameraState
+        view.previewStreamState.observe(owner,stream)
         states?.observe(owner, observer)
         photoInfo.actual = runCatching { capture?.resolutionInfo?.resolution }.getOrNull()
             ?.let { "${it.width}×${it.height}" } ?: ""
@@ -398,7 +437,13 @@ internal class CameraSession(
     }
 
     fun takePicture(shot: Shot) {
-        if (closed || !ready || saving) return
+        if (closed || !ready || saving || captures.busy ||
+            !owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+        if (view.context.checkSelfPermission(android.Manifest.permission.CAMERA) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            onStatus(false,"相机权限已失效，请重新授权")
+            return
+        }
         if (!view.context.getSystemService(PowerManager::class.java).isInteractive ||
             view.context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         val cap = capture ?: return
@@ -427,17 +472,18 @@ internal class CameraSession(
         val rawOut = raw?.let { ImageCapture.OutputFileOptions.Builder(it).setMetadata(metadata).build() }
         var rawSettled = raw == null
         var jpegSaved = false
+        val ticket = captures.begin() ?: run { file.delete(); raw?.delete(); return }
+        pendingShot = ticket
         saving = true
-        onSaving(true)
         fun finish(text: String) {
             file.delete()
             main.execute {
+                handler.removeCallbacks(abandoned)
+                pendingShot = null
                 saving = false
+                captures.finish(ticket)
                 timing.finish()?.let(onCaptureTiming)
-                if (!closed) {
-                    onSaving(false)
-                    message(text)
-                }
+                if (owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) message(text)
             }
         }
         val completed = AtomicBoolean()
@@ -464,7 +510,7 @@ internal class CameraSession(
                     if (measured != null) main.execute { photoInfo.lastCapture = measured }
                     text = publishCapture(context, file, shot, hdrCapture, live, media, companion) { uri ->
                         timing.published()
-                        main.execute { if (!closed) onPublished(uri) }
+                        main.execute { captures.publish(ticket,Recent(uri,false)) }
                     }
                     val diff = measured?.warning().orEmpty()
                     if (diff.isNotBlank()) text += " · 实测偏离设置：$diff"
@@ -484,7 +530,7 @@ internal class CameraSession(
             rawSettled = true
             val source = raw ?: return
             // 拷贝几十 MB 的 DNG 放到 IO 线程，不占用姿势分析线程。
-            Dispatchers.IO.asExecutor().execute {
+            io.execute {
                 val ok = runCatching { publishRaw(context.contentResolver, source) }.getOrDefault(false)
                 source.delete()
                 if (!ok) main.execute { if (!closed) message("RAW 保存失败") }
@@ -497,6 +543,8 @@ internal class CameraSession(
         }
         val segment = liveBuffer?.claim(file, ::publish, ::fail, rig.motionFormat.resolve())
         fun photoReady() {
+            handler.removeCallbacks(abandoned)
+            pendingShot = null
             if (jpegSaved) return
             jpegSaved = true
             timing.jpeg()
@@ -504,10 +552,10 @@ internal class CameraSession(
         }
         fun failed() {
             dropRaw()
-            // 两文件中若 RAW 写入失败但 JPEG 已是完整原件，仍应保存照片。
-            if (jpegSaved || (rawCapture && MotionPhoto.isCompleteJpeg(file))) {
+            // A late cancellation during unbind may arrive after the original has landed.
+            if (jpegSaved || MotionPhoto.isCompleteJpeg(file)) {
                 photoReady()
-                if (!closed) message("RAW 保存失败，已保留 JPEG")
+                if (rawCapture && !closed) message("RAW 写入失败，正在保存 JPEG")
             } else if (segment != null) segment.photo(false) else fail()
         }
         // CameraX 1.5.1 同时拍 RAW/JPEG 时待双文件处理完成后报告最终结果；
@@ -534,6 +582,10 @@ internal class CameraSession(
     fun close() {
         if (closed) return
         closed = true
+        binding.cancel()
+        handler.removeCallbacks(timeout)
+        view.previewStreamState.removeObserver(stream)
+        if (pendingShot != null) handler.postDelayed(abandoned,15_000)
         filters.disconnect(lut ?: this)
         liveBuffer?.setRunning(false)
         liveBuffer = null

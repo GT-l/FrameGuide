@@ -38,7 +38,9 @@ internal fun cadence(times: List<Long>): Cadence? {
 internal fun samplePositions(durationUs: Long): List<Long> =
     if (durationUs < 12_000_000) listOf(0L) else listOf(0L,durationUs / 2,durationUs - 4_000_000)
 
-internal fun checkTracks(context: Context, uri: Uri, target: Int, sound: Boolean): String = runCatching {
+internal data class TrackReport(val hasVideoSample: Boolean, val timing: String)
+
+internal fun checkTracks(context: Context, uri: Uri, target: Int, sound: Boolean): TrackReport = runCatching {
     val reader = MediaExtractor()
     try {
         reader.setDataSource(context,uri,null)
@@ -53,7 +55,7 @@ internal fun checkTracks(context: Context, uri: Uri, target: Int, sound: Boolean
                 try {
                     reader.seekTo(0,MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                     val first = reader.sampleTime
-                    if (first < 0L || reader.sampleTrackIndex != i) return null
+                    if (first < 0L || reader.sampleTrackIndex != i || reader.sampleSize <= 0) return null
                     if (prefix == "video/") {
                         lines += "$mime · PTS 抽样"
                         var previous = -1L
@@ -77,7 +79,7 @@ internal fun checkTracks(context: Context, uri: Uri, target: Int, sound: Boolean
         }
         val video = span("video/")
         if (video == null) lines += "帧时序未知"
-        if (sound) lines += trackWarning(video,span("audio/"))
-        lines.filter { it.isNotBlank() }.joinToString("\n")
+        if (sound) lines += trackWarning(video,runCatching { span("audio/") }.getOrNull())
+        TrackReport(video != null,lines.filter { it.isNotBlank() }.joinToString("\n"))
     } finally { reader.release() }
-}.getOrDefault("轨道时序未知")
+}.getOrDefault(TrackReport(false,"轨道时序未知"))

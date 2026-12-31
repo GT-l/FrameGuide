@@ -12,13 +12,37 @@ internal object PendingPhotos {
     val changes = MutableStateFlow(0)
     private fun directory(root: File) = File(root, "pending-photos")
     private fun settings(file: File) = File(file.parentFile, file.name + ".settings")
+    private fun motionFile(file: File) = File(file.parentFile,file.name + ".motion")
+    fun motion(file: File) = motionFile(file).takeIf { it.isFile && it.length() > 0 }
     private val active = mutableSetOf<File>()
 
-    @Synchronized fun keep(root: File, source: File, shot: Shot): Boolean {
+    // Prefer a zero-copy rename even when almost full. Across volumes, expose only a finished copy.
+    private fun transfer(source: File, dest: File): Boolean {
+        if (!source.isFile || dest.exists()) return false
+        if (source.renameTo(dest)) return true
+        val part = File(dest.parentFile,dest.name + ".part")
+        return try {
+            val size = source.length()
+            source.inputStream().use { input ->
+                part.outputStream().use { out ->
+                    check(input.copyTo(out,64 * 1024) == size)
+                    out.fd.sync()
+                }
+            }
+            check(part.length() == size && !dest.exists() && part.renameTo(dest))
+            runCatching { source.delete() }
+            true
+        } catch (_: Exception) { false }
+        finally { part.delete() }
+    }
+
+    @Synchronized fun keep(root: File, source: File, shot: Shot, motion: File? = null): Boolean {
         val dir = directory(root)
         dir.mkdirs()
         val file = File(dir, source.name)
-        if (file.exists() || !source.renameTo(file)) return false
+        if (settings(file).exists() || motionFile(file).exists() || !transfer(source,file)) return false
+        // Move the assembled container without a second copy. Failure still leaves the static original.
+        if (motion != null) runCatching { transfer(motion,motionFile(file)) }
         // If storage is full the complete original still requires explicit consent to publish.
         val spec = settings(file)
         try {
@@ -68,7 +92,11 @@ internal object PendingPhotos {
 
     @Synchronized fun list(root: File, now: Long = System.currentTimeMillis()): List<File> {
         val files = directory(root).listFiles().orEmpty()
-        return files.filter { it.extension == "jpg" && !it.name.startsWith("crop-") }.filter {
+        files.filter { it.isFile && it.extension == "part" }.forEach { it.delete() }
+        files.filter { it.extension == "motion" || it.extension == "settings" }.forEach {
+            if (it.isFile && !File(it.parentFile,it.nameWithoutExtension).exists()) it.delete()
+        }
+        return files.filter { it.isFile && it.extension == "jpg" && !it.name.startsWith("crop-") }.filter {
             val expired = now - it.lastModified() >= TTL
             if (expired && it !in active) runCatching { remove(it) }
             !expired
@@ -78,6 +106,7 @@ internal object PendingPhotos {
     private fun remove(file: File) {
         check(!file.exists() || file.delete())
         settings(file).delete()
+        motionFile(file).delete()
     }
 
     fun resolve(file: File, action: () -> Unit) {

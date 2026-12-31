@@ -155,4 +155,50 @@ class ReviewRegressionTest {
         detach()
         assertNull(rig.focusMark)
     }
+
+    @Test fun cameraRebindDoesNotUnlockAStillBeingSaved() {
+        val studio = Studio().apply { ready = true }
+        var accepted = 0
+        var ticket = 0L
+        fun press() = studio.manualShot { accepted++; ticket = checkNotNull(studio.captures.begin()) }
+        press()
+        repeat(25) {
+            studio.disconnect()
+            studio.ready = true
+            press()
+        }
+        assertEquals(1,accepted)
+        studio.captures.finish(ticket)
+        press()
+        assertEquals(2,accepted)
+    }
+
+    @Test fun failedMotionWriteNeverSilentlyReplacesCropWithFullStaticFrame() {
+        var written: PhotoOutput? = null
+        val media = LiveMedia(File("motion.jpg"), File("movie.mp4"))
+        val status = savePhoto(crop,false,true,media,false,
+            publish = { shot,motion ->
+                if (motion != null) throw IOException("media store rejected motion")
+                written = shot.output
+                1
+            }, saveVideo = { error("no companion requested") }, recover = { false })
+        assertEquals(PhotoOutput.CROP,written)
+        assertTrue(status.contains("静态"))
+        assertFalse(status.contains("已保留原图"))
+    }
+
+    @Test fun failedSingleOriginalDoesNotAttemptTheExactSameWriteTwice() {
+        var attempts = 0
+        val status = savePhoto(crop.copy(output = PhotoOutput.ORIGINAL),false,false,null,false,
+            publish = { _,_ -> attempts++; throw IOException("full") },
+            saveVideo = { false },recover = { true })
+        assertEquals(1,attempts)
+        assertTrue(status.contains("暂存"))
+    }
+
+    @Test fun pendingListExcludesDirectories() {
+        val folder = dir.newFolder("pending-photos")
+        File(folder,"shot-folder.jpg").mkdir()
+        assertTrue(PendingPhotos.list(dir.root).isEmpty())
+    }
 }

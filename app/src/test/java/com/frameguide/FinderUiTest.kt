@@ -110,6 +110,91 @@ abstract class FinderFixture {
 }
 
 class FinderModesTest : FinderFixture() {
+    @Test fun pendingLayoutCannotBindAfterCancellationOrPause() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val view = android.view.View(activity)
+            val main = shadowOf(android.os.Looper.getMainLooper())
+            var calls = 0
+            repeat(50) {
+                val request = PreviewBinding(view,activity)
+                request.schedule { calls++ }
+                if (it % 2 == 0) main.idle()
+                request.cancel()
+                request.schedule { calls++ }
+            }
+            view.layout(0,0,360,480)
+            main.idle()
+            org.junit.Assert.assertEquals(0,calls)
+            val waiting = PreviewBinding(view,activity)
+            controller.pause()
+            waiting.schedule { calls++ }
+            main.idle()
+            controller.resume()
+            org.junit.Assert.assertEquals(0,calls)
+            val current = PreviewBinding(view,activity)
+            current.schedule { calls++ }
+            current.schedule { calls++ }
+            main.idle()
+            view.layout(0,0,480,360)
+            org.junit.Assert.assertEquals(1,calls)
+        }
+    }
+
+    @Test fun returningWithoutCameraPermissionPreservesModesAndShutterPosition() {
+        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.CAMERA)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            try {
+                ui.waitForIdle()
+                val shutter = button("拍照").fetchSemanticsNode().boundsInRoot
+                for (mode in listOf("景物","专业","照片")) {
+                    button(mode).performScrollTo().performClick()
+                    ui.waitForIdle()
+                    scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+                    scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+                    ui.waitForIdle()
+                    button(mode).assertIsSelected()
+                    button("视频").assertIsNotEnabled()
+                    button("开启相机").assertExists()
+                    org.junit.Assert.assertEquals(shutter,button("拍照").assertIsNotEnabled().fetchSemanticsNode().boundsInRoot)
+                }
+            } finally {
+                scenario.onActivity { it.setContentView(android.view.View(it)) }
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+            }
+        }
+    }
+
+    @Test fun recoveryFromFinderPublishesCommittedUriToRecentAndIgnoresCancelledDiscard() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = Robolectric.buildContentProvider(PublishedMediaTest.Store::class.java).create("media").get()
+        val source = java.io.File.createTempFile("shot-",".jpg",app.cacheDir).apply { writeText("private") }
+        check(PendingPhotos.keep(app.noBackupFilesDir,source,Shot(FrameGeometry(),PhotoOutput.ORIGINAL)))
+        launch {
+            waitForEnabled("丢弃照片")
+            button("丢弃照片").performScrollTo().performClick()
+            button("返回").performClick()
+            org.junit.Assert.assertTrue(store.done.isEmpty())
+            button("按拍摄时的设置重试").performScrollTo().performClick()
+            waitForEnabled("查看刚拍的照片")
+            org.junit.Assert.assertEquals(1,store.done.size)
+            org.junit.Assert.assertTrue(PendingPhotos.list(app.noBackupFilesDir).isEmpty())
+            org.junit.Assert.assertEquals(store.done.single().toString(),
+                app.getSharedPreferences("recentCapture",0).getString("uri",null))
+            button("查看刚拍的照片").performClick()
+            var viewed: android.content.Intent? = null
+            waitForUi(5000) {
+                viewed = shadowOf(app).nextStartedActivity
+                viewed != null
+            }
+            org.junit.Assert.assertEquals(android.content.Intent.ACTION_VIEW,viewed?.action)
+            org.junit.Assert.assertEquals(store.done.single(),viewed?.data)
+            org.junit.Assert.assertEquals("image/jpeg",viewed?.type)
+            org.junit.Assert.assertTrue(viewed!!.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        }
+    }
+
+
     @Test fun dockGridAndFilterReturnToSameMode() = launch {
         button("构图参考线").performClick()
         button("黄金分割").performScrollTo().performClick().assertIsSelected()
