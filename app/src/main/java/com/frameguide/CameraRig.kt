@@ -57,6 +57,7 @@ internal class CameraRig(
         private set
     var focusMark by mutableStateOf<FocusMark?>(null, referentialEqualityPolicy())
         private set
+    private var boundLens: String? = null
     private var token: Any? = null
     private var applyFlash: ((Int) -> Unit)? = null
     private var applyTorch: ((Boolean) -> Unit)? = null
@@ -74,7 +75,8 @@ internal class CameraRig(
         flash: (Int) -> Unit,
         torch: (Boolean) -> Unit,
         ev: (Int) -> Unit,
-        focus: (Float, Float) -> Boolean
+        focus: (Float, Float) -> Boolean,
+        lensId: String? = null
     ): () -> Unit {
         val mine = Any()
         token = mine
@@ -85,7 +87,9 @@ internal class CameraRig(
         applyTorch = torch
         applyEv = ev
         applyFocus = focus
-        this.ev = this.ev.coerceIn(limits.evRange)
+        // EV 索引和步长属于当前镜头，首次下发前就要清除旧镜头的补偿。
+        this.ev = if (boundLens != lensId) 0 else this.ev.coerceIn(limits.evRange)
+        boundLens = lensId
         if (!limits.hasFlash) { this.flash = FlashChoice.OFF; this.torch = false }
         push()
         return {
@@ -166,7 +170,7 @@ internal class CameraRig(
 
 /** 读取镜头能力并把当前设置推给 CameraX。返回解绑函数。 */
 internal fun CameraRig.bindTo(
-    camera: Camera, capture: ImageCapture, view: PreviewView, main: Executor
+    camera: Camera, capture: ImageCapture, view: PreviewView, main: Executor, lensId: String?
 ): () -> Unit {
     val info = camera.cameraInfo
     val state = info.exposureState
@@ -182,6 +186,7 @@ internal fun CameraRig.bindTo(
     var evRequest = 0
     val detach = attach(
         RigLimits(info.hasFlashUnit(), range, step, canFocus),
+        lensId = lensId,
         flash = { capture.flashMode = it },
         torch = { on -> camera.cameraControl.enableTorch(on) },
         ev = { requested ->

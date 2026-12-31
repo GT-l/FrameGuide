@@ -21,6 +21,35 @@ class CameraRigTest {
             focusResult
         })
 
+    @Test fun lensSwitchResetsEvBeforeFirstRequestButRebindingKeepsIt() {
+        val rig = CameraRig()
+        fun bind(id: String, range: IntRange, step: Float) =
+            rig.attach(RigLimits(evRange = range, evStep = step), {}, {}, { evs += it }, { _, _ -> true }, id)
+
+        val rear = bind("rear", -6..6, .5f)
+        rig.adjustEv(4)
+        rear()
+        evs.clear()
+        bind("rear", -3..3, .5f).invoke()
+        assertEquals(listOf(3), evs)
+        evs.clear()
+        val tele = bind("tele", -6..6, 1f/3)
+        assertEquals(listOf(0), evs)
+        rig.adjustEv(-2)
+        tele()
+        evs.clear()
+        val front = bind("front", -3..3, .5f)
+        assertEquals(listOf(0), evs)
+        rig.adjustEv(1)
+        rig.pro.reset()
+        assertEquals(0, rig.ev)
+        front()
+        evs.clear()
+        bind("front", 0..0, 0f).invoke()
+        assertFalse(rig.evSupported)
+        assertEquals(listOf(0), evs)
+    }
+
     @Test fun attachPushesCurrentStateAndDetachStopsUpdates() {
         val rig = CameraRig(message = { messages += it })
         val detach = attach(rig, RigLimits(true, -2..2, .5f, true))

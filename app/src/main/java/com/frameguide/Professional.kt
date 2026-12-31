@@ -164,7 +164,6 @@ internal class ProControl(private val rig: CameraRig) {
         }
         // Rebinding the GPU pipeline must not silently discard manual settings.
         if (previousLens == id && previousValues != SensorValues()) change(previousValues)
-        else if (previousLens != null && previousLens != id) rig.adjustEv(0)
         previousLens = null
         previousValues = SensorValues()
         return {

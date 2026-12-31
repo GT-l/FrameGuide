@@ -429,7 +429,7 @@ internal class CameraSession(
         val camera = bound ?: throw IllegalStateException("相机绑定失败")
         photoInfo.logicalId = PhotoCapability.cameraId(camera.cameraInfo)
         detachZoom = zoom.bind(camera,main) { zoomSettledMs = SystemClock.elapsedRealtime() }
-        val detach = rig.bindTo(camera, checkNotNull(capture), view, main)
+        val detach = rig.bindTo(camera, checkNotNull(capture), view, main, physicalId ?: photoInfo.logicalId)
         val detachPro = runCatching {
             rig.pro.attach(camera, view.context.getSystemService(android.hardware.camera2.CameraManager::class.java),photoInfo.effective.lens,main)
         }.getOrNull()
