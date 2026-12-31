@@ -51,7 +51,7 @@ internal class FoodProbe(private val app: Context) {
             bitmap.getPixel(box.x + box.width*(2*(i%4)+1)/8,box.y + box.height*(2*(i/4)+1)/8)
         }
         val old = previous
-        if (request != q || old == null || pixels.indices.count {
+        if (request !== q || old == null || pixels.indices.count {
                 abs((pixels[it] shr 8 and 255)-(old[it] shr 8 and 255)) > 42
             } >= 6) {
             votes = FoodEvidence()

@@ -73,4 +73,37 @@ class SubjectGuideTest {
             assertEquals("",s.tip.text)
         }
     }
+
+    @Test fun switchingToSceneryAndReferenceClearsOldPersonBeforeNextFrame() {
+        val s = camera()
+        for (t in 0L..1200L step 100L) s.updateAt(person,t)
+        assertTrue(s.portrait)
+        s.chooseGuide(GuideChoice.SCENERY)
+        assertTrue(s.current.isEmpty())
+        assertFalse(s.needsPose)
+        s.updateAt(person,1300)
+        assertTrue(s.current.isEmpty())
+        s.load(preset(false),null)
+        assertTrue(s.current.isEmpty())
+        assertFalse(s.coach)
+    }
+
+    @Test fun sceneryFoodAndProDoNotReplaceExplicitPhotoPreference() {
+        for (choice in listOf(GuideChoice.OFF,GuideChoice.PORTRAIT,GuideChoice.AUTO)) {
+            val s = camera()
+            s.chooseGuide(choice)
+            repeat(12) {
+                s.chooseGuide(GuideChoice.SCENERY)
+                s.food = true
+                assertTrue(s.coach)
+                assertFalse(s.portrait)
+                s.select(Mode.FRAME)
+                s.professional = true
+                assertFalse(s.coach || s.needsPose || s.food)
+                s.returnToPhoto()
+                assertEquals(choice,s.guide)
+                assertFalse(s.food || s.professional)
+            }
+        }
+    }
 }

@@ -5,15 +5,16 @@ import kotlin.math.*
 
 internal data class SceneRequest(val frame: FrameGeometry, val grid: Framing, val food: Boolean,
     val front: Boolean, val zoom: Float, val maxZoom: Float,
-    val autoFood: Boolean = true, val baseMm: Float? = null, val lenses: List<LensOption> = emptyList()) {
+    val autoFood: Boolean = true, val baseMm: Float? = null, val lenses: List<LensOption> = emptyList(),
+    val logicalId: String? = null, val minZoom: Float = 1f, val scenery: Boolean = false) {
     fun longer(target: Float): String? {
+        if (target !in minZoom..maxZoom || target <= zoom || !target.isFinite()) return null
         val mm = baseMm?.takeIf { it.isFinite() && it > 0 }
         if (mm != null) {
-            val lens = lenses.filter { it.key.startsWith("P:") && it.equivalent != null &&
+            val lens = lenses.filter { logicalId != null && it.key.startsWith("P:$logicalId:") && it.equivalent != null &&
                 it.equivalent/mm in target*.9f..target*1.15f }.minByOrNull { abs(it.equivalent!!-target*mm) }
             if (lens != null) return "试试等效 ${lens.equivalent!!.roundToInt()}mm 物理镜头"
         }
-        if (target > maxZoom) return null
         val eq = mm?.let { "约 ${(it*target).roundToInt()}mm 等效" }.orEmpty()
         return "试试 ${target.zoomLabel()}× ${eq}（可能数码裁切）"
     }
@@ -26,6 +27,7 @@ internal class LandscapeCoach {
     private var count = 0
     private var displayed = ""
     private var changed = -3000L
+    private var sampled: Long? = null
 
     fun observe(image: Bitmap, request: SceneRequest, now: Long): String {
         val box = request.frame.box(image.width,image.height)
@@ -44,11 +46,19 @@ internal class LandscapeCoach {
             displayed = ""
             changed = now-3000
         }
-        count = if (value == previous) count+1 else 1
+        if (sampled?.let { now-it !in 1..1000 } == true) {
+            count = 0
+            displayed = ""
+        }
+        sampled = now
+        if (value != previous) {
+            displayed = ""
+            count = 0
+        }
         previous = value
-        if (value.isEmpty() || value != displayed && count >= 4 && now-changed >= 2500) {
-            if (displayed != value) changed = now
+        if (value.isNotEmpty() && ++count >= 4 && displayed.isEmpty() && now-changed >= 2500) {
             displayed = value
+            changed = now
         }
         return displayed
     }
@@ -117,8 +127,8 @@ internal class LandscapeCoach {
                 val move = if (delta > 0) "略向下取景" else "略抬高镜头"
                 return "$move，让水平边缘靠近${q.grid.label}线"
             }
+            return ""
         }
-        if (guide != null && rows[horizon] >= 22 && rows.count { it >= 16 } == 1) return ""
         val converging = (12..22).filter { left[it]>0 && right[it]>0 && edges[it]<=6 }
         if (converging.size >= 8 && converging.zipWithNext().count { (a,b) ->
             left[b] <= left[a] && right[b] >= right[a]

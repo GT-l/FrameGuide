@@ -97,6 +97,7 @@ class ProRenderTest : FinderFixture() {
             }
         }
         val frame=ui.onNodeWithTag("frame").fetchSemanticsNode().boundsInRoot
+        val album=button("暂无拍摄记录").assertIsNotEnabled().fetchSemanticsNode().boundsInRoot
         val shutter=button("拍照").fetchSemanticsNode().boundsInRoot
         button("专业参数 EV").assertIsNotEnabled()
         shot("base")
@@ -121,6 +122,9 @@ class ProRenderTest : FinderFixture() {
         ui.waitForIdle()
         assertEquals(SimulatedDepth(1.4f),studio.depth)
         shot("depth")
+        assertEquals(frame,ui.onNodeWithTag("frame").fetchSemanticsNode().boundsInRoot)
+        assertEquals(shutter,button("拍照").fetchSemanticsNode().boundsInRoot)
+        assertEquals(album,button("暂无拍摄记录").fetchSemanticsNode().boundsInRoot)
         button("恢复自动").performScrollTo().performClick()
         ui.waitForIdle()
         assertNull(studio.depth)

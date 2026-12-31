@@ -49,7 +49,14 @@ internal class Studio(private val message: (String) -> Unit = {}, val captures: 
         Mode.LENS -> false
     }
 
+    private var photoGuide = GuideChoice.AUTO
+    fun returnToPhoto() {
+        if (guide == GuideChoice.SCENERY) chooseGuide(photoGuide)
+        select(Mode.FRAME)
+    }
+
     fun chooseGuide(choice: GuideChoice) {
+        if (choice != GuideChoice.SCENERY) photoGuide = choice
         professional = false
         autoFood = true
         food = false
@@ -154,7 +161,9 @@ internal class Studio(private val message: (String) -> Unit = {}, val captures: 
         menu = null
         resetHint()
     }
-    fun resetHint() {
+    fun resetHint(invalidate: Boolean = true) {
+        current = emptyList()
+        if (invalidate) session?.invalidateGuidance()
         clearReadiness()
         detector = SubjectGuide()
         subject = Subject.UNCERTAIN
@@ -237,12 +246,16 @@ internal class Studio(private val message: (String) -> Unit = {}, val captures: 
 
     internal fun updateAt(pose: List<Joint>, now: Long) {
         if (mode == Mode.POSE && !referenceVisible) return
-        current = pose
         if (lastFrameMs?.let { now-it >= FRAME_LIFETIME_MS } == true) {
             shutter.cancel()
-            resetHint()
+            resetHint(invalidate = false)
         }
         lastFrameMs = now
+        if (mode == Mode.FRAME && !needsPose) {
+            current = emptyList()
+            return
+        }
+        current = pose
         val level = level.takeIf { showLevel }
         if (mode == Mode.FRAME && !free && guide == GuideChoice.AUTO) {
             subject = detector.observe(pose, now)

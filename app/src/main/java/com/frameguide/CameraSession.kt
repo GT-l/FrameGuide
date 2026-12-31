@@ -78,6 +78,17 @@ internal class CameraSession(
     var foodDetected by androidx.compose.runtime.mutableStateOf(false)
         private set
     private var sceneCoach = LandscapeCoach()
+    private var lastScene: SceneRequest? = null
+    private var resetMs = -1L
+    private val expireAdvice = Runnable { advice = ""; foodDetected = false }
+    fun invalidateGuidance() {
+        resetMs = SystemClock.elapsedRealtime()
+        handler.removeCallbacks(clearPose)
+        handler.removeCallbacks(expireAdvice)
+        advice = ""
+        foodDetected = false
+        if (landscape != null) worker.execute { lastScene = null }
+    }
     @Volatile var landscape: SceneRequest? = null
         set(value) {
             if (field == value || closed) return
@@ -87,6 +98,7 @@ internal class CameraSession(
                     sceneCoach = LandscapeCoach()
                 }
             }
+            handler.removeCallbacks(expireAdvice)
             advice = ""
             foodDetected = false
             field = value
@@ -297,11 +309,17 @@ internal class CameraSession(
                 }
             }
             landscape?.takeIf { start >= nextScene }?.let { request ->
+                if (lastScene !== request) {
+                    lastScene = request
+                    sceneCoach = LandscapeCoach()
+                }
                 nextScene = start+300
                 val automatic = foodProbe.check(image,request,start,thermal < PowerManager.THERMAL_STATUS_MODERATE)
                 val tip = sceneCoach.observe(image,if (automatic) request.copy(food = true) else request,start)
                 main.execute {
-                    if (!closed && landscape === request) {
+                    if (!closed && ready && start > resetMs && landscape === request && SystemClock.elapsedRealtime()-start < FRAME_LIFETIME_MS) {
+                        handler.removeCallbacks(expireAdvice)
+                        if (tip.isNotEmpty() || automatic) handler.postDelayed(expireAdvice,1200)
                         foodDetected = automatic
                         advice = tip
                     }
@@ -409,6 +427,7 @@ internal class CameraSession(
             }
         }
         val camera = bound ?: throw IllegalStateException("相机绑定失败")
+        photoInfo.logicalId = PhotoCapability.cameraId(camera.cameraInfo)
         detachZoom = zoom.bind(camera,main) { zoomSettledMs = SystemClock.elapsedRealtime() }
         val detach = rig.bindTo(camera, checkNotNull(capture), view, main)
         val detachPro = runCatching {
@@ -425,7 +444,7 @@ internal class CameraSession(
     private fun deliver(frame: FrameResult, match: Pair<SceneTracker, Alignment>?, cost: AnalysisCost) {
         val now = SystemClock.elapsedRealtime()
         if (closed || !ready) return
-        val accepted = !zoom.pending && frame.startedMs > zoomSettledMs && gate.accept(frame, now)
+        val accepted = !zoom.pending && frame.startedMs > maxOf(zoomSettledMs,resetMs) && gate.accept(frame, now)
         onTiming(now-frame.startedMs, accepted, cost)
         if (!accepted) return
         if (match != null && match.first === tracker) onAlignment(match.second)
@@ -583,6 +602,7 @@ internal class CameraSession(
         if (closed) return
         closed = true
         binding.cancel()
+        handler.removeCallbacks(expireAdvice)
         handler.removeCallbacks(timeout)
         view.previewStreamState.removeObserver(stream)
         if (pendingShot != null) handler.postDelayed(abandoned,15_000)

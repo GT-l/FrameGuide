@@ -259,10 +259,11 @@ class MainActivity : ComponentActivity() {
         val geometry = settingsFrame.geometry(horizontal)
         val output = settingsFrame.output
         SideEffect {
-            s.session?.landscape = if (s.coach)
+            s.session?.landscape = if (s.coach && !s.zoom.pending)
                 SceneRequest(geometry,s.framing,s.food,s.front,s.zoom.ratio,s.zoom.range?.max ?: 1f,
                     s.autoFood,photoInfo.limits.lenses.find { it.key == photoInfo.effective.lens }?.equivalent
-                        ?: s.zoom.baseMm,photoInfo.limits.lenses) else null
+                        ?: s.zoom.baseMm,photoInfo.limits.lenses,
+                    photoInfo.logicalId,s.zoom.range?.min ?: 1f,s.scenery) else null
         }
         val depthReason = when {
             rig.pro.limits.variable() -> "使用物理光圈"
@@ -411,8 +412,7 @@ class MainActivity : ComponentActivity() {
         BackHandler(!video && tray !is Mode) { finishTools() }
         fun leavePro() {
             finishTools()
-            if (s.guide == GuideChoice.SCENERY) s.chooseGuide(GuideChoice.AUTO)
-            s.select(Mode.FRAME)
+            s.returnToPhoto()
         }
         BackHandler(s.professional && tray is Mode && s.menu==null) { leavePro() }
         BackHandler(s.seconds != 0) { s.cancel() }
@@ -649,8 +649,7 @@ class MainActivity : ComponentActivity() {
                         finishTools()
                         if (mode == Mode.POSE && (s.template == null || s.mode == Mode.POSE)) open(Menu.LIBRARY)
                         else {
-                            if (mode == Mode.FRAME && s.guide == GuideChoice.SCENERY) s.chooseGuide(GuideChoice.AUTO)
-                            s.select(mode)
+                            if (mode == Mode.FRAME) s.returnToPhoto() else s.select(mode)
                         }
                     }
                 }

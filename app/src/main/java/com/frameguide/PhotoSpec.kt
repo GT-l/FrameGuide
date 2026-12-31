@@ -57,6 +57,7 @@ internal data class PhotoLimits(
 /** 绑定后回填给界面：镜头支持哪些输出格式、有哪些镜头可选、实际输出分辨率。 */
 internal class PhotoInfo {
     var lastCapture by mutableStateOf<CaptureReport?>(null)
+    var logicalId by mutableStateOf<String?>(null)
     var limits by mutableStateOf(PhotoLimits())
     var effective by mutableStateOf(PhotoSpec())
     var liveStatus by mutableStateOf("")

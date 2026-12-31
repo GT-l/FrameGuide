@@ -42,4 +42,31 @@ class SensorTest {
         assertEquals("",advisor.stable(q.copy(frame = FrameGeometry(1f)),hint,1200))
         assertEquals("",advisor.suggest(horizon,q.copy(grid = Framing.FREE)))
     }
+
+    @Test fun contradictoryHorizonWithdrawsOldDirectionImmediately() {
+        val coach = LandscapeCoach()
+        val q = SceneRequest(FrameGeometry(),Framing.THIRD,false,false,1f,3f)
+        fun horizon(row: Int) = coach.suggest(IntArray(768) {
+            if (it/32 >= row) 0xaaaaaa else 0x222222
+        },q)
+        val up = horizon(4)
+        val down = horizon(11)
+        assertTrue(up.contains("抬高") && down.contains("向下"))
+        repeat(4) { coach.stable(q,up,it*300L) }
+        assertEquals("",coach.stable(q,down,1200))
+        for (t in 1500L..3300L step 300L) assertEquals("",coach.stable(q,down,t))
+        assertEquals(down,coach.stable(q,down,3400))
+    }
+
+    @Test fun samplesSeparatedByLongGapsCannotVoteTogether() {
+        val q = SceneRequest(FrameGeometry(),Framing.THIRD,false,false,1f,2f)
+        val coach = LandscapeCoach()
+        repeat(4) { assertEquals("",coach.stable(q,"建议",it*2000L)) }
+    }
+
+    @Test fun unavailableMagnificationCannotBeRescuedByUnrelatedPhysicalLens() {
+        val q = SceneRequest(FrameGeometry(),Framing.THIRD,false,false,1f,1f,
+            baseMm=24f,lenses=listOf(LensOption("P:9:2","",48f)))
+        assertNull(q.longer(2f))
+    }
 }

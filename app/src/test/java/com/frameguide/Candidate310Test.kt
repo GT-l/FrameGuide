@@ -38,10 +38,13 @@ class Candidate310Test {
     }
 
     @Test fun separatesOpticalFromPossibleCrop() {
-        val q = SceneRequest(FrameGeometry(),Framing.GOLDEN,false,false,1f,3f,baseMm=24f)
+        val q = SceneRequest(FrameGeometry(),Framing.GOLDEN,false,false,1f,3f,baseMm=24f,logicalId="0")
         assertTrue(q.longer(2f)!!.contains("可能数码"))
         assertTrue(q.copy(lenses=listOf(LensOption("P:0:2","",50f))).longer(2f)!!.contains("50mm 物理"))
         assertNull(q.copy(maxZoom=1f).longer(2f))
+        assertNull(q.copy(minZoom=2.5f).longer(2f))
+        assertNull(q.copy(zoom=2f).longer(2f))
+        assertTrue(q.copy(lenses=listOf(LensOption("P:1:2","",50f))).longer(2f)!!.contains("可能数码"))
     }
 
     @Test fun exactHighOrderToneSurvivesRecoveryAndOldSettings() {
