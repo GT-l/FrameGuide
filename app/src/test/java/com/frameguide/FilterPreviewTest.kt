@@ -18,6 +18,57 @@ import java.nio.ByteBuffer
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], manifest = Config.NONE)
 class FilterPreviewTest {
+    @Test fun zeroStrengthCompareAndResetPixels() = runBlocking {
+        val n = FilterFrames.SIDE
+        val source = IntArray(n*n) { i -> Color.rgb(i % n, i / n, 255 - i % n) }
+        val cube = CubeLut.preset("mono")
+        val state = kotlinx.coroutines.coroutineScope {
+            ColorState(org.robolectric.RuntimeEnvironment.getApplication(), this) { error(it) }.also {
+                it.select(LutEntry.make("mono","黑白","内置",cube))
+            }
+        }
+        val selected = requireNotNull(state.grade).lut
+        val worker = ThumbnailColorizer(selected)
+        fun pixels(bitmap: Bitmap) = IntArray(source.size).also {
+            try { bitmap.getPixels(it,0,n,0,0,n,n) } finally { bitmap.recycle() }
+        }
+        fun checkFrame(expectedPreview: IntArray, expectedPhoto: IntArray = expectedPreview) {
+            val live = state.preview
+            val tile = if (live == null) ThumbnailColorizer(null).tile(source,1f)
+                else (if (live.lut === selected) worker
+                    else ThumbnailColorizer(live.lut)).tile(source,live.strength,live.tone)
+            assertArrayEquals("thumbnail", expectedPreview, pixels(tile))
+            val image = Bitmap.createBitmap(source,n,n,Bitmap.Config.ARGB_8888)
+            val result = state.grade?.let { applyGrade(image,it) } ?: image
+            if (result !== image) image.recycle()
+            assertArrayEquals("photo", expectedPhoto, pixels(result))
+        }
+        val mono = IntArray(source.size) { cube.color(source[it],1f) }
+        assertFalse(source.contentEquals(mono))
+        checkFrame(mono)
+        state.comparing = true
+        checkFrame(source,mono)
+        state.comparing = false
+        state.strength = 0f
+        checkFrame(source)
+        val manual = Develop(brightness = .5f, warmth = .25f)
+        val adjusted = IntArray(source.size) { manual.color(source[it]) }
+        assertFalse(source.contentEquals(adjusted))
+        state.tone = manual
+        checkFrame(adjusted)
+        state.comparing = true
+        checkFrame(source,adjusted)
+        state.reset()
+        assertNull(state.preview)
+        assertNull(state.grade)
+        assertFalse(state.comparing)
+        checkFrame(source)
+        state.tone = manual
+        checkFrame(adjusted)
+        state.reset()
+        checkFrame(source)
+    }
+
     @Test fun pacingIncreasesQualityAndAdaptsToLoadWithoutQueueing() {
         val pacing = FilterPacing()
         assertEquals(192, FilterFrames.SIDE)
