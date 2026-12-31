@@ -24,6 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
@@ -249,7 +251,8 @@ class MainActivity : ComponentActivity() {
         }
         var quickFrame by remember { mutableStateOf(false) }
         var gridTray by remember { mutableStateOf(false) }
-        var proTray by remember { mutableStateOf(false) }
+        var compareDepth by remember { mutableStateOf(false) }
+        var formats by remember { mutableStateOf(false) }
         var cameraTray by remember { mutableStateOf(false) }
         var openCustom by remember { mutableStateOf(false) }
         val geometry = settingsFrame.geometry(horizontal)
@@ -260,12 +263,31 @@ class MainActivity : ComponentActivity() {
                     s.autoFood,photoInfo.limits.lenses.find { it.key == photoInfo.effective.lens }?.equivalent
                         ?: s.zoom.baseMm,photoInfo.limits.lenses) else null
         }
+        val depthReason = when {
+            rig.pro.limits.variable() -> "使用物理光圈"
+            s.front -> "模拟景深仅支持后摄"
+            livePhoto || photoSpec.hdr || photoSpec.raw -> "模拟景深仅支持普通静态 JPG"
+            output == PhotoOutput.ORIGINAL -> "仅原图 · 请先选择保存成片"
+            else -> null
+        }
+        val depth = s.depth.takeIf { s.professional && depthReason==null }
+        val depthRequest = depth?.takeUnless { compareDepth || color.comparing || s.zoom.pending }?.let {
+            DepthRequest(it,geometry,color.preview,s.zoom.ratio)
+        }
+        LaunchedEffect(s.front,photoSpec.lens,s.professional,depthReason,geometry) {
+            s.depth = null
+            compareDepth = false
+        }
+        val depthFrame = s.session?.depthFrame?.takeIf { it.request == depthRequest }
+        var depthFresh by remember(depthFrame) { mutableStateOf(depthFrame!=null) }
+        LaunchedEffect(depthFrame) { if (depthFrame!=null) { delay(450); depthFresh=false } }
         DisposableEffect(s.professional) {
             val active = s.professional
             onDispose { if (active) rig.pro.reset() }
         }
         BindGrade(color) { photo, preview ->
-            s.configure(Shot(geometry, output, photo))
+            s.configure(Shot(geometry, output, photo, depth))
+            s.session?.depthRequest = depthRequest
             (preview ?: renderPhotoGrade)?.let { s.session?.updatePreview(it) }
         }
         fun setFrame(value: FrameSettings) {
@@ -340,7 +362,7 @@ class MainActivity : ComponentActivity() {
             if (!color.busy) color.cancelMatch()
         }
         fun close() { openCustom = false; s.menu = null }
-        fun finishTools() { closeColor(); quickFrame = false; cameraTray = false; proTray = false; gridTray = false; close() }
+        fun finishTools() { closeColor(); quickFrame = false; cameraTray = false; formats = false; gridTray = false; close() }
         fun open(menu: Menu) { finishTools(); s.cancel(); s.menu = menu }
         fun importPose() {
             finishTools()
@@ -355,7 +377,7 @@ class MainActivity : ComponentActivity() {
             color.opened -> ToolTray.COLOR
             quickFrame -> ToolTray.RATIO
             gridTray -> ToolTray.GRID
-            proTray && s.professional -> ToolTray.PRO
+            formats && s.professional -> ToolTray.FORMAT
             cameraTray -> ToolTray.CAMERA
             s.menu == Menu.EDIT -> ToolTray.ADJUST
             else -> s.mode
@@ -386,6 +408,12 @@ class MainActivity : ComponentActivity() {
             s.select(Mode.FRAME)
         }
         BackHandler(!video && tray !is Mode) { finishTools() }
+        fun leavePro() {
+            finishTools()
+            if (s.guide == GuideChoice.SCENERY) s.chooseGuide(GuideChoice.AUTO)
+            s.select(Mode.FRAME)
+        }
+        BackHandler(s.professional && tray is Mode && s.menu==null) { leavePro() }
         BackHandler(s.seconds != 0) { s.cancel() }
 
         if (video) {
@@ -431,29 +459,40 @@ class MainActivity : ComponentActivity() {
             }
         }
         CameraLayout(horizontal,tools = {
-            FinderTools(s,livePhoto,settingsFrame,quickFrame,::open,ratio = {
-                val show = !quickFrame
-                finishTools(); s.cancel(); quickFrame = show
-            },toggleLive = {
-                finishTools()
-                s.cancel()
-                if (!livePhoto && photoSpec.hdr) photoSpec = photoSpec.copy(hdr = false)
-                livePhoto = !livePhoto
-                if (!livePhoto) rig.companionVideo = false
-                // 开实况时顺便要麦克风，实况短片才带环境声；拒绝授权仍保留无声实况。
-                if (livePhoto) requestLiveAudio()
-                message(when {
-                    !livePhoto -> "实况已关"
-                    audioGranted -> "实况已开 · 保留完整原图，声音以预录状态为准"
-                    else -> "实况已开 · 允许麦克风后录下声音"
-                })
-            },rig = rig,closeCamera = if (cameraTray) ::finishTools else null)
-            SymbolButton(Mark.PHOTO,"导入参考照",enabled = unlocked) { finishTools(); importPose() }
+            if (s.professional) {
+                ProTools(rig,photoInfo.effective,unlocked,formats || cameraTray,{
+                    val show = !formats && !cameraTray
+                    finishTools()
+                    formats = show
+                },{ open(Menu.TOOLS) })
+            } else {
+                FinderTools(s,livePhoto,settingsFrame,quickFrame,::open,ratio = {
+                    val show = !quickFrame
+                    finishTools(); s.cancel(); quickFrame = show
+                },toggleLive = {
+                    finishTools()
+                    s.cancel()
+                    if (!livePhoto && photoSpec.hdr) photoSpec = photoSpec.copy(hdr = false)
+                    livePhoto = !livePhoto
+                    if (!livePhoto) rig.companionVideo = false
+                    // 开实况时顺便要麦克风，实况短片才带环境声；拒绝授权仍保留无声实况。
+                    if (livePhoto) requestLiveAudio()
+                    message(when {
+                        !livePhoto -> "实况已关"
+                        audioGranted -> "实况已开 · 保留完整原图，声音以预录状态为准"
+                        else -> "实况已开 · 允许麦克风后录下声音"
+                    })
+                },rig = rig,closeCamera = if (cameraTray) ::finishTools else null)
+                SymbolButton(Mark.PHOTO,"导入参考照",enabled = unlocked) { finishTools(); importPose() }
+            }
         },finder = {
             val base = if (settingsFrame.ratio == PhotoRatio.FILL) null else PhotoRatio.STANDARD.aspect(horizontal)
             val size = base?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()
             Box(size.clipToBounds().background(Color.Black).onSizeChanged { s.viewport = it }) {
                 if (allowed) AndroidView({ photoView },Modifier.fillMaxSize())
+                if (depthFresh && allowed) depthFrame?.layer?.let {
+                    Image(it.asImageBitmap(),null,Modifier.insideFrame(geometry).fillMaxSize(),contentScale=ContentScale.FillBounds)
+                }
                 CaptureFlash(shutterEvent, binding != null)
                 if (allowed || quickFrame || s.mode != Mode.FRAME) {
                     FrameShade(geometry,settingsFrame.mask)
@@ -507,7 +546,16 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.labelSmall)
             }
         },tray = {
-            AnimatedTray(tray) { current ->
+            if (s.professional && tray is Mode) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState(),reverseScrolling=true)) {
+                    ProStrip(rig,s.zoom,depth,depthReason,{ s.depth=it; compareDepth=false },
+                        compareDepth,{compareDepth=!compareDepth},when {
+                            compareDepth -> "原画对比 · 再点眼睛返回"
+                            !depthFresh || depthFrame?.layer==null -> "模拟景深暂停 · 点按清晰主体"
+                            else -> "模拟景深 · 点按换主体"
+                        })
+                }
+            } else AnimatedTray(tray) { current ->
                 when (current) {
                     ToolTray.COLOR -> ColorBar(color,output,s,saveBoth = {
                         setFrame(settingsFrame.copy(output = PhotoOutput.BOTH))
@@ -533,7 +581,27 @@ class MainActivity : ComponentActivity() {
                             TextButton(::finishTools) { Text("完成") }
                         }
                     }
-                    ToolTray.PRO -> ProTray(rig,photoInfo,{ photoSpec = photoSpec.copy(lens = it) },::finishTools)
+                    ToolTray.FORMAT -> {
+                        Strip {
+                            Segment("JPG",!photoInfo.effective.raw && !photoInfo.effective.hdr) {
+                                photoSpec = photoSpec.copy(raw=false,hdr=false)
+                            }
+                            if (photoInfo.limits.raw && !livePhoto) Segment("RAW + JPG",photoInfo.effective.raw) {
+                                photoSpec = photoSpec.copy(raw=true,hdr=false)
+                            }
+                            if (photoInfo.limits.hdr && !livePhoto) Segment("HDR",photoInfo.effective.hdr) {
+                                photoSpec = photoSpec.copy(raw=false,hdr=true)
+                            }
+                            TextButton({ formats=false; cameraTray=true }) { Text("更多规格") }
+                            TextButton(::finishTools) { Text("完成") }
+                        }
+                        if (photoInfo.limits.lenses.size>1) Strip {
+                            for (choice in photoInfo.limits.lenses) Segment(choice.label,choice.key==photoInfo.effective.lens) {
+                                photoSpec = photoSpec.copy(lens=choice.key)
+                            }
+                        }
+                        if (photoInfo.actual.isNotEmpty()) Note(photoInfo.actual)
+                    }
                     ToolTray.CAMERA -> CameraTray(rig,livePhoto,{ livePhoto = it; if (it) requestLiveAudio() },
                         photoSpec,{ photoSpec = it.normalized() },photoInfo,{ format ->
                             rig.motionFormat = format
@@ -552,7 +620,6 @@ class MainActivity : ComponentActivity() {
                             }
                             if (!s.autoFood && !s.front) TextButton({ s.autoFood = true; s.food = false }) { Text("恢复自动") }
                         }
-                        if (s.professional) TextButton({ proTray = true }) { Text("专业参数 · " + rig.pro.observed.measuredLabel().ifBlank { rig.evLabel }) }
                         ContextBar(s,current,camera,::open)
                     }
                     else -> Unit
@@ -563,26 +630,30 @@ class MainActivity : ComponentActivity() {
                 gridButton()
                 filterButton()
             }
-            for (mode in listOf(Mode.FRAME,Mode.POSE)) {
-                ModeKey(mode.label,s.mode == mode && !s.professional && !s.scenery,unlocked) {
-                    finishTools()
-                    if (mode == Mode.POSE && (s.template == null || s.mode == Mode.POSE)) open(Menu.LIBRARY)
-                    else {
-                        if (mode == Mode.FRAME && s.guide == GuideChoice.SCENERY) s.chooseGuide(GuideChoice.AUTO)
-                        s.select(mode)
+            if (s.professional) {
+                ModeKey("照片",false,unlocked,::leavePro)
+                ModeKey("专业",true,unlocked) { finishTools() }
+            } else {
+                for (mode in listOf(Mode.FRAME,Mode.POSE)) {
+                    ModeKey(mode.label,s.mode == mode && !s.professional && !s.scenery,unlocked) {
+                        finishTools()
+                        if (mode == Mode.POSE && (s.template == null || s.mode == Mode.POSE)) open(Menu.LIBRARY)
+                        else {
+                            if (mode == Mode.FRAME && s.guide == GuideChoice.SCENERY) s.chooseGuide(GuideChoice.AUTO)
+                            s.select(mode)
+                        }
                     }
                 }
-            }
-            ModeKey("景物",s.scenery,unlocked) {
-                finishTools()
-                s.select(Mode.FRAME)
-                s.chooseGuide(GuideChoice.SCENERY)
-            }
-            ModeKey("专业",s.professional,unlocked) {
-                finishTools()
-                s.select(Mode.FRAME)
-                s.professional = true
-                proTray = true
+                ModeKey("景物",s.scenery,unlocked) {
+                    finishTools()
+                    s.select(Mode.FRAME)
+                    s.chooseGuide(GuideChoice.SCENERY)
+                }
+                ModeKey("专业",s.professional,unlocked) {
+                    finishTools()
+                    s.select(Mode.FRAME)
+                    s.professional = true
+                }
             }
             ModeKey("视频",false,unlocked && allowed) {
                 finishTools(); s.professional = false; s.disconnect(); video = true
@@ -590,7 +661,7 @@ class MainActivity : ComponentActivity() {
         },dock = {
             RecentButton(recent,unlocked) { s.cancel(); reviewRecent() }
             if (wideDock) gridButton()
-            CaptureButton(s.ready && !s.zoom.pending && unlocked && !rig.pro.applying && !color.comparing,"拍照",s.canShootNow,s.saving) {
+            CaptureButton(s.ready && !s.zoom.pending && unlocked && !rig.pro.applying && !color.comparing && !compareDepth,"拍照",s.canShootNow && !s.professional,s.saving) {
                 s.manualShot { s.session?.takePicture(it) }
             }
             if (wideDock) filterButton()

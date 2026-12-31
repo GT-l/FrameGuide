@@ -24,16 +24,16 @@ internal fun normalizeExif(photo: File): Int {
 
 /** 仅解码目标区域。保持 JPEG 像素方向，避免再分配完整的旋转副本。 */
 @Suppress("DEPRECATION")
-internal fun cropPhoto(source: File, dest: File, geometry: FrameGeometry, orientation: Int, grade: Grade? = null): Boolean {
+internal fun cropPhoto(source: File, dest: File, geometry: FrameGeometry, orientation: Int, grade: Grade? = null, depth: SimulatedDepth? = null, skipped: ()->Unit = {}): Boolean {
     val decoder = checkNotNull(BitmapRegionDecoder.newInstance(source.absolutePath, false))
     try {
         val b = geometry.rawBox(decoder.width, decoder.height, orientation)
         val full = b.width == decoder.width && b.height == decoder.height
-        if (full && grade == null) return false
+        if (full && grade == null && depth == null) return false
         val rect = Rect(b.x, b.y, b.x+b.width, b.y+b.height)
         val options = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
-            inMutable = grade != null
+            inMutable = grade != null || depth != null
             if (grade != null) inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)
         }
         val region = checkNotNull(if (full) BitmapFactory.decodeFile(source.absolutePath, options)
@@ -41,6 +41,14 @@ internal fun cropPhoto(source: File, dest: File, geometry: FrameGeometry, orient
         try {
             val image = if (grade == null) region else applyGrade(region, grade)
             try {
+                if (depth != null) {
+                    val layer = Defocus.layer(image,DepthRequest(depth.raw(orientation),FrameGeometry(),null))
+                    if (layer == null) skipped()
+                    else try {
+                        android.graphics.Canvas(image).drawBitmap(layer,null,Rect(0,0,image.width,image.height),
+                            android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                    } finally { layer.recycle() }
+                }
                 dest.outputStream().buffered().use { check(image.compress(Bitmap.CompressFormat.JPEG, 96, it)) }
             } finally { if (image !== region) image.recycle() }
         } finally { region.recycle() }
@@ -52,14 +60,16 @@ internal fun cropPhoto(source: File, dest: File, geometry: FrameGeometry, orient
     } finally { decoder.recycle() }
 }
 
-internal fun <T> withPhotos(photo: File, shot: Shot, use: (List<File>) -> T): T {
+internal fun <T> withPhotos(photo: File, shot: Shot, skipped: ()->Unit = {}, use: (List<File>) -> T): T {
     val grade = shot.grade?.takeIf { it.active }
-    if (shot.output == PhotoOutput.ORIGINAL || (shot.geometry.aspect == null && grade == null)) return use(listOf(photo))
-    val orientation = normalizeExif(photo)
+    if (shot.output == PhotoOutput.ORIGINAL || (shot.geometry.aspect == null && grade == null && shot.depth == null)) return use(listOf(photo))
+    // Resolve missing orientation for the derivative without modifying the source JPEG.
+    val orientation = ExifInterface(photo).getAttributeInt(ExifInterface.TAG_ORIENTATION,1)
+        .takeIf { it in 1..8 } ?: ExifInterface.ORIENTATION_NORMAL
     val dest = File.createTempFile("crop-", ".jpg", photo.parentFile)
     try {
         val cropped = try {
-            cropPhoto(photo, dest, shot.geometry, orientation, grade)
+            cropPhoto(photo, dest, shot.geometry, orientation, grade, shot.depth, skipped)
         } catch (oom: OutOfMemoryError) {
             throw IllegalStateException("照片过大，请改为仅保存原图", oom)
         }
@@ -72,8 +82,8 @@ internal fun <T> withPhotos(photo: File, shot: Shot, use: (List<File>) -> T): T 
 }
 
 internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, live: File? = null, stamp: Long = System.currentTimeMillis(),
-                          onPublished: (Uri) -> Unit = {}): Int =
-    withPhotos(photo, shot) { files ->
+                          skipped: ()->Unit = {}, onPublished: (Uri) -> Unit = {}): Int =
+    withPhotos(photo, shot, skipped) { files ->
         val pending = mutableListOf<Uri>()
         try {
             // 相册按入库顺序倒排时，优先展示带视频段的原件。

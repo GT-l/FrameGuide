@@ -52,11 +52,13 @@ internal fun publishCapture(
 ): String {
     val stamp = System.currentTimeMillis()
     val resolver = context.contentResolver
+    var skipped = false
     return try {
-        savePhoto(shot, hdr, live, media, companion,
-            publish = { output, motion -> publishPhoto(resolver, file, output, motion, stamp, onPublished) },
+        val result = savePhoto(shot, hdr, live, media, companion,
+            publish = { output, motion -> publishPhoto(resolver, file, output, motion, stamp, { skipped = true }, onPublished) },
             saveVideo = { publishLiveVideo(resolver, it, stamp) },
             recover = { PendingPhotos.keep(context.noBackupFilesDir, file, shot) })
+        if (skipped) "$result · 主体不明确，未虚化" else result
     } finally {
         media?.delete()
     }

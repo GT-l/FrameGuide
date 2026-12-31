@@ -34,8 +34,9 @@ internal fun Modifier.finderGesture(
     val viewHeight = studio?.viewport?.height ?: 0
     val focus = rig != null && rig.limits.canFocus && studio?.ready == true && studio.menu == null &&
         area != null && viewWidth > 0 && viewHeight > 0
-    if (!camera && !pose && !focus) return this
-    return pointerInput(zoom,pose,camera,studio?.photo,focus,area,viewWidth,viewHeight) {
+    val depthTap = studio?.professional == true && studio.depth != null
+    if (!camera && !pose && !focus && !depthTap) return this
+    return pointerInput(zoom,pose,camera,depthTap,studio?.photo,focus,area,viewWidth,viewHeight) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             var started = false
@@ -61,6 +62,10 @@ internal fun Modifier.finderGesture(
                 }
             } while (event.changes.any { it.pressed })
             // 单指轻点且未拖动：按成片框换算到预览坐标后对焦并测光。
+            if (depthTap && !started && !pinching && !moved && studio != null) {
+                studio.depth = studio.depth?.copy(x=(down.position.x/size.width).coerceIn(0f,1f),
+                    y=(down.position.y/size.height).coerceIn(0f,1f))
+            }
             if (focus && !started && !pinching && !moved && area != null) {
                 rig?.focus((area.x+down.position.x)/viewWidth,(area.y+down.position.y)/viewHeight)
             }

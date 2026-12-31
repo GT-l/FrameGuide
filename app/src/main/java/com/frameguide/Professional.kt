@@ -5,7 +5,6 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest as R
 import androidx.camera.camera2.interop.*
 import androidx.camera.core.Camera
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import java.util.concurrent.Executor
 import kotlin.math.*
@@ -31,7 +30,7 @@ internal data class SensorValues(
     }
 }
 
-private val presets = mapOf(R.CONTROL_AWB_MODE_DAYLIGHT to "日光",R.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT to "阴天",
+internal val presets = mapOf(R.CONTROL_AWB_MODE_DAYLIGHT to "日光",R.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT to "阴天",
     R.CONTROL_AWB_MODE_INCANDESCENT to "白炽灯",R.CONTROL_AWB_MODE_FLUORESCENT to "荧光灯",R.CONTROL_AWB_MODE_SHADE to "阴影")
 
 // Android 16 exposes calibrated CCT on selected cameras. Never synthesize uncalibrated RGB gains.
@@ -183,70 +182,4 @@ internal class ProControl(private val rig: CameraRig) {
             status = ""
         }
     }
-}
-
-@Composable internal fun ProTray(rig: CameraRig, info: PhotoInfo, lens: (String)->Unit, done: ()->Unit) {
-    val p = rig.pro
-    val l = p.limits
-    val v = p.values
-    Strip {
-        Text("专业 · 传感器",color = gold)
-        TextButton({ p.reset() }) { Text("恢复自动") }
-        TextButton(done) { Text("收起") }
-    }
-    if (p.mismatch.isNotEmpty()) Note("预览实测与设置不同 · ${p.mismatch}")
-    else if (p.status.isNotEmpty()) Note(p.status)
-    info.lastCapture?.let { report ->
-        val value = report.exif?.sensor?.measuredLabel().orEmpty()
-        Note(if (value.isEmpty()) "上次专业拍摄未提供曝光 EXIF" else "上次原图 · $value")
-    }
-    p.observed.measuredLabel().takeIf { it.isNotEmpty() }?.let { Note("预览实测 · $it") }
-    if (info.limits.lenses.size > 1) Strip {
-        for (item in info.limits.lenses) Segment(item.label,item.key == info.effective.lens) { lens(item.key) }
-    }
-    if (l.iso != null && l.time != null) {
-        Strip {
-            Segment("自动曝光",v.iso == null) { p.change(v.copy(iso = null,ns = null,aperture = null)) }
-            Segment("手动曝光",v.iso != null) { p.change(v.copy(iso = v.iso ?: p.observed.iso ?: 100,ns = v.ns ?: p.observed.ns)) }
-        }
-        if (v.iso != null) {
-            Note("ISO ${l.iso.first}–${l.iso.last} · ${exposureTimeLabel(l.time.first)} 至 ${exposureTimeLabel(l.time.last)}")
-            LogSlider("ISO ${v.iso}",v.iso.toLong(),l.iso.first.toLong()..l.iso.last.toLong()) { p.change(v.copy(iso = it.toInt())) }
-            val ns = checkNotNull(v.ns)
-            LogSlider("快门 ${exposureTimeLabel(ns)}",ns,l.time) { p.change(v.copy(ns = it)) }
-            Note("手动曝光时停用 EV 和闪光灯")
-        }
-    } else Note("当前镜头仅支持自动曝光")
-    if (v.iso == null && rig.evSupported) {
-        Text(rig.evLabel)
-        Slider(rig.ev.toFloat(),{ rig.adjustEv(it.roundToInt()) },valueRange = rig.limits.evRange.run { first.toFloat()..last.toFloat() })
-    }
-    Strip {
-        Segment("自动白平衡",v.white == null && v.kelvin == null) { p.change(v.copy(white = null,kelvin = null)) }
-        for (wb in l.whites) Segment(presets.getValue(wb),v.white == wb) { p.change(v.copy(white = wb,kelvin = null)) }
-        if (l.kelvin != null) Segment("色温 K",v.kelvin != null) { p.change(v.copy(kelvin = v.kelvin ?: 5000)) }
-    }
-    if (l.kelvin != null && v.kelvin != null) {
-        Text("${v.kelvin} K")
-        Slider(v.kelvin.toFloat(),{ p.change(v.copy(kelvin = it.roundToInt())) },valueRange = l.kelvin.run { first.toFloat()..last.toFloat() })
-    }
-    if (l.focus > 0f) {
-        Strip {
-            Segment("AF",v.focus == null) { p.change(v.copy(focus = null)) }
-            Segment("MF",v.focus != null) { p.change(v.copy(focus = v.focus ?: p.observed.focus ?: 0f)) }
-            v.focus?.let { Text(if (it == 0f) "∞" else "${it.zoomLabel()} D") }
-        }
-        if (v.focus != null) Slider(v.focus,{ p.change(v.copy(focus = it)) },valueRange = 0f..l.focus)
-    } else Note("当前镜头无手动对焦")
-    if (l.apertures.size == 1) Note("固定光圈 ƒ/${l.apertures.first().zoomLabel()}")
-    else if (l.apertures.size > 1) Strip {
-        Segment("自动光圈",v.aperture == null) { p.change(v.copy(aperture = null)) }
-        for (a in l.apertures) Segment("ƒ/${a.zoomLabel()}",v.aperture == a) { p.change(v.copy(aperture = a,iso = v.iso ?: p.observed.iso ?: 100,ns = v.ns ?: p.observed.ns)) }
-    }
-}
-
-@Composable private fun LogSlider(title: String, value: Long, range: LongRange, change: (Long)->Unit) {
-    Text(title)
-    Slider(ln(value.toDouble()).toFloat(),{ change(exp(it.toDouble()).roundToLong().coerceIn(range)) },
-        valueRange = ln(range.first.toDouble()).toFloat()..ln(range.last.toDouble()).toFloat())
 }

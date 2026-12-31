@@ -69,6 +69,13 @@ internal class CameraSession(
     private val onStatus: (ready: Boolean, error: String) -> Unit,
     private val message: (String) -> Unit
 ) {
+    @Volatile var depthRequest: DepthRequest? = null
+        set(value) {
+            if (field != value) depthFrame = null
+            field = value
+        }
+    var depthFrame by androidx.compose.runtime.mutableStateOf<DepthFrame?>(null)
+        private set
     private val foodProbe = FoodProbe(view.context.applicationContext)
     var foodDetected by androidx.compose.runtime.mutableStateOf(false)
         private set
@@ -237,10 +244,23 @@ internal class CameraSession(
         var thermal = power.currentThermalStatus
         val coach = LandscapeCoach()
         var nextScene = 0L
+        var nextDepth = 0L
+        val depthWork = Defocus.Scratch()
         var modelMs = 0L
         filters.connect(lut ?: this)
         val infer: (android.graphics.Bitmap) -> List<Joint> = { image ->
             val start = SystemClock.elapsedRealtime()
+            depthRequest?.takeIf { start >= nextDepth }?.let { request ->
+                nextDepth = start + 100
+                val layer = if (thermal >= PowerManager.THERMAL_STATUS_MODERATE) null else try {
+                    Defocus.layer(image,request,depthWork)
+                } catch (e: RuntimeException) { null }
+                if (SystemClock.elapsedRealtime()-start>50) nextDepth = start+220
+                main.execute {
+                    if (!closed && depthRequest == request && SystemClock.elapsedRealtime()-start < 250) depthFrame = DepthFrame(request,layer)
+                    else layer?.recycle()
+                }
+            }
             landscape?.takeIf { start >= nextScene }?.let { request ->
                 nextScene = start+300
                 val automatic = foodProbe.check(image,request,start,thermal < PowerManager.THERMAL_STATUS_MODERATE)
@@ -287,7 +307,7 @@ internal class CameraSession(
                 main.execute { deliver(frame, result, cost) }
             },
             accept = { now ->
-                if (!needsPose && (landscape == null || now < nextScene) && tracker == null && pending.get() == null &&
+                if (!needsPose && (depthRequest == null || now < nextDepth) && (landscape == null || now < nextScene) && tracker == null && pending.get() == null &&
                     (lut != null || filters.frame.subscriptionCount.value == 0)) return@PoseAnalyzer false
                 if (now-lastCheck >= 2000) {
                     thermal = power.currentThermalStatus

@@ -36,6 +36,7 @@ internal object PendingPhotos {
                     grade.lut.data.forEach(out::writeFloat)
                     grade.tone.values().forEach(out::writeFloat)
                 }
+                shot.depth?.let { out.writeFloat(it.f); out.writeFloat(it.x); out.writeFloat(it.y) }
             }
         } catch (_: Exception) { spec.delete() }
         changes.update { it + 1 }
@@ -51,10 +52,11 @@ internal object PendingPhotos {
             // 0.3.9 and earlier stored only the cube. Reject incomplete new settings.
             var tone = neutralTone
             if (input.available() > 0) repeat(7) { tone = tone.set(it,input.readFloat()) }
-            require(input.read() == -1)
             Grade(cube, strength, tone)
         } else null
-        Shot(geometry, output, grade)
+        val depth = if (input.available() == 0) null else SimulatedDepth(input.readFloat(),input.readFloat(),input.readFloat())
+        require(input.read() == -1)
+        Shot(geometry, output, grade, depth)
     }
 
     // A retry creates the crop alongside the saved original, never expose it as another pending shot.

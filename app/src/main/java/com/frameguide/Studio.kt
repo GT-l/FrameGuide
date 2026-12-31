@@ -6,7 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.unit.IntSize
 
 internal sealed interface Tray
-internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST, CAMERA, PRO, GRID }
+internal enum class ToolTray : Tray { COLOR, RATIO, ADJUST, CAMERA, FORMAT, GRID }
 internal enum class Mode(val label: String) : Tray { FRAME("照片"), POSE("参考拍摄"), SCENE("锁定背景"), LENS("镜头模拟") }
 internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, RECIPES, GEAR, ABOUT, FRAME, EDIT, DIAGNOSTICS, RECOVERY }
 
@@ -25,6 +25,7 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     val zoom get() = if (front) selfieZoom else rearZoom
 
     var mode by mutableStateOf(Mode.FRAME)
+    var depth by mutableStateOf<SimulatedDepth?>(null)
     var professional by mutableStateOf(false)
     var autoFood by mutableStateOf(true)
     var food by mutableStateOf(false)
