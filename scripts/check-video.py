@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline checks for a FrameGuide MP4. Requires ffprobe and ffmpeg."""
 import argparse
+from collections import deque
 import json
 import math
 from pathlib import Path
@@ -41,7 +42,14 @@ def audio_timing(probe, path, first_video, video_end, motion):
                 audio_gap_ms=round(1000*gap,2))
 
 
-def inspect(path, orientation, audio=False, size=None, fps=None, minimum=0, motion=False):
+def inspect(path, orientation, audio=False, size=None, fps=None, minimum=0, motion=False, strict=False):
+    if strict and fps not in (30,60,120):
+        raise ValueError("strict cadence requires --fps 30, 60 or 120")
+    # Sliding target-frame windows, not wall-clock buckets. Bound memory independently of clip length.
+    window = deque(maxlen=fps+1 if strict else 1)
+    slowest = math.inf
+    slow_at = None
+    gap_at = 0
     probe = ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov"]
     raw = subprocess.check_output(probe + ["-show_streams", "-of", "json", str(path)])
     streams = json.loads(raw)["streams"]
@@ -84,8 +92,14 @@ def inspect(path, orientation, audio=False, size=None, fps=None, minimum=0, moti
                     raise ValueError("non-increasing presentation timestamps")
                 if first is None:
                     first = pts
-                else:
-                    gap = max(gap, pts - last)
+                elif pts - last > gap:
+                    gap, gap_at = pts - last, last - first
+                if strict:
+                    window.append(pts)
+                    if len(window) == fps + 1:
+                        speed = fps / (pts - window[0])
+                        if speed < slowest:
+                            slowest, slow_at = speed, window[0] - first
                 last = pts
                 frames += 1
         except BaseException:
@@ -97,11 +111,19 @@ def inspect(path, orientation, audio=False, size=None, fps=None, minimum=0, moti
     duration = (last-first)+1/rate
     if fps and abs(rate-fps) > 1:
         raise ValueError(f"expected {fps}fps, got {rate:.2f}fps")
+    if strict:
+        if gap * fps > 2.5:
+            raise ValueError(f"frame gap {gap*1000:.2f}ms at {gap_at:.3f}s exceeds 2.5 target intervals")
+        if slowest < fps * .9:
+            raise ValueError(f"slow window {slowest:.2f}fps at {slow_at:.3f}s under 90% of target")
     if duration + .05 < minimum:
         raise ValueError(f"expected at least {minimum}s, got {duration:.2f}s")
-    timings = {}
+    timings = {"max_gap_at_s": round(gap_at,3)}
+    if strict:
+        timings.update(slowest_window_fps=None if slow_at is None else round(slowest,2),
+                       slowest_window_at_s=None if slow_at is None else round(slow_at,3))
     if audio:
-        timings = audio_timing(probe,path,first,first+duration,motion)
+        timings.update(audio_timing(probe,path,first,first+duration,motion))
         audio_seconds = float(tracks[0].get("duration", 0))
         if not math.isfinite(audio_seconds) or abs(audio_seconds-duration) > .5:
             raise ValueError("audio/video duration mismatch")
@@ -132,10 +154,12 @@ if __name__ == "__main__":
     parser.add_argument("--require-audio", action="store_true")
     parser.add_argument("--size", help="long edge x short edge, e.g. 3840x2160")
     parser.add_argument("--fps", type=int)
+    parser.add_argument("--strict-cadence", action="store_true",
+                        help="reject long frame gaps and slow windows even if mean fps matches")
     parser.add_argument("--min-duration", type=int, default=0)
     args = parser.parse_args()
     try:
         print(json.dumps(inspect(args.video.resolve(strict=True), args.orientation,
-                                 args.require_audio, args.size, args.fps, args.min_duration)))
+                                 args.require_audio, args.size, args.fps, args.min_duration, strict=args.strict_cadence)))
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
         sys.exit(f"Video check failed: {exc}")
