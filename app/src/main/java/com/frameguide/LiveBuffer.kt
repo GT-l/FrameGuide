@@ -228,7 +228,12 @@ internal class LiveBuffer(
         fun readyForShot() = started && mediaUs >= 250_000 && !stopping && !finalized && !detached &&
             SystemClock.elapsedRealtime() - sampleMs in 0..750
 
-        fun freshEnd() = stopMs?.let { SystemClock.elapsedRealtime() - it in 0..750 } == true
+        // A stop watchdog must not make a stalled encoder look fresh again.
+        fun freshEnd(): Boolean {
+            val now = SystemClock.elapsedRealtime()
+            return stopMs?.let { now-it in 0..750 } == true &&
+                mediaUs > 0 && now-sampleMs in 0..750
+        }
 
         fun detach() {
             detached = true
@@ -290,6 +295,8 @@ internal class LiveBuffer(
             recording = null
             durationUs = if (us > 0) us else mediaUs
             val usable = ok && durationUs > 33_334
+            // Duration/file-size limits can finalize before our rolling stop timer.
+            if (usable && stopMs == null) stopMs = sampleMs
             if (current === this) current = null
             if (still != null) {
                 if (pts < 0 && usable) pts = if (stopping && mediaUs > 0) durationUs else 0L

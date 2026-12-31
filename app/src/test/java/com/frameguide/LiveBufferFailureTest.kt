@@ -167,6 +167,24 @@ class LiveBufferFailureTest {
         }
     }
 
+    @Test fun automaticLimitBridgesOnlyRecentFramesAndWatchdogDoesNotRefreshStaleOnes() {
+        val queue = mutableListOf<LiveBuffer.Segment>()
+        val buffer = rolling(queue)
+        val first = queue.single()
+        first.progress(500_000)
+        first.finish(true,550_000)
+        assertTrue(first.clip.exists())
+        val stalled = queue.last()
+        stalled.progress(300_000)
+        assertFalse(first.clip.exists())
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(800,TimeUnit.MILLISECONDS)
+        assertFalse(stalled.freshEnd())
+        stalled.finish(true,300_000)
+        assertFalse(stalled.clip.exists())
+        buffer.setRunning(false)
+        queue.last().finish(false,0)
+    }
+
     @Test fun failedSegmentRetriesOnceAndBackgroundDropsUnclaimedHistory() {
         val queue = mutableListOf<LiveBuffer.Segment>()
         val buffer = rolling(queue)

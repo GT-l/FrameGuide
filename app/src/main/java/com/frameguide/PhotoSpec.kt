@@ -65,7 +65,7 @@ internal class PhotoInfo {
 
 internal object PhotoCapability {
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
-    private fun cameraId(info: CameraInfo): String? =
+    fun cameraId(info: CameraInfo): String? =
         runCatching { Camera2CameraInfo.from(info).cameraId }.getOrNull()
 
     /** 用等效 35mm 焦距给镜头命名；拿不到传感器尺寸时退回物理焦距。 */

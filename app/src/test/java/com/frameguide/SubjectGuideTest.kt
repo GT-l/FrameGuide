@@ -31,10 +31,12 @@ class SubjectGuideTest {
         }
         for (t in 1100L..2000L step 100L) s.updateAt(person,t)
         assertTrue(s.portrait)
+        assertFalse(s.coach)
         assertNotNull(s.tip.arrow)
         s.updateAt(marginal,2100)
         assertTrue(s.portrait)
         s.updateAt(emptyList(),2200)
+        assertTrue(s.coach)
         assertFalse(s.portrait)
         assertEquals("",s.tip.text)
         assertNull(s.tip.arrow)
@@ -45,6 +47,7 @@ class SubjectGuideTest {
     @Test fun explicitChoicesAndReferenceOverrideAutomaticClassification() {
         val s = camera()
         s.chooseGuide(GuideChoice.PORTRAIT)
+        assertFalse(s.coach)
         for (t in 0L..600L step 100L) s.updateAt(emptyList(),t)
         assertTrue(s.tip.text.contains("人脸"))
         for (choice in listOf(GuideChoice.SCENERY,GuideChoice.OFF)) {

@@ -46,6 +46,7 @@ class VideoTest {
     @Test fun onlyFinalizedFileIsReportedSaved() {
         assertTrue(videoResult(Finalize.ERROR_NONE,true).contains("已保存"))
         assertFalse(videoResult(Finalize.ERROR_NONE,false).contains("已保存"))
+        assertTrue(videoResult(Finalize.ERROR_ENCODING_FAILED,true).contains("降低规格"))
         for (error in listOf(Finalize.ERROR_NO_VALID_DATA,Finalize.ERROR_ENCODING_FAILED,
             Finalize.ERROR_SOURCE_INACTIVE,Finalize.ERROR_INSUFFICIENT_STORAGE)) {
             assertFalse(videoResult(error,true).contains("已保存"))

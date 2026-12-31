@@ -79,13 +79,18 @@ internal class CameraSession(
     private val foodProbe = FoodProbe(view.context.applicationContext)
     var foodDetected by androidx.compose.runtime.mutableStateOf(false)
         private set
+    private var sceneCoach = LandscapeCoach()
     @Volatile var landscape: SceneRequest? = null
         set(value) {
-            if (field != value) {
-                advice = ""
-                foodDetected = false
-                if (!closed && field != null && value == null) worker.execute(foodProbe::clear)
+            if (field == value || closed) return
+            if (value == null) {
+                worker.execute {
+                    foodProbe.clear()
+                    sceneCoach = LandscapeCoach()
+                }
             }
+            advice = ""
+            foodDetected = false
             field = value
         }
     var advice by androidx.compose.runtime.mutableStateOf("")
@@ -242,7 +247,6 @@ internal class CameraSession(
         var skipped = 0
         val power = view.context.getSystemService(PowerManager::class.java)
         var thermal = power.currentThermalStatus
-        val coach = LandscapeCoach()
         var nextScene = 0L
         var nextDepth = 0L
         val depthWork = Defocus.Scratch()
@@ -264,9 +268,9 @@ internal class CameraSession(
             landscape?.takeIf { start >= nextScene }?.let { request ->
                 nextScene = start+300
                 val automatic = foodProbe.check(image,request,start,thermal < PowerManager.THERMAL_STATUS_MODERATE)
-                val tip = coach.observe(image,if (automatic) request.copy(food = true) else request,start)
+                val tip = sceneCoach.observe(image,if (automatic) request.copy(food = true) else request,start)
                 main.execute {
-                    if (!closed && landscape == request) {
+                    if (!closed && landscape === request) {
                         foodDetected = automatic
                         advice = tip
                     }

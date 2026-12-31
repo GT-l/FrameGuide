@@ -376,26 +376,38 @@ class FinderColorVideoTest : FinderFixture() {
         val grade = Grade(CubeLut.preset("film"),.75f)
         var exited = false
         var flipped = false
-        var spec = ClipSpec()
+        val spec = androidx.compose.runtime.mutableStateOf(ClipSpec())
         isolated { activity ->
             ui.runOnUiThread {
                 val view = androidx.camera.view.PreviewView(activity)
                 activity.setContent {
-                    VideoFinder(activity,view,null,0,false,grade,"胶片",CameraZoom(),spec,true,
-                        onSpec = { spec = it }, onFlip = { flipped = true }, onAudio = {},
+                    VideoFinder(activity,view,null,0,false,grade,"胶片",CameraZoom(),spec.value,true,
+                        onSpec = { spec.value = it }, onFlip = { flipped = true }, onAudio = {},
                         colorBar = { androidx.compose.material3.Text("色彩条") }) { exited = true }
                 }
             }
             button("开始录像").assertIsNotEnabled()
             ui.onNodeWithText("胶片 · 75% · 1080p · 30fps · 静音").assertExists()
             button("开启录音").performClick()
-            ui.runOnIdle { org.junit.Assert.assertTrue(spec.audio) }
+            ui.runOnIdle { org.junit.Assert.assertTrue(spec.value.audio) }
             button("录像设置").performClick()
             ui.waitForIdle()
             button("4K").performClick()
-            ui.runOnIdle { org.junit.Assert.assertEquals(ClipQuality.UHD,spec.quality) }
+            ui.runOnIdle { org.junit.Assert.assertEquals(ClipQuality.UHD,spec.value.quality) }
             button("60fps").performClick()
-            ui.runOnIdle { org.junit.Assert.assertEquals(60,spec.fps) }
+            ui.runOnIdle { org.junit.Assert.assertEquals(60,spec.value.fps) }
+            button("120fps").performClick()
+            button("防抖").performClick()
+            button("镜头与诊断").performScrollTo().performClick()
+            ui.waitForIdle()
+            ui.onNodeWithText("请求 · 4K · 120fps · 防抖 · 有声").assertExists()
+            ui.onNodeWithText("尚未选定录像规格").assertExists()
+            button("关闭防抖").performScrollTo().performClick()
+            button("关闭滤镜").performScrollTo().performClick()
+            button("恢复滤镜").assertExists()
+            ui.onNodeWithText("请求 · 4K · 120fps · 有声").assertExists()
+            button("关闭").performClick()
+            ui.waitForIdle()
             button("切前置").performClick()
             ui.runOnIdle { org.junit.Assert.assertTrue(flipped) }
             button("色彩").performClick()

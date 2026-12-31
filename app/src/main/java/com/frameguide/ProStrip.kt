@@ -189,12 +189,15 @@ internal fun scaleFor(key: Parameter, l: SensorLimits, v: SensorValues, m: Senso
                 }
             }
         } else if (depth!=null) Press("对比景深",selected=compare,action=toggleCompare) { Glyph(Mark.EYE, gold) }
-        // 参数切换与收起都做淡入淡出，刻度不生硬跳变。
-        AnimatedContent(targetState = if (key!=null && current!=null &&
-            (key!=Parameter.DEPTH || reason==null)) key to current else null,
-            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(90)) },
-            contentAlignment=Alignment.Center,label="pro dial") { pair ->
-            pair?.let { (k,scale) -> androidx.compose.runtime.key(k) { Dial(k,scale) } }
+        // Only parameter changes should replace a dial. Values and callbacks change during a drag.
+        val animateDial = LocalMotionEnabled.current
+        AnimatedContent(targetState = key?.takeIf { current != null && (it != Parameter.DEPTH || reason == null) },
+            transitionSpec = {
+                fadeIn(if (animateDial) tween(150) else snap()) togetherWith
+                    fadeOut(if (animateDial) tween(90) else snap())
+            },
+            contentAlignment=Alignment.Center,label="pro dial") { parameter ->
+            if (parameter != null) options[parameter]?.let { Dial(parameter,it) }
         }
         val density = LocalDensity.current
         val cell = with(density) { maxOf(48.dp,46.sp.toDp()) }

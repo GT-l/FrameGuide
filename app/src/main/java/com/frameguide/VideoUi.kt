@@ -77,6 +77,10 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
 ) {
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var retry by remember { mutableIntStateOf(0) }
+    var lensKey by remember(front) { mutableStateOf("") }
+    var bypass by remember { mutableStateOf(false) }
+    var diagnostics by remember { mutableStateOf(false) }
+    val history = remember { VideoHistory() }
     var tray by remember { mutableStateOf(VideoTray.NONE) }
     // 方向与布局变化不参与会话标识，录制中转屏不会重建绑定。
 
@@ -84,15 +88,15 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
     LaunchedEffect(tray, colors) {
         if (tray == VideoTray.COLOR && colors != null && colors.entries.isEmpty()) colors.initialize()
     }
-    val recordingLook = remember(binding,front,retry,zoom,spec,audioGranted) { RecordingLook() }
-    var effectBound by remember(binding,front,retry,spec,audioGranted) { mutableStateOf(false) }
-    val wantsEffect = tray == VideoTray.COLOR || grade?.active == true
+    val recordingLook = remember(binding,front,lensKey,bypass,retry,zoom,spec,audioGranted) { RecordingLook() }
+    var effectBound by remember(binding,front,lensKey,bypass,retry,spec,audioGranted) { mutableStateOf(false) }
+    val wantsEffect = !bypass && (tray == VideoTray.COLOR || grade?.active == true)
     val preview = if (wantsEffect || effectBound) grade ?: passthrough.value else null
     SideEffect { if (wantsEffect) effectBound = true }
     val look = recordingLook.current(VideoLook(preview,name))
     val render = look.render
-    val session = remember(binding,front,render != null,retry,zoom,spec,audioGranted) {
-        if (binding == null) null else VideoSession(owner,view,front,render,zoom,spec,audioGranted,filters, onPublished = { onClip(it) }) {
+    val session = remember(binding,front,lensKey,bypass,render != null,retry,zoom,spec,audioGranted) {
+        if (binding == null) null else VideoSession(owner,view,front,render,zoom,spec,audioGranted,filters,lensKey,history, onPublished = { onClip(it) }) {
             Toast.makeText(view.context,it,Toast.LENGTH_SHORT).show()
         }
     }
@@ -139,20 +143,21 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
         phase == ClipPhase.FINISHING -> "正在保存视频…"
         warning != null -> warning
         session?.ready != true -> "正在连接相机…"
-        session.lastFile.isNotEmpty() -> "上次 · ${session.lastFile}"
+        history.summary.isNotEmpty() -> "上次 · ${history.summary}"
         else -> "点红色按钮开始 · 切后台会结束录制"
     }
     val canRecord = canUseRecorder(phase,session?.ready == true,zoom.pending,warning)
     CameraLayout(wide,
         tools = {
             SymbolButton(Mark.BACK,"返回拍照",enabled = !busy,action = exit)
-            val audio = audioGranted && (session?.effective ?: spec).audio
+            val audio = audioGranted && (if (busy) session?.effective?.audio == true else spec.audio)
             SymbolButton(if (audio) Mark.MIC else Mark.SOUND_OFF,
                 if (audio) "关闭录音" else "开启录音", audio, enabled = !busy) {
                 if (!audioGranted) onAudio()
                 else onSpec(spec.copy(audio = !audio))
             }
             SymbolButton(Mark.PALETTE,"色彩",active = tray == VideoTray.COLOR || look.active != null,enabled = !busy) {
+                bypass = false
                 tray = if (tray == VideoTray.COLOR) VideoTray.NONE else VideoTray.COLOR
             }
             SymbolButton(Mark.SETTINGS,"录像设置",active = tray == VideoTray.SPEC,enabled = !busy) {
@@ -176,9 +181,9 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
                 Text(hint,announce.background(if (busy) videoRecordingBadge else card,badge)
                     .padding(horizontal = 12.dp,vertical = 6.dp),color = Color.White,textAlign = TextAlign.Center,
                     fontSize = if (busy) 18.sp else 14.sp,fontWeight = FontWeight.SemiBold)
-                val specLabel = if (session == null) spec.label else "目标 " + session.effective.label
+                val specLabel = session?.selection?.ifBlank { "请求 " + spec.label } ?: spec.label
                 val details = Modifier.padding(top = 4.dp).background(ink.copy(alpha = .94f),badge)
-                if (error.isNotEmpty()) TextButton({ tray = VideoTray.NONE; if (render != null) colors?.reset(); retry++ },details,enabled = !busy) { Text(if (render == null) "重试" else "原色重试",color = gold) }
+                if (error.isNotEmpty()) TextButton({ tray = VideoTray.NONE; if (render != null) bypass = true; retry++ },details,enabled = !busy) { Text(if (render == null) "重试" else "原色重试",color = gold) }
                 else if (busy && session?.audioWarning == true)
                     Text("录音异常，请检查麦克风",details.semantics { liveRegion = LiveRegionMode.Assertive }
                         .padding(horizontal = 10.dp,vertical = 5.dp),color = gold,textAlign = TextAlign.Center)
@@ -191,7 +196,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             AnimatedTray(if (busy) VideoTray.NONE else tray) { current ->
                 when (current) {
                     VideoTray.COLOR -> if (!busy) colorBar { if (session?.clip?.busy != true) tray = VideoTray.NONE }
-                    VideoTray.SPEC -> VideoSpecPanel(session?.effective ?: spec,audioGranted,!busy,onSpec,onAudio)
+                    VideoTray.SPEC -> VideoSpecPanel(spec,audioGranted,!busy,onSpec,onAudio) { diagnostics = true }
                     VideoTray.NONE -> if (session?.ready == true && zoom.available &&
                         (phase == ClipPhase.IDLE || phase == ClipPhase.RECORDING)) ZoomBar(zoom)
                     else -> Unit
@@ -211,13 +216,49 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
                     if (session.clip.busy) recordingLook.lock(look)
                 }
             }
-            DockShortcut(if (front) "切后置" else "切前置",Mark.FLIP,!busy,front,onFlip)
+            DockShortcut(if (front) "切后置" else "切前置",Mark.FLIP,!busy,front) {
+                if (session?.clip?.busy != true) onFlip()
+            }
         })
+    if (diagnostics && !busy) {
+        val lens = session?.lens
+        val report by produceState("",lens,spec.quality,spec.fps) {
+            value = ""
+            if (lens != null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { videoDiagnostics(view.context.applicationContext,lens,spec) }
+                    .getOrDefault("系统能力不可读")
+            }
+        }
+        Panel("镜头与录像诊断",{ diagnostics = false }) {
+            Note("请求 · ${spec.label}")
+            Note(error.ifBlank { session?.selection.orEmpty().ifBlank { "尚未选定录像规格" } })
+            Note((lens?.label ?: "镜头 ID 未知") + if (render != null) " · 滤镜管线" else " · 原色直出")
+            Strip {
+                for (option in session?.lenses ?: listOf(LensOption("","默认"))) {
+                    val suffix = option.key.substringAfter(':',"").replace(":","→")
+                    Segment((option.label + " " + suffix).trim(),lensKey == option.key) {
+                        if (session?.clip?.busy != true) lensKey = option.key
+                    }
+                }
+            }
+            if (spec.stabilization || render != null || bypass) Strip {
+                if (spec.stabilization) Segment("关闭防抖",false) { onSpec(spec.copy(stabilization = false)) }
+                if (render != null || bypass) Segment(if (bypass) "恢复滤镜" else "关闭滤镜",false) {
+                    bypass = !bypass
+                }
+            }
+            if (!session?.sessionRates.isNullOrBlank()) Note("CameraX 会话报告 · ${session?.sessionRates}fps")
+            if (!session?.attempts.isNullOrBlank()) Note("跳过的请求\n${session?.attempts}")
+            if (history.detail.isNotEmpty()) Note("最近一次录像\n${history.detail}")
+            if (lens != null) Note(report.ifBlank { "正在读取系统能力…" })
+            Note("物理镜头为请求值。单路上限、独立高速模式和硬编声明不能保证组合录制。请以文件实测为准，抽样无法排除全片掉帧。")
+        }
+    }
 }
 
 @Composable private fun VideoSpecPanel(
     spec: ClipSpec, audioGranted: Boolean, enabled: Boolean,
-    onSpec: (ClipSpec) -> Unit, onAudio: () -> Unit
+    onSpec: (ClipSpec) -> Unit, onAudio: () -> Unit, diagnostics: () -> Unit
 ) {
     Column(Modifier.fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally) {
         Strip {
@@ -243,9 +284,12 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             Segment("高",spec.boost == 1.6f,enabled = enabled) { onSpec(spec.copy(boost = 1.6f)) }
             Segment("极高",spec.boost == 2.4f,enabled = enabled) { onSpec(spec.copy(boost = 2.4f)) }
         }
-        TextButton({ onSpec(ClipSpec(audio = spec.audio && audioGranted)) },enabled = enabled) {
-            Text("恢复默认录像规格")
+        Strip {
+            TextButton(diagnostics,enabled = enabled) { Text("镜头与诊断",color = gold) }
+            TextButton({ onSpec(ClipSpec(audio = spec.audio && audioGranted)) },enabled = enabled) {
+                Text("恢复默认录像规格")
+            }
         }
-        Note("这里显示目标规格。帧率或防抖不受支持时自动降档，保存后在取景顶部查看实际分辨率、平均帧率和音轨。高码率按 1080p 约 24Mbps 基准倍增，编码器可能自动调整。")
+        Note("选项保留你的请求。优先保留分辨率，同一帧率先尝试关闭防抖，再依次降至 60 或 30fps。成片规格见诊断。")
     }
 }

@@ -10,6 +10,8 @@ import android.os.PowerManager
 import android.provider.MediaStore
 import android.util.Range
 import android.widget.Toast
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.*
@@ -88,20 +90,27 @@ internal fun ClipSpec.attempts(mic: Boolean): List<ClipSpec> {
     val first = copy(audio = audio && mic)
     return buildList {
         for (level in ClipQuality.entries.reversed().dropWhile { it != first.quality }) {
-            val candidate = first.copy(quality = level)
-            add(candidate)
-            add(candidate.copy(stabilization = false))
-            if (candidate.fps > 30) {
-                add(candidate.copy(fps = 30))
-                add(candidate.copy(fps = 30, stabilization = false))
+            // Keep resolution first. At each frame rate try the requested stabilization, then disable it.
+            for (rate in listOf(first.fps,60,30).distinct().filter { it <= first.fps }) {
+                val candidate = first.copy(quality = level, fps = rate)
+                add(candidate)
+                if (candidate.stabilization) add(candidate.copy(stabilization = false))
             }
         }
-    }.distinct()
+    }
 }
 
-/** 高帧率必须由本次预览、录像和效果组合明确支持。无法确认时交给后续候选降档。 */
-internal fun ClipSpec.acceptsSessionRates(query: () -> Set<Range<Int>>): Boolean =
-    fps <= 30 || query().any { it.contains(fps) }
+internal fun ClipSpec.rateIssue(query: () -> Set<Range<Int>>): String? {
+    if (fps <= 30) return null
+    val ranges = try { query() } catch (_: Exception) { return "会话帧率查询失败" }
+    return when {
+        ranges.isEmpty() -> "会话未报告帧率"
+        ranges.none { it.contains(fps) } -> "会话只报告 " + ranges.joinToString { "${it.lower}–${it.upper}" }
+        else -> null
+    }
+}
+
+internal fun ClipSpec.acceptsSessionRates(query: () -> Set<Range<Int>>) = rateIssue(query) == null
 
 internal fun measuredRate(frames: Long?, millis: Long?): String {
     if (frames == null || frames < 2 || millis == null || millis <= 0) return "帧率未知"
@@ -118,6 +127,7 @@ internal fun videoResult(error: Int, hasFile: Boolean): String = when {
     error == VideoRecordEvent.Finalize.ERROR_NONE && hasFile -> "视频已保存至 Movies/FrameGuide"
     error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE -> "存储空间不足，请清理后重试"
     error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA -> "录制时间太短，请重试"
+    error == VideoRecordEvent.Finalize.ERROR_ENCODING_FAILED -> "编码失败，请降低规格或关闭滤镜后重试"
     error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE -> "相机中断，请检查相册"
     else -> "视频保存失败，请检查相册和存储空间"
 }
@@ -135,6 +145,8 @@ internal class VideoSession(
     private val spec: ClipSpec,
     private val audioGranted: Boolean,
     private val filters: FilterFrames?,
+    private val lensKey: String,
+    private val history: VideoHistory,
     private val onPublished: (Uri) -> Unit,
     private val message: (String) -> Unit
 ) {
@@ -155,7 +167,19 @@ internal class VideoSession(
     /** 本次绑定使用的目标规格，文件实测结果由 verify 单独回填。 */
     var effective by mutableStateOf(spec)
         private set
-    var lastFile by mutableStateOf("")
+    private var qualityKnown by mutableStateOf<Boolean?>(null)
+    val selection get() = when (qualityKnown) {
+        null -> ""
+        false -> "目标 ${effective.label}（画质待确认）"
+        true -> "已选目标 " + effective.label
+    }
+    var sessionRates by mutableStateOf("")
+        private set
+    var attempts by mutableStateOf("")
+        private set
+    var lenses by mutableStateOf(listOf(LensOption("","默认")))
+        private set
+    var lens by mutableStateOf<VideoLens?>(null)
         private set
     var audioWarning by mutableStateOf(false)
         private set
@@ -174,6 +198,9 @@ internal class VideoSession(
         // 只释放本次的操作锁。迟到的 Finalize 仍然按真实结果提示保存状态。
         if (clip.phase == ClipPhase.FINISHING) {
             clip.finish()
+            history.update(sequence,"等待保存超时，请检查相册")
+            runCatching { active?.close() }
+            active = null
             if (!closed) fail("保存耗时较长，请稍后查看相册")
         }
     }
@@ -192,28 +219,29 @@ internal class VideoSession(
         close()
     }
 
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun build(s: ClipSpec) {
+        val physical = lens?.physical
         val rate = Range(s.fps,s.fps)
         preview = Preview.Builder().setTargetFrameRate(rate)
-            .setPreviewStabilizationEnabled(s.stabilization).build()
+            .setPreviewStabilizationEnabled(s.stabilization)
+            .apply { if (physical != null) Camera2Interop.Extender(this).setPhysicalCameraId(physical) }.build()
         val rec = Recorder.Builder()
             .setQualitySelector(QualitySelector.from(s.quality.quality))
             .apply { if (s.boost > 1f) setTargetVideoEncodingBitRate(s.targetBitrate()) }
             .setAspectRatio(AspectRatio.RATIO_16_9).build()
         recorder = rec
         capture = VideoCapture.Builder(rec).setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
-            .setTargetFrameRate(rate).setVideoStabilizationEnabled(s.stabilization).build()
+            .setTargetFrameRate(rate).setVideoStabilizationEnabled(s.stabilization)
+            .apply { if (physical != null) Camera2Interop.Extender(this).setPhysicalCameraId(physical) }.build()
     }
 
     @OptIn(ExperimentalSessionConfig::class)
-    private fun attach(source: ProcessCameraProvider, s: ClipSpec) {
-        provider = source
-        val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        val info = source.getCameraInfo(selector)
+    private fun attach(source: ProcessCameraProvider, selector: CameraSelector, info: CameraInfo, s: ClipSpec): String? {
         val caps = Recorder.getVideoCapabilities(info)
-        check(caps.isQualitySupported(s.quality.quality, DynamicRange.SDR))
-        if (s.stabilization) check(caps.isStabilizationSupported &&
-            Preview.getPreviewCapabilities(info).isStabilizationSupported)
+        if (!caps.isQualitySupported(s.quality.quality, DynamicRange.SDR)) return "CameraX 未列出此画质"
+        if (s.stabilization && (!caps.isStabilizationSupported ||
+            !Preview.getPreviewCapabilities(info).isStabilizationSupported)) return "预览或录像未开放防抖"
         val ranges = runCatching { info.supportedFrameRateRanges }.getOrDefault(emptySet())
         val target = if (s.fps > 30) s else s.copy(fps = minOf(s.fps, ranges.maxOfOrNull { it.upper } ?: s.fps))
         build(target)
@@ -222,10 +250,12 @@ internal class VideoSession(
         val rotation = view.display.rotation
         p.targetRotation = rotation
         c.targetRotation = rotation
-        check(target.acceptsSessionRates {
+        target.rateIssue {
             val session = SessionConfig(listOf(p, c), effects = listOfNotNull(effect?.effect))
-            info.getSupportedFrameRateRanges(session)
-        })
+            info.getSupportedFrameRateRanges(session).also { ranges ->
+                sessionRates = ranges.joinToString { "${it.lower}–${it.upper}" }
+            }
+        }?.let { return it }
         p.setSurfaceProvider(view.surfaceProvider)
         // 不使用视图视口：画幅由用例自身决定，转屏时无需重新绑定。
         val group = UseCaseGroup.Builder()
@@ -235,11 +265,13 @@ internal class VideoSession(
         val selected = c.selectedQuality
         val quality = ClipQuality.entries.firstOrNull { it.quality == selected } ?: target.quality
         effective = target.copy(quality = quality)
-        if (effective != spec) message("已调整目标规格 · " + effective.label)
+        qualityKnown = selected == quality.quality
         detachZoom = zoom.bind(bound,main)
         cameraState = bound.cameraInfo.cameraState
         view.previewStreamState.observe(owner,stream)
         cameraState?.observe(owner,camera)
+        if (effective != spec && !closed) message("已调整目标规格 · " + effective.label)
+        return null
     }
 
     fun updateGrade(grade: Grade) { effect?.grade = grade }
@@ -254,12 +286,33 @@ internal class VideoSession(
                 if (closed) return@doOnLayout
                 val source = runCatching { future.get() }.getOrNull()
                 if (source == null) { fail("无法连接相机，请重试"); return@doOnLayout }
-                for (candidate in spec.attempts(hasMic())) {
-                    if (runCatching { attach(source,candidate) }.isSuccess) return@doOnLayout
-                    detachZoom?.invoke()
-                    detachZoom = null
-                    runCatching { source.unbindAll() }
+                provider = source
+                val base = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                lenses = PhotoCapability.lenses(source,front)
+                val defaultId = runCatching { PhotoCapability.cameraId(source.getCameraInfo(base)) }.getOrNull()
+                lens = videoLens(defaultId,lenses,lensKey)
+                if (lensKey.isNotEmpty() && lens == null) {
+                    fail("所选镜头已不可用，请选择默认镜头")
+                    return@doOnLayout
                 }
+                // Select the logical parent. Set physical IDs on both output surfaces in build().
+                val selector = if (lensKey.isEmpty()) base else PhotoCapability.selector(base,"L:${lens?.logical}")
+                val info = runCatching { source.getCameraInfo(selector) }.getOrNull()
+                if (info == null) { fail("无法访问所选镜头"); return@doOnLayout }
+                val trace = mutableListOf<String>()
+                for (candidate in spec.attempts(hasMic())) {
+                    val reason = try { attach(source,selector,info,candidate) }
+                        catch (e: Exception) { "配置或绑定失败（${e.javaClass.simpleName}）" }
+                    if (closed) return@doOnLayout
+                    if (reason == null) {
+                        attempts = trace.joinToString("\n")
+                        return@doOnLayout
+                    }
+                    trace += "${candidate.quality.label} · ${candidate.fps}fps" +
+                        (if (candidate.stabilization) " · 防抖" else "") + " · $reason"
+                    releaseBinding()
+                }
+                attempts = trace.joinToString("\n")
                 fail(if (effect == null) "此镜头暂不支持录像，请换镜头重试"
                     else "此镜头无法绑定调色，请切换原色重试")
             }
@@ -276,7 +329,7 @@ internal class VideoSession(
         android.content.pm.PackageManager.PERMISSION_GRANTED
 
     // 文件实测值独立于下一次录制配置。缺帧数时不拿请求帧率或慢动作采集帧率代替。
-    private fun verify(uri: Uri, id: Long, expectedAudio: Boolean, interrupted: Boolean) {
+    private fun verify(uri: Uri, id: Long, target: ClipSpec, interrupted: Boolean, details: String) {
         Dispatchers.IO.asExecutor().execute {
             val actual = runCatching {
                 val reader = MediaMetadataRetriever()
@@ -289,18 +342,19 @@ internal class VideoSession(
                         number(MediaMetadataRetriever.METADATA_KEY_DURATION))
                     val audio = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
                     val track = when {
-                        expectedAudio && !audio -> "缺少音轨"
+                        target.audio && !audio -> "缺少音轨"
                         interrupted -> "录音曾中断"
                         audio -> "有音轨"
                         else -> "静音"
                     }
-                    val timing = if (audio) checkTracks(app,uri) else ""
-                    listOf("${width}×${height}",rate,track,timing).filter { it.isNotEmpty() }.joinToString(" · ")
+                    val timing = checkTracks(app,uri,target.fps,audio)
+                    val summary = "${width}×${height} · $rate · $track"
+                    val bitrate = number(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.takeIf { it > 0 }
+                        ?.let { String.format(Locale.ROOT," · 总码率 %.1fMbps",it/1_000_000.0) }.orEmpty()
+                    summary to "$summary$bitrate\n$timing"
                 } finally { reader.release() }
-            }.getOrDefault("无法读取文件规格")
-            main.execute {
-                if (!closed && id == sequence) lastFile = actual
-            }
+            }.getOrDefault("无法读取文件规格" to "无法读取文件规格")
+            main.execute { history.update(id,"$details\n文件 · ${actual.second}",actual.first) }
         }
     }
 
@@ -308,8 +362,9 @@ internal class VideoSession(
         val rec = recorder
         if (!ready || rec == null || !app.getSystemService(PowerManager::class.java).isInteractive ||
             app.getSystemService(KeyguardManager::class.java).isKeyguardLocked || !clip.begin()) return
-        val id = ++sequence
-        lastFile = ""
+        val id = history.begin()
+        sequence = id
+        var finalized = false
         audioWarning = false
         try {
             val output = MediaStoreOutputOptions.Builder(app.contentResolver,MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
@@ -317,6 +372,7 @@ internal class VideoSession(
             handler.postDelayed(startTimeout,10_000)
             val pending = rec.prepareRecording(app,output)
             // 按实际生效的规格录音，回退后声音状态与录制保持一致。
+            effective = effective.copy(audio = spec.audio)
             if (effective.audio && !hasMic()) {
                 effective = effective.copy(audio = false)
                 message("麦克风权限已失效，本次静音")
@@ -330,18 +386,23 @@ internal class VideoSession(
                 effective = effective.copy(audio = false)
                 message("麦克风不可用，本次静音")
             }
-            active = pending.start(main) { event ->
+            val details = "${lens?.label.orEmpty()} · ${if (effect == null) "直出" else "滤镜管线"}" +
+                "\n请求 · ${spec.label}\n$selection"
+            active = pending.start(main) callback@{ event ->
+                if (id != sequence || finalized) return@callback
                 when (event) {
                     is VideoRecordEvent.Start -> {
                         handler.removeCallbacks(startTimeout)
                         clip.started()
                     }
                     is VideoRecordEvent.Status -> {
+                        if (clip.phase != ClipPhase.RECORDING) return@callback
                         clip.tick(event.recordingStats.recordedDurationNanos)
                         if (effective.audio && event.recordingStats.audioStats.audioState != AudioStats.AUDIO_STATE_ACTIVE)
                             audioWarning = true
                     }
                     is VideoRecordEvent.Finalize -> {
+                        finalized = true
                         handler.removeCallbacks(startTimeout)
                         handler.removeCallbacks(finalizeTimeout)
                         active = null
@@ -353,8 +414,9 @@ internal class VideoSession(
                         }
                         if (uri != Uri.EMPTY && event.error == VideoRecordEvent.Finalize.ERROR_NONE) {
                             if (!closed && id == sequence) onPublished(uri)
-                            verify(uri, id, effective.audio, audioWarning)
-                        }
+                            history.update(id,"$details\n正在读取文件规格")
+                            verify(uri,id,effective,audioWarning,details)
+                        } else history.update(id,"$details\n" + videoResult(event.error,uri != Uri.EMPTY))
                         Toast.makeText(app,videoResult(event.error,uri != Uri.EMPTY),Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -362,6 +424,7 @@ internal class VideoSession(
         } catch (_: Exception) {
             handler.removeCallbacks(startTimeout)
             clip.finish()
+            history.update(id,"录像启动失败")
             fail("录像启动失败，请检查相机和存储空间")
         }
     }
@@ -374,6 +437,9 @@ internal class VideoSession(
         catch (_: IllegalStateException) {
             handler.removeCallbacks(finalizeTimeout)
             clip.finish()
+            history.update(sequence,"录像结束异常，请检查相册")
+            runCatching { active?.close() }
+            active = null
             fail("录像结束异常，请检查相册")
         }
     }
@@ -385,13 +451,25 @@ internal class VideoSession(
         stop()
         handler.removeCallbacks(timeout)
         handler.removeCallbacks(startTimeout)
+        releaseBinding()
+        effect?.close()
+    }
+
+    private fun releaseBinding() {
         view.previewStreamState.removeObserver(stream)
         detachZoom?.invoke()
         detachZoom = null
         cameraState?.removeObserver(camera)
         val p = preview
         val c = capture
-        if (p != null && c != null) provider?.unbind(p,c)
-        effect?.close()
+        if (p != null && c != null) runCatching { provider?.unbind(p,c) }
+        cameraState = null
+        preview = null
+        capture = null
+        recorder = null
+        streaming = false
+        open = false
+        sessionRates = ""
+        qualityKnown = null
     }
 }
