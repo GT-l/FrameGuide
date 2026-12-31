@@ -30,6 +30,9 @@ internal class Studio(private val message: (String) -> Unit = {}) {
     var autoFood by mutableStateOf(true)
     var food by mutableStateOf(false)
     val scenery get() = mode == Mode.FRAME && !professional && guide == GuideChoice.SCENERY
+    /** 景物建议（推荐焦段/构图）在默认拍照模式下同样运行；人像指导与关闭指导时不打扰。 */
+    val coach get() = mode == Mode.FRAME && !professional &&
+        guide != GuideChoice.OFF && guide != GuideChoice.PORTRAIT
     var guide by mutableStateOf(GuideChoice.AUTO)
         private set
     private var detector = SubjectGuide()

@@ -108,7 +108,7 @@ class CapturePipelineTest {
                 lut.color(0xff958263.toInt(),1f)
             } finally { tile.recycle() }
         }
-        assertEquals(12,colors.toSet().size)
+        assertEquals(LutEntry.defaults.size,colors.toSet().size)
         val original = FilterFrames.tile(source,CubeLut.preset("mono"),0f)
         assertEquals(Color.RED,original.getPixel(4,4))
         original.recycle()

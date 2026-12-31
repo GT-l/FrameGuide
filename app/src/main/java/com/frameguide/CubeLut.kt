@@ -145,6 +145,12 @@ internal class CubeLut private constructor(
                     floatArrayOf(v,v,v+.025f*(1-y))
                 }
                 "night" -> floatArrayOf(1.23f*r-.085f, 1.09f*g-.115f, 1.19f*b+.08f-.12f*y)
+                "rose" -> floatArrayOf(1.0f*r+.04f*y+.02f, .92f*g+.05f*y+.005f, 1.03f*b+.03f*y)
+                "sand" -> floatArrayOf(1.0f*r+.06f*y+.02f, .90f*g+.07f*y+.025f, .76f*b+.05f*y+.05f)
+                "mist" -> {
+                    val yy = (y-.5f)*.9f+.5f
+                    floatArrayOf(.82f*r+.18f*yy, .82f*g+.18f*yy, .84f*b+.16f*yy)
+                }
                 else -> error("未知预设")
             }
         }

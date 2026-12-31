@@ -29,6 +29,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlin.math.roundToInt
@@ -197,8 +198,10 @@ private fun Modifier.circleTouch(enabled: Boolean): Modifier = pointerInput(enab
         .selectable(selected = chosen, interactionSource = source, indication = null,
             enabled = enabled, role = Role.RadioButton, onClick = action),
         contentAlignment = Alignment.Center) {
-        Text(label,Modifier.background(bg,CircleShape).padding(horizontal = 11.dp, vertical = 6.dp),
+        Text(label,Modifier.sizeIn(minWidth = 32.dp).background(bg,CircleShape)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
             color = fg, fontSize = 14.sp,fontWeight = if(chosen) FontWeight.SemiBold else FontWeight.Medium,
+            textAlign = TextAlign.Center,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -233,35 +236,91 @@ private fun Modifier.circleTouch(enabled: Boolean): Modifier = pointerInput(enab
     }
 }
 
-/** 统一使用圆形滑块，替代 Material 默认的竖条手柄。按压时放大并变金色，拖动按档位给轻触反馈。 */
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 自绘圆形滑块：轨道连续贯穿拇指中心，填充段一直画到拇指正下方，不再有断开的黑缝。
+ * 按压时拇指放大变金，拖动按档位给轻触反馈；点按轨道任意位置直接跳到该值。
+ */
 @Composable internal fun RoundSlider(
     value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0,
     onValueChangeFinished: (() -> Unit)? = null
 ) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
     val motion = LocalMotionEnabled.current
+    var pressed by remember { mutableStateOf(false) }
     val grow by animateFloatAsState(if (pressed) 1.24f else 1f,
         if (motion) Motion.press else snap(),label = "slider thumb")
-    val haptic = LocalHapticFeedback.current
     var lastTick by remember(valueRange,steps) { mutableFloatStateOf(Float.NaN) }
     val span = valueRange.endInclusive - valueRange.start
-    Slider(value = value, onValueChange = { next ->
-        if (span > 0f && !span.isNaN()) {
-            val mark = if (steps > 0) (next * (steps + 1)).roundToInt().toFloat()
-            else (next / span * 10).roundToInt().toFloat()
-            if (mark != lastTick) {
-                lastTick = mark
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    val fraction = if (span > 0f && !span.isNaN()) ((value - valueRange.start)/span).coerceIn(0f,1f) else 0f
+    val set by rememberUpdatedState(onValueChange)
+    val done by rememberUpdatedState(onValueChangeFinished)
+    Box(modifier.height(48.dp)
+        .semantics(mergeDescendants = true) {
+            progressBarRangeInfo = ProgressBarRangeInfo(value,valueRange,steps)
+            setProgress {
+                val snapped = if (steps > 0)
+                    (it.coerceIn(0f,1f)*(steps+1)).roundToInt()*(span/(steps+1))
+                else it.coerceIn(0f,1f)*span
+                set(valueRange.start + snapped)
+                true
             }
         }
-        onValueChange(next)
-    }, onValueChangeFinished = onValueChangeFinished, interactionSource = source,
-        modifier = modifier, valueRange = valueRange, steps = steps,
-        thumb = { Box(Modifier.size(22.dp).graphicsLayer { scaleX = grow; scaleY = grow }
-            .background(if (pressed) gold else Color.White, CircleShape)) })
+        .pointerInput(valueRange,steps) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                pressed = true
+                down.consume()
+                fun apply(x: Float) {
+                    if (span <= 0f || span.isNaN()) return
+                    val inset = 11.dp.toPx()
+                    val reach = size.width - 2*inset
+                    val f = if (reach > 0f) ((x - inset)/reach).coerceIn(0f,1f) else 0f
+                    val mark = if (steps > 0) (f*(steps+1)).roundToInt().toFloat()
+                        else (f*10).roundToInt().toFloat()
+                    if (mark != lastTick) {
+                        lastTick = mark
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    val snapped = if (steps > 0) (f*(steps+1)).roundToInt()*(span/(steps+1)) else f*span
+                    set(valueRange.start + snapped)
+                }
+                apply(down.position.x)
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: break
+                        if (!change.pressed) break
+                        change.consume()
+                        apply(change.position.x)
+                    }
+                } finally {
+                    pressed = false
+                    done?.invoke()
+                }
+            }
+        }) {
+        Canvas(Modifier.fillMaxSize()) {
+            val y = size.height/2f
+            val inset = 11.dp.toPx()
+            val x0 = inset
+            val x1 = (size.width - inset).coerceAtLeast(x0)
+            drawLine(Color.White.copy(.22f),Offset(x0,y),Offset(x1,y),4.dp.toPx(),StrokeCap.Round)
+            if (x1 > x0 && fraction > 0f)
+                drawLine(gold,Offset(x0,y),Offset(x0 + (x1-x0)*fraction,y),4.dp.toPx(),StrokeCap.Round)
+            if (steps > 0) for (i in 1..steps)
+                drawCircle(Color.White.copy(.4f),2.dp.toPx(),Offset(x0 + (x1-x0)*i/(steps+1f),y))
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val y = size.height/2f
+            val inset = 11.dp.toPx()
+            val x0 = inset
+            val x1 = (size.width - inset).coerceAtLeast(x0)
+            val cx = if (x1 > x0) x0 + (x1-x0)*fraction else x0
+            drawCircle(if (pressed) gold else Color.White,11.dp.toPx()*grow,Offset(cx,y))
+            drawCircle(Color.Black.copy(.22f),11.dp.toPx()*grow,Offset(cx,y),style = Stroke(1.dp.toPx()))
+        }
+    }
 }
 
 @Composable internal fun CaptureButton(

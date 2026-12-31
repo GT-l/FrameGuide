@@ -1,5 +1,12 @@
 # 当前执行进度
 
+## 0.3.13（16）发布中
+
+基于 0.3.12（ff61261）叠加手势与样式打磨、滤镜扩展与景物建议扩展，从 main 通过 GitHub Actions 云端打包发版。
+
+- [更新说明](releases/v0.3.13.md)。长按缩放条不抬指直接拖动拨盘（withTimeoutOrNull 判定长按，Initial pass 消费事件）；自绘 RoundSlider 连续轨道贯穿拇指；变焦倍率单数字高亮保持正圆；新增玫瑰/沙丘/晨雾 3 款经样张验证的滤镜；景物建议（推荐焦段/构图）扩展到默认拍照模式（Studio.coach，人像与关闭指导除外）。
+- 本地全量单测 304 项，302 通过；2 项失败为 PendingPhotos.keep 在 Windows 环境的既有问题。
+
 ## 0.3.12（15）发布中
 
 基于 0.3.11（56f7b5d）叠加交互打磨与视频专业选项，从 main 通过 GitHub Actions 云端打包发版。继续使用原有自用证书，差分来源由 scripts/release-deltas.py 自动选择。

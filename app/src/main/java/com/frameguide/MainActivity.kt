@@ -258,7 +258,7 @@ class MainActivity : ComponentActivity() {
         val geometry = settingsFrame.geometry(horizontal)
         val output = settingsFrame.output
         SideEffect {
-            s.session?.landscape = if (s.scenery)
+            s.session?.landscape = if (s.coach)
                 SceneRequest(geometry,s.framing,s.food,s.front,s.zoom.ratio,s.zoom.range?.max ?: 1f,
                     s.autoFood,photoInfo.limits.lenses.find { it.key == photoInfo.effective.lens }?.equivalent
                         ?: s.zoom.baseMm,photoInfo.limits.lenses) else null
@@ -517,7 +517,15 @@ class MainActivity : ComponentActivity() {
                 }
                 s.mode == Mode.SCENE -> if (s.locked) s.scene?.label ?: "正在锁定无人背景…" else "固定机位，让人物离开画面"
                 s.professional -> ""
-                s.scenery -> if (s.showLevel && kotlin.math.abs(s.level ?: 0f) > 5f) "调平手机" else s.session?.advice.orEmpty()
+                s.coach -> {
+                    val tip = s.session?.advice.orEmpty()
+                    when {
+                        s.scenery && s.showLevel && kotlin.math.abs(s.level ?: 0f) > 5f -> "调平手机"
+                        tip.isNotEmpty() -> tip
+                        s.scenery -> ""
+                        else -> s.tip.text
+                    }
+                }
                 else -> s.tip.text
             }
             val bottom = Modifier.align(Alignment.BottomCenter).padding(6.dp)
