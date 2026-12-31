@@ -1,6 +1,13 @@
 package com.frameguide
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -182,8 +189,12 @@ internal fun scaleFor(key: Parameter, l: SensorLimits, v: SensorValues, m: Senso
                 }
             }
         } else if (depth!=null) Press("对比景深",selected=compare,action=toggleCompare) { Glyph(Mark.EYE, gold) }
-        if (key!=null && current!=null && (key!=Parameter.DEPTH || reason==null)) {
-            androidx.compose.runtime.key(key) { Dial(key,current) }
+        // 参数切换与收起都做淡入淡出，刻度不生硬跳变。
+        AnimatedContent(targetState = if (key!=null && current!=null &&
+            (key!=Parameter.DEPTH || reason==null)) key to current else null,
+            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(90)) },
+            contentAlignment=Alignment.Center,label="pro dial") { pair ->
+            pair?.let { (k,scale) -> androidx.compose.runtime.key(k) { Dial(k,scale) } }
         }
         val density = LocalDensity.current
         val cell = with(density) { maxOf(48.dp,46.sp.toDp()) }
@@ -192,6 +203,9 @@ internal fun scaleFor(key: Parameter, l: SensorLimits, v: SensorValues, m: Senso
             if (!compact) Press("恢复自动",action=reset) { Glyph(Mark.UNDO,Color.White,19.dp) }
             for ((option,scale) in options) {
                 val selected = key==option
+                val motion = LocalMotionEnabled.current
+                val mark by animateDpAsState(if (selected) 16.dp else 0.dp,
+                    if (motion) Motion.size else snap(),label="pro mark")
                 val name = if (option==Parameter.FOCUS && values.focus==null) "AF" else option.title
                 val value = when {
                     scale==null -> "—"
@@ -208,7 +222,7 @@ internal fun scaleFor(key: Parameter, l: SensorLimits, v: SensorValues, m: Senso
                         Text(value,color=if(selected || scale?.auto==false) gold else Color.White,fontSize=13.sp,
                             fontWeight=FontWeight.SemiBold,maxLines=1)
                     }
-                    if (selected) Box(Modifier.align(Alignment.BottomCenter).width(16.dp).height(2.dp).background(gold,CircleShape))
+                    Box(Modifier.align(Alignment.BottomCenter).width(mark).height(2.dp).background(gold,CircleShape))
                 }
             }
         }

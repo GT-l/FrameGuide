@@ -226,7 +226,8 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             }
         }
         Strip {
-            for (rate in listOf(30,60)) Segment("${rate}fps",spec.fps == rate,enabled = enabled) {
+            // 120fps 只有设备帧率范围明确包含才会绑定，否则按候选顺序自动回退并在顶部显示实际值。
+            for (rate in listOf(30,60,120)) Segment("${rate}fps",spec.fps == rate,enabled = enabled) {
                 onSpec(spec.copy(fps = rate))
             }
             Segment("防抖",spec.stabilization,enabled = enabled) {
@@ -236,9 +237,15 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
                 if (audioGranted) onSpec(spec.copy(audio = !spec.audio)) else onAudio()
             }
         }
+        Strip {
+            Text("码率",color = secondaryText,fontSize = 13.sp,fontWeight = FontWeight.Medium)
+            Segment("标准",spec.boost == 1f,enabled = enabled) { onSpec(spec.copy(boost = 1f)) }
+            Segment("高",spec.boost == 1.6f,enabled = enabled) { onSpec(spec.copy(boost = 1.6f)) }
+            Segment("极高",spec.boost == 2.4f,enabled = enabled) { onSpec(spec.copy(boost = 2.4f)) }
+        }
         TextButton({ onSpec(ClipSpec(audio = spec.audio && audioGranted)) },enabled = enabled) {
             Text("恢复默认录像规格")
         }
-        Note("这里显示目标规格。保存后在取景顶部查看文件分辨率、平均帧率和音轨。")
+        Note("这里显示目标规格。帧率或防抖不受支持时自动降档，保存后在取景顶部查看实际分辨率、平均帧率和音轨。高码率按 1080p 约 24Mbps 基准倍增，编码器可能自动调整。")
     }
 }

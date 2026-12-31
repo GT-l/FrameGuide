@@ -1,5 +1,12 @@
 # 当前执行进度
 
+## 0.3.12（15）发布中
+
+基于 0.3.11（56f7b5d）叠加交互打磨与视频专业选项，从 main 通过 GitHub Actions 云端打包发版。继续使用原有自用证书，差分来源由 scripts/release-deltas.py 自动选择。
+
+- [更新说明](releases/v0.3.12.md)。滑动条按压反馈与触觉、专业刻度盘切换过渡、变焦条展开过渡、专业快门就绪态；录像新增 120fps 与码率三档（标准/高 1.6×/极高 2.4×，按分辨率基准注入目标编码码率）。
+- 本地全量单测 304 项，302 通过；2 项失败（DepthTest、VirtualCaptureTest 各 1）均为 PendingPhotos.keep 的 File.renameTo 在 Windows 环境失败的既有环境问题，Linux CI 不受影响。
+
 ## 0.3.11（14）发布记录
 
 基于已发布的 4848e80，按用户指示从 main 通过 GitHub Actions 云端打包。以 [Release 及其 SHA256SUMS](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.11) 和 [发布工作流](https://github.com/GT-l/FrameGuide/actions/workflows/android.yml) 为最终状态和文件依据。继续使用原有自用证书。差分来源选中已发布 v0.3.10 和 v0.3.8，完整包始终保留。

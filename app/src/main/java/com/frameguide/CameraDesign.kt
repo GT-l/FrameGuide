@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import kotlin.math.roundToInt
 
 internal val gold = Color(0xffffd454)
 internal val mint = Color(0xff75f5be)
@@ -232,16 +233,35 @@ private fun Modifier.circleTouch(enabled: Boolean): Modifier = pointerInput(enab
     }
 }
 
-/** 统一使用圆形滑块，替代 Material 默认的竖条手柄。 */
+/** 统一使用圆形滑块，替代 Material 默认的竖条手柄。按压时放大并变金色，拖动按档位给轻触反馈。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun RoundSlider(
     value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0,
     onValueChangeFinished: (() -> Unit)? = null
 ) {
-    Slider(value = value, onValueChange = onValueChange, modifier = modifier, valueRange = valueRange,
-        steps = steps, onValueChangeFinished = onValueChangeFinished,
-        thumb = { Box(Modifier.size(22.dp).background(Color.White, CircleShape)) })
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val motion = LocalMotionEnabled.current
+    val grow by animateFloatAsState(if (pressed) 1.24f else 1f,
+        if (motion) Motion.press else snap(),label = "slider thumb")
+    val haptic = LocalHapticFeedback.current
+    var lastTick by remember(valueRange,steps) { mutableFloatStateOf(Float.NaN) }
+    val span = valueRange.endInclusive - valueRange.start
+    Slider(value = value, onValueChange = { next ->
+        if (span > 0f && !span.isNaN()) {
+            val mark = if (steps > 0) (next * (steps + 1)).roundToInt().toFloat()
+            else (next / span * 10).roundToInt().toFloat()
+            if (mark != lastTick) {
+                lastTick = mark
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+        onValueChange(next)
+    }, onValueChangeFinished = onValueChangeFinished, interactionSource = source,
+        modifier = modifier, valueRange = valueRange, steps = steps,
+        thumb = { Box(Modifier.size(22.dp).graphicsLayer { scaleX = grow; scaleY = grow }
+            .background(if (pressed) gold else Color.White, CircleShape)) })
 }
 
 @Composable internal fun CaptureButton(

@@ -23,6 +23,7 @@ import androidx.lifecycle.Observer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import java.util.Locale
+import kotlin.math.roundToInt
 
 internal enum class ClipPhase { IDLE, STARTING, RECORDING, FINISHING }
 
@@ -57,18 +58,30 @@ internal enum class ClipQuality(val label: String, val quality: Quality) {
     HD("720p", Quality.HD), FHD("1080p", Quality.FHD), UHD("4K", Quality.UHD)
 }
 
-/** 录像规格。画质、帧率或防抖不受支持时回退到默认值。 */
+/** 录像规格。画质、帧率或防抖不受支持时回退到默认值。boost 是相对常规码率的倍数。 */
 internal data class ClipSpec(
     val quality: ClipQuality = ClipQuality.FHD,
     val fps: Int = 30,
     val stabilization: Boolean = false,
-    val audio: Boolean = false
+    val audio: Boolean = false,
+    val boost: Float = 1f
 ) {
     val label: String get() = buildString {
         append(quality.label).append(" · ").append(fps).append("fps")
         if (stabilization) append(" · 防抖")
         append(if (audio) " · 有声" else " · 静音")
+        when { boost >= 2.2f -> append(" · 极高码率"); boost > 1f -> append(" · 高码率") }
     }
+}
+
+/** 按分辨率档位估算常规目标码率；编码器会把请求当作上限建议。 */
+internal fun ClipSpec.targetBitrate(): Int {
+    val base = when (quality) {
+        ClipQuality.HD -> 12_000_000f
+        ClipQuality.FHD -> 24_000_000f
+        ClipQuality.UHD -> 55_000_000f
+    }
+    return (base * boost).roundToInt()
 }
 
 internal fun ClipSpec.attempts(mic: Boolean): List<ClipSpec> {
@@ -185,6 +198,7 @@ internal class VideoSession(
             .setPreviewStabilizationEnabled(s.stabilization).build()
         val rec = Recorder.Builder()
             .setQualitySelector(QualitySelector.from(s.quality.quality))
+            .apply { if (s.boost > 1f) setTargetVideoEncodingBitRate(s.targetBitrate()) }
             .setAspectRatio(AspectRatio.RATIO_16_9).build()
         recorder = rec
         capture = VideoCapture.Builder(rec).setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)

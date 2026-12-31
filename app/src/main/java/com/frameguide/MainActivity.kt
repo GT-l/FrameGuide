@@ -661,7 +661,7 @@ class MainActivity : ComponentActivity() {
         },dock = {
             RecentButton(recent,unlocked) { s.cancel(); reviewRecent() }
             if (wideDock) gridButton()
-            CaptureButton(s.ready && !s.zoom.pending && unlocked && !rig.pro.applying && !color.comparing && !compareDepth,"拍照",s.canShootNow && !s.professional,s.saving) {
+            CaptureButton(s.ready && !s.zoom.pending && unlocked && !rig.pro.applying && !color.comparing && !compareDepth,"拍照",s.canShootNow,s.saving) {
                 s.manualShot { s.session?.takePicture(it) }
             }
             if (wideDock) filterButton()

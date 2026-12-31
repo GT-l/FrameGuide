@@ -1,6 +1,13 @@
 package com.frameguide
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -39,7 +46,12 @@ private val glass = Color(0xd917171a)
     val mm = zoom.baseMm?.let { "约 ${(it*value).roundToInt()} mm" }
     val reading = "${value.zoomLabel()}×"
     BackHandler(expanded) { expanded = false }
-    if (expanded) {
+    // 收起/展开共用一次淡入缩放过渡，高度由 AnimatedContent 平滑变化。
+    AnimatedContent(targetState = expanded,transitionSpec = {
+        (fadeIn(tween(150)) + scaleIn(initialScale = .95f)) togetherWith
+            (fadeOut(tween(90)) + scaleOut(targetScale = .95f))
+    },contentAlignment = Alignment.TopCenter,label = "zoom expand") { open ->
+        if (open) {
         Column(modifier.widthIn(max = 354.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp))
             .background(glass),horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp,end = 4.dp),
@@ -105,6 +117,7 @@ private val glass = Color(0xd917171a)
             }
         }
     }
+}
 }
 
 @Composable private fun ZoomDial(zoom: CameraZoom, bounds: ZoomRange) {
