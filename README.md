@@ -6,9 +6,9 @@
 
 照着拍用本机相机和单人参考照辅助拍摄。参考人物的骨架或轮廓显示在取景画面里。照片保存至相册 `Pictures/FrameGuide`，辅助线不写入照片。
 
-**[下载 v0.3.13 测试版 APK](https://github.com/GT-l/FrameGuide/releases/download/v0.3.13/frameguide-release.apk)** · [版本说明、图标与 SHA256SUMS](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.13)
+**[下载 v0.3.16 测试版 APK](https://github.com/GT-l/FrameGuide/releases/download/v0.3.16/frameguide-release.apk)** · [版本说明、图标与 SHA256SUMS](https://github.com/GT-l/FrameGuide/releases/tag/v0.3.16)
 
-支持 Android 10 及以上，版本代码 14。仅供自测，使用公开签名。真机验收进度见 [STATUS.md](docs/STATUS.md)。
+支持 Android 10 及以上，版本代码 20。仅供自测，使用公开签名。真机验收进度见 [STATUS.md](docs/STATUS.md)。
 
 ## 开发版新功能
 

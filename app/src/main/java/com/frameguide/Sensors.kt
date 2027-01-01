@@ -11,45 +11,65 @@ import android.view.View
 import androidx.compose.runtime.*
 import kotlin.math.*
 
-// 仅在前台采集重力。接近俯拍、仰拍时横滚角不可靠，不参与评分。
+// 重力传感器沿设备自然坐标系给值。quarter 表示基准线在画布上顺时针旋转的直角数。
+// 正偏角表示屏幕右边更高，故水平线在向下为正的 Canvas 上向右下倾斜。
+internal data class Horizon(val quarter: Int, val tilt: Float) {
+    fun forDisplay(rotation: Int): Horizon {
+        val turns = when (rotation) {
+            Surface.ROTATION_90 -> 1
+            Surface.ROTATION_180 -> 2
+            Surface.ROTATION_270 -> 3
+            else -> 0
+        }
+        return copy(quarter = (quarter - turns + 4) % 4)
+    }
+}
+
+internal fun gravityHorizon(x: Float, y: Float, previous: Horizon?): Horizon? {
+    if (!x.isFinite() || !y.isFinite() || hypot(x,y) < 4f) return null
+    val angle = Math.toDegrees(atan2(x,y).toDouble()).roundToInt()
+    fun deviation(q: Int) = (angle - q * 90 + 540) % 360 - 180
+    // 在自然坐标中保留 5° 滞回，避免 45° 附近基准边来回跳动。
+    val q = previous?.quarter?.takeIf { abs(deviation(it)) <= 50 }
+        ?: ((angle + 405) / 90) % 4
+    return Horizon(q, deviation(q).toFloat())
+}
+
 @Composable internal fun observeRotation(view: View, active: Boolean, studio: Studio): Int {
-    var rotation by remember { mutableIntStateOf(Surface.ROTATION_0) }
-    DisposableEffect(active, view) {
+    var rotation by remember(view) { mutableIntStateOf(view.display?.rotation ?: Surface.ROTATION_0) }
+    DisposableEffect(active, view, studio, studio.showLevel) {
         val displays = view.context.getSystemService(DisplayManager::class.java)
-        val listener = object : DisplayManager.DisplayListener {
+        val sensors = view.context.getSystemService(SensorManager::class.java)
+        var natural: Horizon? = null
+        val displayListener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(id: Int) = Unit
             override fun onDisplayRemoved(id: Int) = Unit
             override fun onDisplayChanged(id: Int) {
-                view.display?.let { rotation = it.rotation }
+                view.display?.let {
+                    rotation = it.rotation
+                    studio.horizon = natural?.forDisplay(rotation)
+                }
             }
         }
-        if (active) {
-            listener.onDisplayChanged(0)
-            displays.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
-        }
-        onDispose { displays.unregisterDisplayListener(listener) }
-    }
-    DisposableEffect(active, rotation, studio.showLevel) {
-        val sensors = view.context.getSystemService(SensorManager::class.java)
         val listener = object : SensorEventListener {
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
             override fun onSensorChanged(event: SensorEvent) {
-                val x = event.values[0]
-                val y = event.values[1]
-                val (dx,dy) = when (rotation) {
-                    Surface.ROTATION_90 -> -y to x
-                    Surface.ROTATION_180 -> -x to -y
-                    Surface.ROTATION_270 -> y to -x
-                    else -> x to y
-                }
-                studio.level = if (hypot(dx,dy) < 4f) null else
-                    Math.toDegrees(atan2(dx,dy).toDouble()).roundToInt().toFloat()
+                natural = gravityHorizon(event.values[0], event.values[1], natural)
+                studio.horizon = natural?.forDisplay(rotation)
             }
         }
-        if (active && studio.showLevel) sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let {
-            sensors.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI)
+        if (active) {
+            displayListener.onDisplayChanged(0)
+            displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+            if (studio.showLevel) sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let {
+                sensors.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI)
+            }
         }
-        onDispose { sensors.unregisterListener(listener); studio.level = null }
+        onDispose {
+            displays.unregisterDisplayListener(displayListener)
+            sensors.unregisterListener(listener)
+            studio.horizon = null
+        }
     }
     return rotation
 }

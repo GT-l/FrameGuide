@@ -24,7 +24,7 @@ android {
         applicationId 'com.frameguide'
         minSdk 29
         targetSdk 35
-        versionCode 19
+        versionCode 20
         javaCompileOptions { annotationProcessorOptions { arguments += ["room.schemaLocation": "$projectDir/schemas".toString()] } }
         versionName '0.3.16'
     }

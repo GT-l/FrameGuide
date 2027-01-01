@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.*
@@ -168,11 +169,20 @@ internal fun Modifier.finderGesture(
             drawRect(shade, Offset(w-x,y), Size(x,box.height))
             drawRect(lime, Offset(x,y), box, style = Stroke(2.dp.toPx()))
         }
-        if (s.showLevel && !s.free) s.level?.let {
-            val y = h*.78f
-            val delta = tan(Math.toRadians(it.coerceIn(-35f,35f).toDouble())).toFloat()*w*.12f
-            drawLine(Color.White, Offset(w*.34f,y), Offset(w*.66f,y), 1.dp.toPx(), pathEffect = dash)
-            drawLine(lime, Offset(w*.38f,y-delta), Offset(w*.62f,y+delta), 2.dp.toPx())
+        if (s.showLevel && !s.free) s.horizon?.let { horizon ->
+            // 使用实际裁切框。只转水平仪，网格、镜像和成片均不参与这个坐标变换。
+            val sideways = horizon.quarter % 2 != 0
+            val span = if (sideways) h else w
+            val height = if (sideways) w else h
+            val anchor = center + Offset(0f, height * .28f)
+            val baseline = Offset(span * .16f, 0f)
+            val arm = Offset(min(span * .12f, height * .21f), 0f)
+            rotate(horizon.quarter * 90f, center) {
+                drawLine(Color.White, anchor - baseline, anchor + baseline, 1.dp.toPx(), pathEffect = dash)
+                rotate(horizon.tilt, anchor) {
+                    drawLine(lime, anchor - arm, anchor + arm, 2.dp.toPx())
+                }
+            }
         }
     }
 }

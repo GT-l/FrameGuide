@@ -114,7 +114,8 @@ internal class Studio(private val message: (String) -> Unit = {}, val captures: 
     var showScore by mutableStateOf(false)
     var showReferenceDetails by mutableStateOf(true)
     var showLevel by mutableStateOf(true)
-    var level by mutableStateOf<Float?>(null)
+    var horizon by mutableStateOf<Horizon?>(null)
+    val level get() = horizon?.tilt
     var tip by mutableStateOf(Tip(""))
     var countdown by mutableStateOf<Int?>(null)
     var seconds by mutableIntStateOf(0)
