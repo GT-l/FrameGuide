@@ -67,6 +67,22 @@ internal object PendingPhotos {
         return true
     }
 
+    @Synchronized fun recoverInterrupted(root: File) {
+        val dir = directory(root)
+        root.listFiles().orEmpty().filter { it.name.startsWith("crop-inflight-") &&
+            !it.name.startsWith(StagedJpeg.cropPrefix) && it.extension == "jpg" }.forEach { it.delete() }
+        root.listFiles().orEmpty().filter { StagedJpeg.orphan(it) }.forEach { file ->
+            if (!MotionPhoto.isCompleteJpeg(file)) file.delete()
+            else {
+                dir.mkdirs()
+                // No durable edit settings after a crash. Recovery requires explicit original consent.
+                if (transfer(file, File(dir,file.name))) changes.update { it + 1 }
+            }
+        }
+    }
+
+    fun hasSettings(file: File) = settings(file).isFile
+
     fun read(file: File): Shot = DataInputStream(settings(file).inputStream().buffered()).use { input ->
         val geometry = FrameGeometry(input.readFloat().takeUnless { it == 0f }, input.readFloat())
         val output = PhotoOutput.valueOf(input.readUTF())
@@ -128,4 +144,14 @@ internal fun cleanAbandonedCaptures(cache: File, started: Long) {
     cache.listFiles()?.filter {
         temporary.matches(it.name) && it.isFile && it.lastModified() < started
     }?.forEach { it.delete() }
+}
+
+
+internal object StagedJpeg {
+    private val prefix = "inflight-${java.util.UUID.randomUUID()}-"
+    val cropPrefix = "crop-$prefix"
+    private val sequence = java.util.concurrent.atomic.AtomicLong()
+    fun next(root: File) = File(root, "$prefix${sequence.incrementAndGet()}.jpg")
+    fun orphan(file: File) = file.isFile && file.name.startsWith("inflight-") &&
+        file.extension == "jpg" && !file.name.startsWith(prefix)
 }

@@ -11,7 +11,28 @@ internal class CaptureJournal : ViewModel() {
     private var issued = 0L
     private var committed = 0L
     private var owner by mutableStateOf<Long?>(null)
-    val busy get() = owner != null
+    // Keep global ownership across rebinds. Only this exact photo session may pipeline
+    // a second JPEG. At most two files total, with a single full-resolution processor.
+    private val writers = mutableStateListOf<Long>()
+    private var pipeline: Any? = null
+    val busy get() = owner != null || writers.isNotEmpty()
+    val exposing get() = owner != null
+    val waiting get() = writers.size
+    fun available(session: Any) = owner == null && (writers.isEmpty() ||
+        (pipeline === session && writers.size < 2))
+    fun beginPhoto(session: Any): Long? {
+        if (!available(session)) return null
+        pipeline = session
+        return next().also { owner = it }
+    }
+    private var stalled: CaptureTiming? = null
+    fun enqueue(id: Long, timing: CaptureTiming? = null) {
+        if (owner != id) return
+        writers.add(id)
+        owner = null
+        if (pipeline != null && writers.size < 2) timing?.slotReady() else stalled = timing
+    }
+
     var recent by mutableStateOf<Recent?>(null)
         private set
 
@@ -30,6 +51,12 @@ internal class CaptureJournal : ViewModel() {
 
     fun finish(id: Long) {
         if (owner == id) owner = null
+        writers.remove(id)
+        if (owner == null && (writers.isEmpty() || (pipeline != null && writers.size < 2))) {
+            stalled?.slotReady()
+            stalled = null
+        }
+        if (!busy) pipeline = null
     }
 
     fun publish(id: Long, item: Recent) {

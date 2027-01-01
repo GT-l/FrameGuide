@@ -26,6 +26,22 @@ class PhotoOutputTest {
         } finally { bitmap.recycle(); f.delete() }
     }
 
+    @Test fun megapixelMonochromeMatchesScalarReferenceAcrossStripeBoundaries() {
+        val lut = CubeLut.preset("mono")
+        val reference = CubeLut.preset("mono")
+        val image = Bitmap.createBitmap(1025,1027,Bitmap.Config.ARGB_8888)
+        val row = IntArray(image.width) { 0xff000000.toInt() or ((it * 65687) and 0xffffff) }
+        for (y in 0 until image.height) image.setPixels(row,0,row.size,0,y,row.size,1)
+        val expected = row.map { reference.color(it,.7f) }.toIntArray()
+        val result = applyGrade(image,Grade(lut,.7f))
+        for (y in 0 until result.height) {
+            result.getPixels(row,0,row.size,0,y,row.size,1)
+            assertArrayEquals(expected,row)
+        }
+        result.recycle()
+        if (image !== result) image.recycle()
+    }
+
     @Test fun mirroredCropPreservesOrientationAndSource() = sample { f ->
         ExifInterface(f).apply { setAttribute(ExifInterface.TAG_ORIENTATION,"2"); saveAttributes() }
         val original = f.readBytes()

@@ -58,7 +58,7 @@ internal class CameraSession(
     private val filters: FilterFrames,
     initialGrade: Grade?,
     private val onPreviewFailure: () -> Unit,
-    private val onCaptureTiming: (String) -> Unit,
+    private val onCaptureTiming: (CaptureTiming) -> Unit,
     private val onShutter: () -> Unit,
     private val captures: CaptureJournal,
     private val onAlignment: (Alignment?) -> Unit,
@@ -107,6 +107,7 @@ internal class CameraSession(
         private set
     @Volatile var needsPose = true
     private val main = view.context.mainExecutor
+    private val staging = view.context.applicationContext.noBackupFilesDir
     private val handler = Handler(Looper.getMainLooper())
     private val lut = initialGrade?.let { grade ->
         LutPreview(grade, filters = filters, front = front) { main.execute { if (!closed) onPreviewFailure() } }
@@ -455,8 +456,43 @@ internal class CameraSession(
         }
     }
 
-    fun takePicture(shot: Shot) {
-        if (closed || !ready || saving || captures.busy ||
+    var burst by androidx.compose.runtime.mutableStateOf<Burst?>(null)
+        private set
+    val repeatReady get() = burst == null && captures.available(this)
+    fun stopBurst() { burst?.stop() }
+
+    private val simpleJpeg get() = !live && !rawCapture && !hdrCapture && !photo.highRes &&
+        !photo.raw && !photo.hdr && !metering && rig.pro.values.iso == null && rig.flash == FlashChoice.OFF
+
+    fun startBurst(shot: Shot): () -> Unit {
+        if (captures.busy || burst != null || !simpleJpeg || shot.depth != null) {
+            message("连拍需普通 JPEG、关闭实况和闪光灯，且没有待保存照片")
+            return {}
+        }
+        val run = Burst(shot)
+        burst = run
+        advance(run)
+        return { run.stop() }
+    }
+
+    private fun advance(run: Burst) {
+        if (burst !== run) return
+        val eligible = !closed && ready && !zoom.pending && simpleJpeg && !rig.pro.applying
+        val finished = run.advance(eligible,captures,this) {
+            takePicture(run.shot,rapid = true,run = run)
+            saving
+        }
+        if (finished) {
+            burst = null
+            if (!closed && run.received > 0) message("连拍结束 · 已存 ${run.saved} / ${run.received} 张")
+        }
+    }
+
+    fun takePicture(shot: Shot, rapid: Boolean = false, run: Burst? = null, mode: String = "auto", click: Long? = null) {
+        val timing = CaptureTiming(live,shot.grade?.active == true,click)
+        val overlap = rapid && simpleJpeg && shot.depth == null
+        if (burst !== run || (run != null && !overlap)) return
+        if (closed || !ready || saving || (if (overlap) !captures.available(this) else captures.busy) ||
             !owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
         if (view.context.checkSelfPermission(android.Manifest.permission.CAMERA) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -467,47 +503,52 @@ internal class CameraSession(
             view.context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         val cap = capture ?: return
         if (rig.pro.applying) { message("相机参数调整中，请稍后再拍"); return }
+        timing.profile = if (run != null) "burst" else mode
+        timing.resolution = photoInfo.actual
         stillReading = null
         val report = if (metering) CaptureReport(Reading(rig.pro.values,rig.ev),rig.pro.latest,
             null,null,rig.pro.limits,rig.limits,zoom.ratio,front) else null
-        val timing = CaptureTiming(live,shot.grade?.active == true)
         val companion = rig.companionVideo
         val context = view.context.applicationContext
-        val file = try {
-            File.createTempFile("shot-", ".jpg", context.cacheDir)
-        } catch (_: Exception) {
-            message("无法创建照片，请检查存储空间")
-            return
-        }
+        // CameraX creates the destination itself. Leave completed JPEGs in private
+        // storage across process death; never automatically expose an uncropped original.
+        val file = StagedJpeg.next(staging)
         val metadata = ImageCapture.Metadata().apply { isReversedHorizontal = front }
         val out = ImageCapture.OutputFileOptions.Builder(file).setMetadata(metadata).build()
-        val raw = if (rawCapture) try { File.createTempFile("raw-", ".dng", context.cacheDir) }
-            catch (_: Exception) { null } else null
-        if (rawCapture && raw == null) {
-            file.delete()
-            message("无法创建 RAW，请检查存储空间或切换 JPEG")
-            return
-        }
+        val raw = if (rawCapture) File(context.cacheDir,"raw-${file.nameWithoutExtension}.dng") else null
         val rawOut = raw?.let { ImageCapture.OutputFileOptions.Builder(it).setMetadata(metadata).build() }
         var rawSettled = raw == null
         var jpegSaved = false
-        val ticket = captures.begin() ?: run { file.delete(); raw?.delete(); return }
+        val ticket = (if (overlap) captures.beginPhoto(this) else captures.begin()) ?: return
         pendingShot = ticket
         saving = true
+        timing.feedback()
+        val stamp = System.currentTimeMillis()
+        var lowSpace = false
         fun finish(text: String) {
-            file.delete()
+            if (timing.success || !jpegSaved) file.delete()
             main.execute {
-                handler.removeCallbacks(abandoned)
-                pendingShot = null
-                saving = false
+                if (pendingShot == ticket) {
+                    handler.removeCallbacks(abandoned)
+                    pendingShot = null
+                    saving = false
+                }
                 captures.finish(ticket)
-                timing.finish()?.let(onCaptureTiming)
-                if (owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) message(text)
+                onCaptureTiming(timing)
+                if (run != null) {
+                    run.settled(timing.success)
+                    if (lowSpace) run.stop()
+                    advance(run)
+                }
+                if (owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                    if (run == null || !timing.success) message(text)
+                    else if (lowSpace) message("存储空间不足，已停止连拍")
+                }
             }
         }
         val completed = AtomicBoolean()
         val io = Executor { work ->
-            try { Dispatchers.IO.asExecutor().execute(work) }
+            try { photoWriter.execute(work) }
             catch (_: java.util.concurrent.RejectedExecutionException) {
                 // The analyzer can outlive the UI. Preserve the JPEG even if the IO pool refuses work.
                 try { worker.execute(work) }
@@ -515,7 +556,7 @@ internal class CameraSession(
             }
         }
         fun fail() {
-            if (completed.compareAndSet(false, true)) finish("拍摄失败，请重试")
+            if (completed.compareAndSet(false, true)) io.execute { finish("拍摄失败，请重试") }
         }
         fun publish(media: LiveMedia?) {
             if (!completed.compareAndSet(false, true)) {
@@ -525,11 +566,13 @@ internal class CameraSession(
             io.execute {
                 var text = "保存失败，请检查存储空间"
                 try {
+                    timing.processing()
                     val measured = report?.copy(still = stillReading,exif = Reading.jpeg(file))
+                    timing.exposureNs = measured?.still?.sensor?.ns ?: measured?.exif?.sensor?.ns
                     if (measured != null) main.execute { photoInfo.lastCapture = measured }
-                    text = publishCapture(context, file, shot, hdrCapture, live, media, companion) { uri ->
+                    text = publishCapture(context, file, shot, hdrCapture, live, media, companion, timing, stamp) { uri ->
                         timing.published()
-                        main.execute { captures.publish(ticket,Recent(uri,false)) }
+                        main.execute { captures.publish(ticket,Recent(uri,false).also { it.timing = timing }) }
                     }
                     val diff = measured?.warning().orEmpty()
                     if (diff.isNotBlank()) text += " · 实测偏离设置：$diff"
@@ -539,6 +582,7 @@ internal class CameraSession(
                         text = "照片已暂存，请在更多 → 待恢复照片中重试"
                     }
                 } finally {
+                    if (run != null) lowSpace = runCatching { staging.usableSpace < 96L*1024*1024 }.getOrDefault(true)
                     finish(text)
                 }
             }
@@ -562,14 +606,21 @@ internal class CameraSession(
         }
         val segment = liveBuffer?.claim(file, ::publish, ::fail, rig.motionFormat.resolve())
         fun photoReady() {
-            handler.removeCallbacks(abandoned)
-            pendingShot = null
-            if (jpegSaved) return
+            if (jpegSaved || completed.get()) return
             jpegSaved = true
             timing.jpeg()
+            if (pendingShot == ticket) {
+                handler.removeCallbacks(abandoned)
+                pendingShot = null
+                saving = false
+                captures.enqueue(ticket,timing)
+            }
+            run?.jpeg()
             if (segment != null) segment.photo(true) else publish(null)
+            if (run != null) advance(run)
         }
         fun failed() {
+            run?.stop()
             dropRaw()
             // A late cancellation during unbind may arrive after the original has landed.
             if (jpegSaved || MotionPhoto.isCompleteJpeg(file)) {
@@ -584,7 +635,7 @@ internal class CameraSession(
                 override fun onCaptureStarted() {
                     timing.exposure()
                     segment?.shutter()
-                    if (!closed && saving) onShutter()
+                    if (!closed && pendingShot == ticket && (run == null || run.received == 0)) onShutter()
                 }
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     if (rawCapture) saveRaw()
@@ -593,6 +644,7 @@ internal class CameraSession(
                 }
                 override fun onError(exception: ImageCaptureException) = failed()
             }
+            timing.requested()
             if (rawOut != null) cap.takePicture(rawOut, out, main, callback)
             else cap.takePicture(out, main, callback)
         } catch (_: Exception) { failed() }
@@ -601,6 +653,7 @@ internal class CameraSession(
     fun close() {
         if (closed) return
         closed = true
+        stopBurst()
         binding.cancel()
         handler.removeCallbacks(expireAdvice)
         handler.removeCallbacks(timeout)
@@ -626,3 +679,7 @@ internal class CameraSession(
         lut?.close()
     }
 }
+
+// Shared by all bindings. Queued work owns files, never decoded bitmaps.
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val photoWriter = Dispatchers.IO.limitedParallelism(1).asExecutor()

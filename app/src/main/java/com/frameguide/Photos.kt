@@ -24,20 +24,30 @@ internal fun normalizeExif(photo: File): Int {
 
 /** 仅解码目标区域。保持 JPEG 像素方向，避免再分配完整的旋转副本。 */
 @Suppress("DEPRECATION")
-internal fun cropPhoto(source: File, dest: File, geometry: FrameGeometry, orientation: Int, grade: Grade? = null, depth: SimulatedDepth? = null, skipped: ()->Unit = {}): Boolean {
-    val decoder = checkNotNull(BitmapRegionDecoder.newInstance(source.absolutePath, false))
+private fun cropPhoto(source: File, dest: Lazy<File>, exif: ExifInterface, geometry: FrameGeometry, orientation: Int, grade: Grade? = null, depth: SimulatedDepth? = null, timing: CaptureTiming? = null, skipped: ()->Unit = {}): Boolean {
+    // EXIF only selects the cheaper probe. Actual JPEG dimensions decide every crop.
+    fun full(w: Int,h: Int) = geometry.rawBox(w,h,orientation).let { it.width == w && it.height == h }
+    val w = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH,0)
+    val h = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH,0)
+    val likelyCrop = w > 0 && h > 0 && !full(w,h)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    if (!likelyCrop) BitmapFactory.decodeFile(source.absolutePath,bounds)
+    val decoder = if (!likelyCrop && full(bounds.outWidth,bounds.outHeight)) null
+        else checkNotNull(BitmapRegionDecoder.newInstance(source.absolutePath,false))
     try {
-        val b = geometry.rawBox(decoder.width, decoder.height, orientation)
-        val full = b.width == decoder.width && b.height == decoder.height
-        if (full && grade == null && depth == null) return false
-        val rect = Rect(b.x, b.y, b.x+b.width, b.y+b.height)
+        val width = decoder?.width ?: bounds.outWidth
+        val height = decoder?.height ?: bounds.outHeight
+        val b = geometry.rawBox(width,height,orientation)
+        if (b.width == width && b.height == height && grade == null && depth == null) return false
+        val rect = Rect(b.x,b.y,b.x+b.width,b.y+b.height)
         val options = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inMutable = grade != null || depth != null
             if (grade != null) inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)
         }
-        val region = checkNotNull(if (full) BitmapFactory.decodeFile(source.absolutePath, options)
+        val region = checkNotNull(if (decoder == null) BitmapFactory.decodeFile(source.absolutePath, options)
             else decoder.decodeRegion(rect, options))
+        timing?.decoded()
         try {
             val image = if (grade == null) region else applyGrade(region, grade)
             try {
@@ -49,41 +59,51 @@ internal fun cropPhoto(source: File, dest: File, geometry: FrameGeometry, orient
                             android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
                     } finally { layer.recycle() }
                 }
-                dest.outputStream().buffered().use { check(image.compress(Bitmap.CompressFormat.JPEG, 96, it)) }
+                timing?.rendered()
+                dest.value.outputStream().buffered(128*1024).use { check(image.compress(Bitmap.CompressFormat.JPEG, 96, it)) }
             } finally { if (image !== region) image.recycle() }
         } finally { region.recycle() }
-        ExifInterface(dest).apply {
+        ExifInterface(dest.value).apply {
+            for (tag in listOf(ExifInterface.TAG_DATETIME,ExifInterface.TAG_DATETIME_ORIGINAL,
+                ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,ExifInterface.TAG_EXPOSURE_TIME,ExifInterface.TAG_F_NUMBER,
+                ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,ExifInterface.TAG_FOCAL_LENGTH,
+                ExifInterface.TAG_MAKE,ExifInterface.TAG_MODEL)) {
+                exif.getAttribute(tag)?.let { setAttribute(tag,it) }
+            }
             setAttribute(ExifInterface.TAG_ORIENTATION, orientation.toString())
             saveAttributes()
         }
+        timing?.encoded()
         return true
-    } finally { decoder.recycle() }
+    } finally { decoder?.recycle() }
 }
 
-internal fun <T> withPhotos(photo: File, shot: Shot, skipped: ()->Unit = {}, use: (List<File>) -> T): T {
+internal fun <T> withPhotos(photo: File, shot: Shot, skipped: ()->Unit = {}, timing: CaptureTiming? = null, use: (List<File>) -> T): T {
     val grade = shot.grade?.takeIf { it.active }
     if (shot.output == PhotoOutput.ORIGINAL || (shot.geometry.aspect == null && grade == null && shot.depth == null)) return use(listOf(photo))
     // Resolve missing orientation for the derivative without modifying the source JPEG.
-    val orientation = ExifInterface(photo).getAttributeInt(ExifInterface.TAG_ORIENTATION,1)
+    val exif = ExifInterface(photo)
+    val orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION,1)
         .takeIf { it in 1..8 } ?: ExifInterface.ORIENTATION_NORMAL
-    val dest = File.createTempFile("crop-", ".jpg", photo.parentFile)
+    val dest = lazy(LazyThreadSafetyMode.NONE) { File.createTempFile(StagedJpeg.cropPrefix, ".jpg", photo.parentFile) }
     try {
         val cropped = try {
-            cropPhoto(photo, dest, shot.geometry, orientation, grade, shot.depth, skipped)
+            cropPhoto(photo, dest, exif, shot.geometry, orientation, grade, shot.depth, timing, skipped)
         } catch (oom: OutOfMemoryError) {
             throw IllegalStateException("照片过大，请改为仅保存原图", oom)
         }
         return use(when {
             !cropped -> listOf(photo)
-            shot.output == PhotoOutput.BOTH -> listOf(photo, dest)
-            else -> listOf(dest)
+            shot.output == PhotoOutput.BOTH -> listOf(photo, dest.value)
+            else -> listOf(dest.value)
         })
-    } finally { dest.delete() }
+    } finally { if (dest.isInitialized()) dest.value.delete() }
 }
 
 internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, live: File? = null, stamp: Long = System.currentTimeMillis(),
-                          skipped: ()->Unit = {}, onPublished: (Uri) -> Unit = {}): Int =
-    withPhotos(photo, shot, skipped) { files ->
+                          skipped: ()->Unit = {}, timing: CaptureTiming? = null, onPublished: (Uri) -> Unit = {}): Int =
+    withPhotos(photo, shot, skipped, timing) { files ->
+        timing?.writing()
         val pending = mutableListOf<Uri>()
         try {
             // 相册按入库顺序倒排时，优先展示带视频段的原件。
@@ -104,7 +124,7 @@ internal fun publishPhoto(resolver: ContentResolver, photo: File, shot: Shot, li
                 val uri = checkNotNull(resolver.insert(Media.EXTERNAL_CONTENT_URI, values))
                 pending.add(uri)
                 checkNotNull(resolver.openOutputStream(uri)).use { out ->
-                    file.inputStream().use { check(it.copyTo(out) == file.length() && file.length() > 0) }
+                    file.inputStream().use { check(it.copyTo(out,128*1024) == file.length() && file.length() > 0) }
                 }
             }
             val done = ContentValues().apply { put(Media.IS_PENDING, 0) }
@@ -187,14 +207,24 @@ internal fun applyGrade(image: Bitmap, grade: Grade): Bitmap {
         val target = if (image.isMutable && image.config == Bitmap.Config.ARGB_8888) image
             else image.copy(Bitmap.Config.ARGB_8888, true)
         val w = target.width
-        val rows = (49152 / w).coerceIn(1, target.height)
+        // Only the IO coordinator touches the bitmap. Two exact LUT maps, no second image.
+        val parallel = w.toLong()*target.height >= 1_000_000 && Runtime.getRuntime().availableProcessors() > 1
+        val rows = ((if (parallel) 196608 else 49152) / w).coerceIn(1,target.height)
         val pixels = IntArray(rows*w)
-        val colors = ExportColors(grade.lut, grade.strength, grade.tone)
+        val colors = ExportColors(grade.lut,grade.strength,grade.tone)
+        val other = if (parallel) ExportColors(grade.lut,grade.strength,grade.tone) else null
         for (y in 0 until target.height step rows) {
-            val h = minOf(rows, target.height-y)
-            target.getPixels(pixels, 0, w, 0, y, w, h)
-            colors.map(pixels, w*h)
-            target.setPixels(pixels, 0, w, 0, y, w, h)
+            val h = minOf(rows,target.height-y)
+            val count = h*w
+            target.getPixels(pixels,0,w,0,y,w,h)
+            if (other == null) colors.map(pixels,count)
+            else {
+                val split = count/2
+                val task = gradeWorker.submit { other.map(pixels,count,split) }
+                colors.map(pixels,split)
+                task.get()
+            }
+            target.setPixels(pixels,0,w,0,y,w,h)
         }
         delegate = "cpu"
         return target
@@ -241,4 +271,8 @@ internal object GradeProbe {
         rows.joinToString("\n", postfix = "\n")
 
     @Synchronized fun clear() { rows.clear(); count = 0; latest = "" }
+}
+
+private val gradeWorker = java.util.concurrent.Executors.newSingleThreadExecutor {
+    Thread(it,"PhotoGradeCPU").apply { isDaemon = true }
 }

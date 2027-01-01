@@ -335,6 +335,7 @@ class MainActivity : ComponentActivity() {
                 val started = System.currentTimeMillis() -
                     (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
                 cleanAbandonedCaptures(cacheDir, started)
+                PendingPhotos.recoverInterrupted(noBackupFilesDir)
                 PendingPhotos.cleanAbandonedCrops(noBackupFilesDir, started)
             }
         }
@@ -546,7 +547,7 @@ class MainActivity : ComponentActivity() {
                     val hint = if (s.box == s.viewport) "选择下方比例" else "拖动画面调整位置"
                     Text("${settingsFrame.ratio.label} · $hint",Modifier.align(Alignment.TopCenter).padding(8.dp)
                         .background(card,CircleShape).padding(14.dp,8.dp),color = Color.White)
-                } else if (s.seconds != 0 || (tray is Mode && s.menu == null) || !s.ready || s.error.isNotEmpty()) Guidance(s,label)
+                } else if (s.saving || s.seconds != 0 || (tray is Mode && s.menu == null) || !s.ready || s.error.isNotEmpty()) Guidance(s,label)
                 if (!allowed && !s.loading && !quickFrame) Button(permissionRequest,bottom) {
                     Text(if (settings) "前往设置授权" else "开启相机")
                 } else if (s.error.isNotEmpty()) Button({ binding = Any() },bottom) { Text("重试") }
@@ -671,8 +672,25 @@ class MainActivity : ComponentActivity() {
         },dock = {
             RecentButton(recent,unlocked) { s.cancel(); reviewRecent() }
             if (wideDock) gridButton()
-            CaptureButton(s.ready && !s.zoom.pending && unlocked && !rig.pro.applying && !color.comparing && !compareDepth,"拍照",s.canShootNow,s.saving) {
-                s.manualShot { s.session?.takePicture(it) }
+            val ordinary = s.mode == Mode.FRAME && !s.professional && s.seconds == 0
+            val repeat = ordinary && s.session?.repeatReady == true
+            val enabled = s.ready && !s.zoom.pending && !s.loading && !color.busy && (!s.saving || repeat) &&
+                !rig.pro.applying && !color.comparing && !compareDepth
+            CaptureButton(enabled,"拍照",s.canShootNow,s.saving && !enabled,hold = {
+                if (!ordinary) {
+                    message("请切回普通照片并关闭倒计时后连拍")
+                    ({})
+                } else {
+                    s.cancel()
+                    s.session?.startBurst(s.shot) ?: {}
+                }
+            }) { click ->
+                val mode = when {
+                    s.professional -> "pro"
+                    s.scenery -> "scenery"
+                    else -> "photo"
+                }
+                s.manualShot { s.session?.takePicture(it,rapid = ordinary,mode = mode,click = click) }
             }
             if (wideDock) filterButton()
             DockShortcut(if (s.front) "切后置" else "切前置",Mark.FLIP,unlocked,s.front) {

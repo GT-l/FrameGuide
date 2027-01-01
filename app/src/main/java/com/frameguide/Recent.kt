@@ -13,14 +13,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
-internal data class Recent(val uri: Uri, val video: Boolean)
+internal data class Recent(val uri: Uri, val video: Boolean) { var timing: CaptureTiming? = null }
 
 @Composable internal fun RecentButton(item: Recent?, enabled: Boolean, review: () -> Unit) {
     val resolver = LocalContext.current.contentResolver
     val thumb by key(item) {
         produceState<android.graphics.Bitmap?>(null,item) {
-            if (item != null) value = withContext(Dispatchers.IO) {
-                runCatching { resolver.loadThumbnail(item.uri,android.util.Size(144,144),null) }.getOrNull()
+            if (item != null) {
+                if (item.timing?.profile == "burst") delay(120)
+                value = withContext(Dispatchers.IO) {
+                    runCatching { resolver.loadThumbnail(item.uri,android.util.Size(144,144),null) }.getOrNull()
+                }
+                if (value != null) item.timing?.thumbnail()
             }
         }
     }

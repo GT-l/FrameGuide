@@ -12,6 +12,7 @@ internal enum class Menu { TOOLS, SELFIE, SAVE, LIBRARY, RECIPES, GEAR, ABOUT, F
 
 internal class Studio(private val message: (String) -> Unit = {}, val captures: CaptureJournal = CaptureJournal()) {
     private fun zoomChanged() {
+        session?.stopBurst()
         cancel()
         if (locked) {
             lock(false)
@@ -67,7 +68,7 @@ internal class Studio(private val message: (String) -> Unit = {}, val captures: 
     }
 
     fun manualShot(capture: (Shot) -> Unit) {
-        if (!ready || saving || loading || zoom.pending) return
+        if (!ready || (saving && session?.repeatReady != true) || loading || zoom.pending) return
         cancel()
         capture(shot)
     }

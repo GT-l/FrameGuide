@@ -9,6 +9,8 @@ internal class CubeLut private constructor(
     val size: Int, val min: FloatArray, val max: FloatArray,
     val data: FloatArray, val title: String?
 ) {
+    // A monochrome cube has identical channels at every lattice point.
+    private val monochrome = (data.indices step 4).all { data[it] == data[it+1] && data[it] == data[it+2] }
     private val row = size * 4
     private val plane = row * size
     private val axis = Array(3) { c -> FloatArray(256) { i ->
@@ -33,10 +35,11 @@ internal class CubeLut private constructor(
         val b = z.toInt().coerceAtMost(size-2)
         val base = r*4 + g*row + b*plane
         var result = argb and 0xff000000.toInt()
+        val gray = if (monochrome) blend(base,x-r,y-g,z-b).coerceIn(0f,1f) else 0f
         for (channel in 0..2) {
             val shift = 16 - channel * 8
             val input = argb ushr shift and 255
-            val mapped = blend(base+channel, x-r, y-g, z-b).coerceIn(0f,1f)
+            val mapped = if (monochrome) gray else blend(base+channel, x-r, y-g, z-b).coerceIn(0f,1f)
             val out = (input + (mapped * 255f - input) * strength).roundToInt()
             result = result or (out shl shift)
         }
@@ -187,8 +190,8 @@ internal class ExportColors(private val lut: CubeLut, private val strength: Floa
     private val colors = IntArray(keys.size)
     private var probe = true
 
-    fun map(pixels: IntArray, count: Int) {
-        var i = 0
+    fun map(pixels: IntArray, count: Int, start: Int = 0) {
+        var i = start
         if (probe) {
             var hits = 0
             while (i < count) {
@@ -205,7 +208,7 @@ internal class ExportColors(private val lut: CubeLut, private val strength: Floa
                 }
                 i++
             }
-            if (count >= 4096 && hits * 100 < count * 15) probe = false
+            if (count-start >= 4096 && hits * 100 < (count-start) * 15) probe = false
         }
         while (i < count) {
             pixels[i] = transform(pixels[i])

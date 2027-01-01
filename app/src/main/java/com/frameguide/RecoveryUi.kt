@@ -24,6 +24,9 @@ import kotlinx.coroutines.*
     val media by produceState<Pair<Boolean,File?>>(false to null,file) {
         value = true to withContext(Dispatchers.IO) { PendingPhotos.motion(file) }
     }
+    val retryable by produceState<Boolean?>(null,file) {
+        value = withContext(Dispatchers.IO) { PendingPhotos.hasSettings(file) }
+    }
     val motion = media.second
     fun resolve(result: String, action: (Long) -> Unit) {
         if (busy || !media.first) return
@@ -41,7 +44,8 @@ import kotlinx.coroutines.*
     }
     Panel("照片未保存到相册", close, canDismiss = !busy) {
         Note("照片仅暂存在本机，24 小时后清理。可从更多 → 待恢复照片继续。")
-        if (motion != null) Note("已保留实况。按设置重试会同时写入完整实况原图，单独保存静态原图会丢弃实况。")
+        if (retryable == false) Note("拍摄设置未保留，请查看完整原图后决定是否保存。")
+        else if (motion != null) Note("已保留实况。按设置重试会同时写入完整实况原图，单独保存静态原图会丢弃实况。")
         if (error.isNotEmpty()) PanelStatus(error, error = true)
         val image = preview
         when {
@@ -68,7 +72,7 @@ import kotlinx.coroutines.*
                     publishPhoto(context.contentResolver,file,retry,motion) { uri ->
                         context.mainExecutor.execute { captures.publish(id,Recent(uri,false)) }
                     }
-                } }, enabled = !busy && media.first) { Text("按拍摄时的设置重试") }
+                } }, enabled = !busy && media.first && retryable == true) { Text("按拍摄时的设置重试") }
                 OutlinedButton({
                     busy = true
                     scope.launch {

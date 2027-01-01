@@ -52,14 +52,14 @@ private fun recoverMessage(kept: Boolean) =
 
 internal fun publishCapture(
     context: Context, file: File, shot: Shot, hdr: Boolean,
-    live: Boolean, media: LiveMedia?, companion: Boolean, onPublished: (android.net.Uri) -> Unit = {}
+    live: Boolean, media: LiveMedia?, companion: Boolean, timing: CaptureTiming? = null,
+    stamp: Long = System.currentTimeMillis(), onPublished: (android.net.Uri) -> Unit = {}
 ): String {
-    val stamp = System.currentTimeMillis()
     val resolver = context.contentResolver
     var skipped = false
     return try {
         val result = savePhoto(shot, hdr, live, media, companion,
-            publish = { output, motion -> publishPhoto(resolver, file, output, motion, stamp, { skipped = true }, onPublished) },
+            publish = { output, motion -> publishPhoto(resolver, file, output, motion, stamp, { skipped = true }, timing, onPublished) },
             saveVideo = { publishLiveVideo(resolver, it, stamp) },
             recover = { PendingPhotos.keep(context.noBackupFilesDir, file, shot, media?.motion) })
         if (skipped) "$result · 主体不明确，未虚化" else result

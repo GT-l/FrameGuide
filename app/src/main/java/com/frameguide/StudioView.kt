@@ -191,7 +191,11 @@ internal fun Modifier.finderGesture(
     if (s.free && s.ready && s.error.isEmpty() && !s.loading && !s.saving) return
     val poseMode = s.mode == Mode.POSE
     val text = when {
-        s.saving -> "正在保存照片…"
+        s.saving -> s.session?.burst?.status ?: when {
+            s.captures.exposing -> "正在拍摄…"
+            s.captures.waiting > 1 -> "正在保存 ${s.captures.waiting} 张…"
+            else -> "正在保存照片…"
+        }
         s.countdown != null -> "即将自动拍摄"
         s.ready && s.error.isEmpty() && s.selfieHint != null -> s.selfieHint.orEmpty()
         s.canShootNow -> "可以拍了 · 点快门"

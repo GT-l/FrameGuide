@@ -325,7 +325,7 @@ private fun Modifier.circleTouch(enabled: Boolean): Modifier = pointerInput(enab
 
 @Composable internal fun CaptureButton(
     enabled: Boolean, label: String, ready: Boolean = false, saving: Boolean = false,
-    video: Boolean = false, recording: Boolean = false, pulse: Int = 0, action: () -> Unit
+    video: Boolean = false, recording: Boolean = false, pulse: Int = 0, hold: (() -> (() -> Unit))? = null, action: (Long) -> Unit
 ) {
     val motion = LocalMotionEnabled.current
     val tint by animateColorAsState(when {video -> recordingRed; ready -> mint; else -> Color.White},
@@ -346,9 +346,10 @@ private fun Modifier.circleTouch(enabled: Boolean): Modifier = pointerInput(enab
         else check.snapTo(1f)
     }
     val haptic = LocalHapticFeedback.current
-    Press(label,Modifier.size(80.dp),enabled,action = {
+    Press(label,Modifier.size(80.dp).holdShutter(enabled,hold),enabled,action = {
+        val click = android.os.SystemClock.elapsedRealtime()
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        action()
+        action(click)
     }) {
         Box(Modifier.size(74.dp).graphicsLayer { scaleX = ring.value; scaleY = ring.value }
             .border(3.dp,if (video) Color.White else tint,CircleShape))
