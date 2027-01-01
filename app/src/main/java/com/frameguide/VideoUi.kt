@@ -173,7 +173,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             }
         },
         finder = {
-            Box(Modifier.aspectRatio(if (wide) 16f/9 else 9f/16).clipToBounds().background(Color.Black)) {
+            Box(Modifier.dismissFilters(tray == VideoTray.COLOR && !busy) { tray = VideoTray.NONE }.aspectRatio(if (wide) 16f/9 else 9f/16).clipToBounds().background(Color.Black)) {
                 AndroidView({ view },Modifier.fillMaxSize())
                 if (session?.ready == true && zoom.available && (phase == ClipPhase.IDLE || phase == ClipPhase.RECORDING)) {
                     Box(Modifier.fillMaxSize().finderGesture(zoom))

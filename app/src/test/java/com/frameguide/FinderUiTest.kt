@@ -200,10 +200,11 @@ class FinderModesTest : FinderFixture() {
         button("黄金分割").performScrollTo().performClick().assertIsSelected()
         button("完成").performScrollTo().performClick()
         button("滤镜").performClick()
+        button("滤镜调节").performClick()
         waitForEnabled("亮度")
         button("亮度").performScrollTo().performClick()
         button("复位").performScrollTo().assertIsDisplayed()
-        button("完成").performScrollTo().performClick()
+        button("收起滤镜").performScrollTo().performClick()
         button("照片").assertIsSelected()
     }
 
@@ -447,11 +448,12 @@ class FinderColorVideoTest : FinderFixture() {
         button("滤镜").performClick()
         waitForEnabled("清透")
         button("清透").performClick()
+        button("滤镜调节").performClick()
         waitForEnabled("同时保存成片")
         button("滤镜仅预览").assertExists()
         button("同时保存成片").performScrollTo().performClick()
         button("滤镜仅预览").assertDoesNotExist()
-        button("完成").performScrollTo().performClick()
+        button("收起滤镜").performScrollTo().performClick()
         moreAction("画幅与保存")
         button("原图和成片").performScrollTo().assertIsSelected()
     }
@@ -511,12 +513,13 @@ class FinderColorVideoTest : FinderFixture() {
 
     @Test fun matchExplainsLocalStorageBeforeOpeningPicker() = launch {
         moreAction("色彩")
+        button("滤镜调节").performClick()
         button("参考配色").performScrollTo().performClick()
         button("参考照片配色").assertExists()
         button("选择配色照片").assertIsEnabled()
         button("使用当前参考照片").assertDoesNotExist()
         button("关闭").performClick()
-        button("完成").performClick()
+        button("收起滤镜").performClick()
         button("拍照").assertIsNotEnabled()
     }
 
@@ -525,15 +528,17 @@ class FinderColorVideoTest : FinderFixture() {
         waitForUi(5000) { ui.onAllNodesWithText("清透").fetchSemanticsNodes().isNotEmpty() }
         ui.onNode(hasScrollToIndexAction()).performScrollToIndex(1 + LutEntry.defaults.keys.indexOf("mono"))
         button("黑白").performScrollTo().performClick()
+        button("滤镜调节").performClick()
         waitForUi(5000) { ui.onAllNodesWithText("按住对比").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("调色强度").assertExists()
         button("管理").performScrollTo().performClick()
         button("色彩库").assertExists()
         button("关闭").performClick()
+        button("返回滤镜列表").performClick()
         ui.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         button("原色").performScrollTo().performClick()
         button("按住对比").assertDoesNotExist()
-        button("完成").performClick()
+        button("收起滤镜").performClick()
         button("拍照").assertIsNotEnabled()
     }
 
@@ -732,7 +737,8 @@ class FinderToolsTest : FinderFixture() {
 
     @Test fun toolsSwitchInPlaceAndDismiss() = launch {
         moreAction("色彩")
-        button("导入 LUT").assertIsDisplayed()
+        button("滤镜调节").performClick()
+        button("导入 LUT").performScrollTo().assertIsDisplayed()
         button("画幅").performClick()
         button("导入 LUT").assertDoesNotExist()
         button("全部比例").assertIsDisplayed()

@@ -206,7 +206,11 @@ import androidx.compose.ui.unit.*
 }
 
 @Composable private fun TrayBody(name: Tray, content: @Composable (Tray) -> Unit) {
-    if (name is Mode || name == VideoTray.NONE)
+    if (name == ToolTray.COLOR || name == VideoTray.COLOR)
+        Box(Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(rememberScrollState(), reverseScrolling = true)) {
+            content(name)
+        }
+    else if (name is Mode || name == VideoTray.NONE)
         Box(Modifier.heightIn(min = if (name == Mode.FRAME) 0.dp else 54.dp).verticalScroll(rememberScrollState()),
             contentAlignment = Alignment.Center) { content(name) }
     else Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()

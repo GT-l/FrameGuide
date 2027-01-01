@@ -24,9 +24,9 @@ android {
         applicationId 'com.frameguide'
         minSdk 29
         targetSdk 35
-        versionCode 20
+        versionCode 21
         javaCompileOptions { annotationProcessorOptions { arguments += ["room.schemaLocation": "$projectDir/schemas".toString()] } }
-        versionName '0.3.16'
+        versionName '0.3.17'
     }
     /**
      * 固定自用签名（仿 bookkeeper-app 的 stableDebug）。

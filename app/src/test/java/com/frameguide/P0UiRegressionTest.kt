@@ -77,6 +77,7 @@ class P0UiRegressionTest {
                     }
                 }
             }
+            ui.onNodeWithContentDescription("滤镜调节").performClick()
             ui.waitUntil(5000) { ui.onAllNodesWithText("按住对比").fetchSemanticsNodes().isNotEmpty() }
             val node = ui.onNodeWithContentDescription("原色对比")
             node.assertIsDisplayed().assertIsOff()

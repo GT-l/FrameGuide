@@ -1,4 +1,5 @@
 package com.frameguide
+import androidx.compose.ui.platform.testTag
 
 import android.Manifest.permission.CAMERA
 import android.Manifest.permission.RECORD_AUDIO
@@ -430,7 +431,7 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 recent = recent, captures = captures, review = ::reviewRecent,
-                filters = color.filters, colors = color, colorBar = { done -> VideoColorBar(color, done) }) { video = false }
+                filters = color.filters, colors = color, colorBar = { done -> VideoColorBar(color, s.zoom, done) }) { video = false }
             return
         }
 
@@ -490,7 +491,7 @@ class MainActivity : ComponentActivity() {
         },finder = {
             val base = if (settingsFrame.ratio == PhotoRatio.FILL) null else PhotoRatio.STANDARD.aspect(horizontal)
             val size = base?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()
-            Box(size.clipToBounds().background(Color.Black).onSizeChanged { s.viewport = it }) {
+            Box(size.testTag("photo-finder").dismissFilters(color.opened,::closeColor).clipToBounds().background(Color.Black).onSizeChanged { s.viewport = it }) {
                 if (allowed) AndroidView({ photoView },Modifier.fillMaxSize())
                 if (depthFresh && allowed) depthFrame?.layer?.let {
                     Image(it.asImageBitmap(),null,Modifier.insideFrame(geometry).fillMaxSize(),contentScale=ContentScale.FillBounds)

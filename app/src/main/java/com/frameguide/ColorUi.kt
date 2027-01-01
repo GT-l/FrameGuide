@@ -10,7 +10,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.*
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -54,9 +56,9 @@ import kotlinx.coroutines.sync.withPermit
 @Composable private fun StyleStrip(state: ColorState) {
     DisposableEffect(state.filters) { onDispose { state.filters.frame.value = null } }
     val entries = remember(state.entries) { state.entries.sortedByDescending { it.favorite } }
-    val list = rememberLazyListState()
-    val motion = LocalMotionEnabled.current
-    LaunchedEffect(state.selected,entries,motion) {
+    val list = rememberLazyListState(initialFirstVisibleItemIndex =
+        entries.indexOfFirst { it.id == state.selected }.coerceAtLeast(0))
+    LaunchedEffect(state.selected,entries) {
         val index = entries.indexOfFirst { it.id == state.selected }+1
         val layout = list.layoutInfo
         val visible = layout.visibleItemsInfo.any {
@@ -65,7 +67,7 @@ import kotlinx.coroutines.sync.withPermit
         }
         if (index == 0 || !visible) {
             val target = (index-1).coerceAtLeast(0)
-            if (motion) list.animateScrollToItem(target) else list.scrollToItem(target)
+            list.scrollToItem(target)
         }
     }
     LazyRow(Modifier.fillMaxWidth(),state = list,horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -75,8 +77,7 @@ import kotlinx.coroutines.sync.withPermit
     }
 }
 
-@Composable private fun StrengthRow(state: ColorState, note: String?) {
-    if (note != null) Note(note)
+@Composable private fun StrengthRow(state: ColorState) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp),verticalAlignment = Alignment.CenterVertically) {
         Text("${(state.strength*100).roundToInt()}%",Modifier.widthIn(min = 44.dp),color = gold,fontSize = 14.sp)
         RoundSlider(state.strength,{ state.strength = it },Modifier.weight(1f).padding(horizontal = 8.dp)
@@ -111,16 +112,23 @@ import kotlinx.coroutines.sync.withPermit
     }
 }
 
-/** 录像页的色彩条：风格、强度与原色对比，不含参考配色与导入。 */
-@Composable internal fun VideoColorBar(state: ColorState, done: () -> Unit) {
-    DisposableEffect(state) { onDispose { state.comparing = false } }
-    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    StyleStrip(state)
-    if (state.selected != null) StrengthRow(state,null)
-    DevelopBar(state)
-    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
-        FilledTonalButton(done, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("完成") }
+// Observe a single tap without consuming focus, drags or pinch gestures.
+internal fun Modifier.dismissFilters(open: Boolean, close: () -> Unit): Modifier =
+    if (!open) this else pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var tap = true
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.size != 1 || (event.changes.first().position - down.position).getDistance() >
+                    viewConfiguration.touchSlop) tap = false
+            } while (event.changes.any { it.pressed })
+            if (tap) close()
+        }
     }
+
+@Composable internal fun VideoColorBar(state: ColorState, zoom: CameraZoom, done: () -> Unit) {
+    ColorBar(state, PhotoOutput.CROP, null, zoom = zoom, done = done)
 }
 
 // 65 阶文件一次只解析一个；最多两个小窗并发着色，避免抢占相机分析与 GL 渲染。
@@ -184,50 +192,69 @@ private val thumbnailWorkers = Semaphore(2)
 
 @Composable private fun StyleTile(entry: LutEntry?, state: ColorState) {
     val chosen = entry?.id == state.selected
-    val side = with(LocalDensity.current) { FilterFrames.SIDE.toDp().coerceIn(48.dp,72.dp) }
+    val width = with(LocalDensity.current) { (32.sp.toDp()+22.dp).coerceIn(54.dp,90.dp) }
     val stroke by animateColorAsState(if (chosen) gold else Color.Transparent,
         if (LocalMotionEnabled.current) tween(Motion.quick) else snap(),label = "filmstrip")
-    Column(Modifier.width(maxOf(70.dp,side+8.dp)).namedAction(entry?.name ?: "原色")
-        .clip(RoundedCornerShape(14.dp))
+    val shape = RoundedCornerShape(12.dp)
+    Box(Modifier.size(width,52.dp).namedAction(entry?.name ?: "原色")
+        .clip(shape).border(2.dp,stroke,shape)
         .selectable(chosen,enabled = !state.busy,role = Role.RadioButton) {
-        if (entry == null) state.reset() else state.select(entry)
-    },horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.border(2.dp,stroke,RoundedCornerShape(14.dp)).padding(4.dp)) { FilterWindow(entry,state,side) }
-        Text(entry?.name ?: "原色",color = if (chosen) gold else if (state.busy) secondaryText else Color.White,style = MaterialTheme.typography.labelMedium,
+            if (entry == null) state.reset() else state.select(entry)
+        },contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.align(Alignment.Center)) { FilterWindow(entry,state,52.dp) }
+        Text(entry?.name ?: "原色",Modifier.padding(2.dp).background(Color.Black.copy(.68f),RoundedCornerShape(6.dp))
+            .padding(horizontal = 4.dp),color = if (chosen) gold else Color.White,fontSize = 11.sp,
             maxLines = 1,overflow = TextOverflow.Ellipsis)
     }
 }
 
-@Composable internal fun ColorBar(state: ColorState, output: PhotoOutput, studio: Studio, saveBoth: (() -> Unit)? = null, done: () -> Unit) {
+private const val ZOOM_CONTROL = -2
+private const val STRENGTH_CONTROL = -1
+
+@Composable internal fun ColorBar(state: ColorState, output: PhotoOutput, studio: Studio?,
+    saveBoth: (() -> Unit)? = null, zoom: CameraZoom? = studio?.zoom, done: () -> Unit) {
+    var edit by remember(state) { mutableStateOf(false) }
+    var parameter by remember(state.selected) { mutableIntStateOf(STRENGTH_CONTROL) }
+    val matching = studio != null && state.target != null
+    BackHandler(edit && !matching) { edit = false }
     DisposableEffect(state) { onDispose { state.comparing = false } }
-    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (state.target != null) {
-        Text(if (studio.ready) "对准要拍的场景，再点匹配" else "请先开启相机", color = gold)
-        Strip {
-            Button({ studio.session?.let { state.match(it,studio.shot.geometry) } },
-                enabled = studio.ready && !state.busy) { Text("匹配当前画面") }
-            TextButton(state::cancelMatch,enabled = !state.busy) { Text("取消配色") }
+    Column(Modifier.fillMaxWidth().testTag("filter-dock"),horizontalAlignment = Alignment.CenterHorizontally) {
+        if (edit && !matching) {
+            if (parameter == ZOOM_CONTROL && zoom?.available == true) ZoomBar(zoom)
+            else if (parameter >= 0) DevelopSlider(state,parameter)
+            else if (state.selected != null) StrengthRow(state)
+            else if (state.adjusted) CompareOriginal(state)
         }
-        return
-    }
-    StyleStrip(state)
-    if (state.selected != null || state.adjusted) {
-        if (output == PhotoOutput.ORIGINAL && saveBoth != null) {
-            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-                Text("调色仅预览",Modifier.weight(1f),color = gold,style = MaterialTheme.typography.labelMedium)
-                TextButton(saveBoth, enabled = !studio.saving && !state.busy) { Text("同时保存成片") }
+        Row(Modifier.fillMaxWidth().height(52.dp),verticalAlignment = Alignment.CenterVertically) {
+            if (!matching && edit) SymbolButton(Mark.BACK,"返回滤镜列表") { edit = false }
+            Box(Modifier.weight(1f)) {
+                when {
+                    matching && studio != null -> Strip {
+                        Button({ studio.session?.let { state.match(it,studio.shot.geometry) } },
+                            enabled = studio.ready && !state.busy) { Text(if (studio.ready) "匹配当前画面" else "请先开启相机") }
+                        TextButton(state::cancelMatch,enabled = !state.busy) { Text("取消配色") }
+                    }
+                    !edit -> StyleStrip(state)
+                    else -> Strip {
+                        if (state.selected != null) Segment("强度",parameter == STRENGTH_CONTROL) { parameter = STRENGTH_CONTROL }
+                        if (output == PhotoOutput.ORIGINAL && saveBoth != null)
+                            TextButton(saveBoth,enabled = !state.busy && studio?.saving != true) { Text("同时保存成片") }
+                        if (zoom?.available == true) Segment("变焦",parameter == ZOOM_CONTROL) { parameter = ZOOM_CONTROL }
+                        developLabels.forEachIndexed { i,label ->
+                            Segment(label,parameter == i) { parameter = if (parameter == i) STRENGTH_CONTROL else i }
+                        }
+                        TextButton({ state.tone = Develop() }) { Text("重置后期") }
+                        if (studio != null) {
+                            TextButton({ state.choosingReference = true },enabled = !state.busy) { Text("参考配色") }
+                            TextButton({ state.importing = true },enabled = !state.busy) { Text("导入 LUT") }
+                            TextButton({ state.managing = true },enabled = !state.busy) { Text("管理") }
+                        }
+                    }
+                }
             }
+            if (!matching && !edit) SymbolButton(Mark.SETTINGS,"滤镜调节") { edit = true }
+            SymbolButton(Mark.CLOSE,"收起滤镜", action = done)
         }
-        if (state.selected == null) CompareOriginal(state) else StrengthRow(state,if (output == PhotoOutput.ORIGINAL && saveBoth == null) "仅保存原图，调色只用于预览" else null)
-    }
-    DevelopBar(state)
-    Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceEvenly) {
-            TextButton({ state.choosingReference = true },enabled = !state.busy) { Text("参考配色") }
-            TextButton({ state.importing = true },enabled = !state.busy) { Text("导入 LUT") }
-            TextButton({ state.managing = true },enabled = !state.busy) { Text("管理") }
-        }
-        FilledTonalButton(done, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("完成") }
     }
 }
 

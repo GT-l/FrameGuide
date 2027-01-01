@@ -57,19 +57,13 @@ internal fun Develop.color(pixel: Int): Int {
 
 internal val neutralTone = Develop()
 
-@Composable internal fun DevelopBar(state: ColorState) {
-    var index by remember { mutableIntStateOf(-1) }
-    val labels = listOf("亮度","对比","高光","阴影","饱和","暖调","色调")
-    Strip {
-        for ((i,label) in labels.withIndex()) Segment(label,index == i) { index = if (index == i) -1 else i }
-        TextButton({ state.tone = Develop() }) { Text("重置后期") }
-    }
-    if (index >= 0) {
-        val value = state.tone.values()[index]
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("后期 ${labels[index]} ${(100*value).roundToInt()}")
-            RoundSlider(value,{ state.tone = state.tone.set(index,it) },Modifier.weight(1f),-1f..1f)
-            TextButton({ state.tone = state.tone.set(index,0f) }) { Text("复位") }
-        }
+internal val developLabels = listOf("亮度","对比","高光","阴影","饱和","暖调","色调")
+
+@Composable internal fun DevelopSlider(state: ColorState, index: Int) {
+    val value = state.tone.values()[index]
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text("${developLabels[index]} ${(100*value).roundToInt()}",maxLines = 1,modifier = Modifier.widthIn(max = 112.dp))
+        RoundSlider(value,{ state.tone = state.tone.set(index,it) },Modifier.weight(1f),-1f..1f)
+        TextButton({ state.tone = state.tone.set(index,0f) }) { Text("复位") }
     }
 }
