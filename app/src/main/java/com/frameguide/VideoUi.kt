@@ -122,7 +122,10 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
             session?.close()
         }
     }
-    LaunchedEffect(session,rotation) { session?.setRotation(rotation) }
+    LaunchedEffect(session,rotation) { session?.rig?.unlock(); session?.setRotation(rotation) }
+    LaunchedEffect(session,zoom.pending,tray) {
+        if (zoom.pending || tray != VideoTray.NONE) session?.rig?.unlock()
+    }
     val phase = session?.clip?.phase ?: ClipPhase.IDLE
     val busy = phase != ClipPhase.IDLE
     DisposableEffect(view, busy) {
@@ -175,18 +178,21 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
         finder = {
             Box(Modifier.dismissFilters(tray == VideoTray.COLOR && !busy) { tray = VideoTray.NONE }.aspectRatio(if (wide) 16f/9 else 9f/16).clipToBounds().background(Color.Black)) {
                 AndroidView({ view },Modifier.fillMaxSize())
-                if (session?.ready == true && zoom.available && (phase == ClipPhase.IDLE || phase == ClipPhase.RECORDING)) {
-                    Box(Modifier.fillMaxSize().finderGesture(zoom))
+                if (session?.ready == true && (phase == ClipPhase.IDLE || phase == ClipPhase.RECORDING)) {
+                    val meter = session.rig.takeIf { busy || tray == VideoTray.NONE }
+                    Box(Modifier.fillMaxSize().finderGesture(zoom,rig = meter))
+                    if (meter != null) FocusIndicator(meter)
                 }
             }
         },
         hints = {
+            val metering = session?.rig?.focusMark != null && (busy || tray == VideoTray.NONE)
             val badge = panelShape
             val scroll = rememberScrollState()
             Column(Modifier.align(Alignment.TopCenter).padding(6.dp).verticalScroll(scroll,enabled = scroll.maxValue > 0),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 val announce = if (busy) Modifier else Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                Text(hint,announce.background(if (busy) videoRecordingBadge else card,badge)
+                if (!metering || busy || warning != null) Text(hint,announce.background(if (busy) videoRecordingBadge else card,badge)
                     .padding(horizontal = 12.dp,vertical = 6.dp),color = Color.White,textAlign = TextAlign.Center,
                     fontSize = if (busy) 18.sp else 14.sp,fontWeight = FontWeight.SemiBold)
                 val specLabel = session?.selection?.ifBlank { "请求 " + spec.label } ?: spec.label
@@ -195,7 +201,7 @@ internal fun clipLabel(phase: ClipPhase, seconds: Long): String = when (phase) {
                 else if (busy && session?.audioWarning == true)
                     Text("录音异常，请检查麦克风",details.semantics { liveRegion = LiveRegionMode.Assertive }
                         .padding(horizontal = 10.dp,vertical = 5.dp),color = gold,textAlign = TextAlign.Center)
-                else Text("${look.label} · $specLabel",details.padding(horizontal = 10.dp,vertical = 4.dp),
+                else if (!metering) Text("${look.label} · $specLabel",details.padding(horizontal = 10.dp,vertical = 4.dp),
                     color = secondaryText,fontSize = 13.sp,textAlign = TextAlign.Center)
             }
         },

@@ -1,10 +1,6 @@
 package com.frameguide
 
-import androidx.camera.core.Camera
-import androidx.camera.view.PreviewView
-import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
-import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -18,8 +14,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
-import java.util.concurrent.Executor
-import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 internal enum class FlashChoice(val label: String, val mode: Int) {
@@ -32,11 +26,11 @@ internal data class RigLimits(
     val hasFlash: Boolean = false,
     val evRange: IntRange = 0..0,
     val evStep: Float = 0f,
-    val canFocus: Boolean = false
+    val canFocus: Boolean = false, val canMeter: Boolean = false, val canLockAe: Boolean = false
 )
 
 /** 手动相机能力：闪光、常亮补光、曝光补偿与点按对焦。状态只在主线程读写。 */
-internal data class FocusMark(val x: Float, val y: Float, val success: Boolean? = null)
+internal data class FocusMark(val x: Float, val y: Float, val success: Boolean? = null, val hold: Boolean = false)
 
 internal class CameraRig(
     private val changed: () -> Unit = {},
@@ -49,6 +43,7 @@ internal class CameraRig(
         private set
     var torch by mutableStateOf(false)
         private set
+    internal var evPending by mutableStateOf(false)
     var ev by mutableIntStateOf(0)
         private set
     var limits by mutableStateOf(RigLimits())
@@ -57,6 +52,12 @@ internal class CameraRig(
         private set
     var focusMark by mutableStateOf<FocusMark?>(null, referentialEqualityPolicy())
         private set
+    var locks by mutableStateOf(LockState())
+        private set
+    private var cancelFocus: (() -> Unit)? = null
+    val canTouch get() = limits.canFocus || limits.canMeter || limits.canLockAe || evSupported
+    val canAdjust get() = evSupported && pro.values.iso == null
+    val holding get() = focusMark?.hold == true && (locks.any || focusing)
     private var boundLens: String? = null
     private var token: Any? = null
     private var applyFlash: ((Int) -> Unit)? = null
@@ -66,7 +67,7 @@ internal class CameraRig(
 
     val evSupported get() = limits.evStep > 0f && limits.evRange.last > limits.evRange.first
     val evLabel: String get() = if (!evSupported) "自动曝光"
-        else String.format(Locale.ROOT, "%+.1f EV", ev * limits.evStep)
+        else String.format(Locale.ROOT, "%+.1f EV", ev * limits.evStep) + if (evPending) "…" else ""
     // 闪光灯按钮自己会亮，不再让“更多”跟着亮；只有补光或曝光补偿这类藏在面板里的设置才提示。
     val adjusted get() = torch || ev != 0
 
@@ -76,8 +77,11 @@ internal class CameraRig(
         torch: (Boolean) -> Unit,
         ev: (Int) -> Unit,
         focus: (Float, Float) -> Boolean,
-        lensId: String? = null
+        lensId: String? = null, cancel: () -> Unit = {}
     ): () -> Unit {
+        unlock()
+        cancelFocus = cancel
+        evPending = false
         val mine = Any()
         token = mine
         focusMark = null
@@ -94,6 +98,9 @@ internal class CameraRig(
         push()
         return {
             if (token === mine) {
+                unlock()
+                cancelFocus = null
+                evPending = false
                 token = null
                 focusMark = null
                 applyFlash = null
@@ -117,6 +124,7 @@ internal class CameraRig(
     fun chooseFlash(choice: FlashChoice) {
         if (pro.values.iso != null && choice != FlashChoice.OFF) { message("手动曝光时不能开启闪光灯"); return }
         if (!limits.hasFlash) { message("当前镜头没有闪光灯"); return }
+        if (holding) unlock()
         flash = choice
         applyFlash?.invoke(choice.mode)
         changed()
@@ -124,6 +132,7 @@ internal class CameraRig(
 
     fun switchTorch(on: Boolean) {
         if (!limits.hasFlash) { message("当前镜头没有补光灯"); return }
+        if (holding) unlock()
         torch = on
         applyTorch?.invoke(on)
         changed()
@@ -132,28 +141,62 @@ internal class CameraRig(
     internal fun evFailed(index: Int, actual: Int) {
         if (ev != index || pro.values.iso != null) return
         ev = actual.coerceIn(limits.evRange)
-        message("镜头未接受曝光补偿，已显示当前值")
+        message("曝光补偿未确认，显示上次确认值")
     }
 
     fun adjustEv(index: Int) {
         if (pro.values.iso != null && index != 0) { message("手动曝光时不能使用 EV"); return }
         val value = index.coerceIn(limits.evRange)
         if (value == ev) return
+        if (holding && (locks.ae || focusing)) {
+            val anchor = focusMark
+            unlock()
+            focusMark = anchor?.copy(success = null,hold = false)
+            message("已解除锁定，使用曝光补偿")
+        }
         ev = value
         applyEv?.invoke(value)
         changed()
     }
 
     /** x、y 为预览视图内的归一化坐标。 */
-    fun focus(x: Float, y: Float) {
-        if (pro.values.focus != null) { message("请先切回自动对焦"); return }
+    fun unlock() {
+        cancelFocus?.invoke()
+        locks = LockState()
+        focusMark = null
+        focusing = false
+    }
+
+    fun lockWarning(text: String) = message(text)
+
+    fun settleLock(point: FocusMark, actual: LockState) {
+        if (focusMark !== point || !focusing) return
+        locks = actual
+        focusSettled(point,actual.any)
+        if (!actual.any) message("镜头未确认锁定")
+    }
+
+    fun lostLock(remaining: LockState) {
+        if (locks == remaining) return
+        locks = remaining
+        if (!remaining.any) focusMark = null
+        message(if (remaining.any) remaining.label else "相机锁定已解除")
+    }
+
+    fun focus(x: Float, y: Float, hold: Boolean = false) {
         val action = applyFocus
-        if (action == null || !limits.canFocus) { message("当前镜头不支持点按对焦"); return }
-        val point = FocusMark(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+        if (action == null || !canTouch) { message("当前镜头不支持点按对焦"); return }
+        unlock()
+        val af = limits.canFocus && pro.values.focus == null
+        val ae = limits.canMeter && pro.values.iso == null
+        val lock = hold && (af || (limits.canLockAe && pro.values.iso == null && flash == FlashChoice.OFF))
+        if (hold && !lock) message("当前设置不支持锁定")
+        if (!af && !ae && !lock && !canAdjust) { message("请先恢复自动对焦或自动曝光"); return }
+        val point = FocusMark(x.coerceIn(0f,1f),y.coerceIn(0f,1f),hold = lock)
         focusMark = point
         focusing = true
         changed()
-        if (!runCatching { action(point.x, point.y) }.getOrDefault(false)) focusSettled(point, false)
+        if (!runCatching { action(point.x, point.y) }.getOrDefault(false)) focusSettled(point,false)
     }
 
     fun focusSettled(point: FocusMark? = focusMark, success: Boolean = false) {
@@ -164,55 +207,8 @@ internal class CameraRig(
     }
 
     fun dismissFocus(point: FocusMark) {
-        if (focusMark === point && !focusing) focusMark = null
+        if (focusMark === point && !focusing && !locks.any) focusMark = null
     }
-}
-
-/** 读取镜头能力并把当前设置推给 CameraX。返回解绑函数。 */
-internal fun CameraRig.bindTo(
-    camera: Camera, capture: ImageCapture, view: PreviewView, main: Executor, lensId: String?
-): () -> Unit {
-    val info = camera.cameraInfo
-    val state = info.exposureState
-    val supported = state.isExposureCompensationSupported
-    val range = if (supported) state.exposureCompensationRange.lower..state.exposureCompensationRange.upper else 0..0
-    val step = if (supported) state.exposureCompensationStep.toFloat() else 0f
-    fun action(point: androidx.camera.core.MeteringPoint) = FocusMeteringAction.Builder(
-        point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-    ).setAutoCancelDuration(4, TimeUnit.SECONDS).build()
-    // The preview transformation is only available once streaming starts. Probe capability independently.
-    val center = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(.5f, .5f)
-    val canFocus = runCatching { info.isFocusMeteringSupported(action(center)) }.getOrDefault(false)
-    var evRequest = 0
-    val detach = attach(
-        RigLimits(info.hasFlashUnit(), range, step, canFocus),
-        lensId = lensId,
-        flash = { capture.flashMode = it },
-        torch = { on -> camera.cameraControl.enableTorch(on) },
-        ev = { requested ->
-            if (supported) {
-                val ticket = ++evRequest
-                val result = camera.cameraControl.setExposureCompensationIndex(requested)
-                result.addListener({
-                    if (ticket == evRequest && runCatching { result.get() }.getOrNull() != requested)
-                        evFailed(requested,info.exposureState.exposureCompensationIndex)
-                },main)
-            }
-        },
-        focus = { x, y ->
-            val mark = focusMark
-            val point = view.meteringPointFactory.createPoint(x * view.width, y * view.height)
-            val request = action(point)
-            if (!info.isFocusMeteringSupported(request)) false else {
-                val result = camera.cameraControl.startFocusAndMetering(request)
-                result.addListener({
-                    focusSettled(mark, runCatching { result.get().isFocusSuccessful }.getOrDefault(false))
-                }, main)
-                true
-            }
-        }
-    )
-    return { evRequest++; detach() }
 }
 
 @Composable internal fun CameraTray(
@@ -227,7 +223,7 @@ internal fun CameraRig.bindTo(
             }
             Choice("常亮补光", rig.torch) { rig.switchTorch(it) }
         } else Note("当前镜头没有闪光灯或补光灯")
-        if (rig.evSupported) {
+        if (rig.canAdjust) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(rig.evLabel, color = gold, fontSize = 14.sp)
                 RoundSlider(
@@ -239,8 +235,8 @@ internal fun CameraRig.bindTo(
                 )
                 TextButton({ rig.adjustEv(0) }, enabled = rig.ev != 0) { Text("复位") }
             }
-        } else Note("当前镜头不支持曝光补偿")
-        Note(if (rig.limits.canFocus) "点按取景画面可对焦并测光" else "当前镜头不支持点按对焦")
+        } else Note(if (rig.pro.values.iso != null) "手动曝光时 EV 停用" else "当前镜头不支持曝光补偿")
+        Note(if (rig.canTouch) "轻点取景，长按尝试锁定。上下拖动太阳调亮度，调整时解除曝光锁定。" else "当前镜头不支持点按对焦")
         Choice("实况照片", live) {
             if (it && photo.hdr) onPhoto(photo.copy(hdr = false))
             if (!it) rig.companionVideo = false

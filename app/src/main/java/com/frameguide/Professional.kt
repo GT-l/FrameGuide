@@ -97,6 +97,7 @@ internal class ProControl(private val rig: CameraRig) {
     private var submit: ((SensorValues)->Unit)? = null
     private var sequence = 0
     fun change(v: SensorValues) {
+        rig.unlock()
         val next = v.constrained(limits)
         if (next.iso != null || next.aperture != null) {
             rig.adjustEv(0)
@@ -108,6 +109,7 @@ internal class ProControl(private val rig: CameraRig) {
         submit?.invoke(next)
     }
     fun reset() {
+        rig.unlock()
         previousLens = null
         previousValues = SensorValues()
         latest = null

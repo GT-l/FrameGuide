@@ -258,6 +258,9 @@ class MainActivity : ComponentActivity() {
         var cameraTray by remember { mutableStateOf(false) }
         var openCustom by remember { mutableStateOf(false) }
         val geometry = settingsFrame.geometry(horizontal)
+        LaunchedEffect(s.mode,s.scenery,s.professional,geometry,s.zoom.pending,quickFrame,color.opened) {
+            if (rig.focusMark != null) rig.unlock()
+        }
         val output = settingsFrame.output
         SideEffect {
             s.session?.landscape = if (s.coach && !s.zoom.pending)
@@ -501,10 +504,10 @@ class MainActivity : ComponentActivity() {
                 if (allowed || quickFrame || s.mode != Mode.FRAME) {
                     FrameShade(geometry,settingsFrame.mask)
                     Box(Modifier.insideFrame(geometry).clipToBounds()
-                        .then(if (quickFrame || !unlocked) Modifier else Modifier.finderGesture(s.zoom,s,rig))) {
+                        .then(if (quickFrame || !unlocked) Modifier else Modifier.finderGesture(s.zoom,s,if (color.opened) null else rig))) {
                         Overlay(s,frame)
                     }
-                    if (s.ready && !quickFrame && unlocked) FocusIndicator(rig, s)
+                    if (s.ready && !quickFrame && unlocked && !color.opened) FocusIndicator(rig, s)
                     if (quickFrame) PositionHandle(geometry) { setFrame(settingsFrame.copy(offset = it)) }
                 }
             }
@@ -547,7 +550,7 @@ class MainActivity : ComponentActivity() {
                     val hint = if (s.box == s.viewport) "选择下方比例" else "拖动画面调整位置"
                     Text("${settingsFrame.ratio.label} · $hint",Modifier.align(Alignment.TopCenter).padding(8.dp)
                         .background(card,CircleShape).padding(14.dp,8.dp),color = Color.White)
-                } else if (s.saving || s.seconds != 0 || (tray is Mode && s.menu == null) || !s.ready || s.error.isNotEmpty()) Guidance(s,label)
+                } else if (s.saving || s.seconds != 0 || (tray is Mode && s.menu == null && rig.focusMark == null) || !s.ready || s.error.isNotEmpty()) Guidance(s,label)
                 if (!allowed && !s.loading && !quickFrame) Button(permissionRequest,bottom) {
                     Text(if (settings) "前往设置授权" else "开启相机")
                 } else if (s.error.isNotEmpty()) Button({ binding = Any() },bottom) { Text("重试") }

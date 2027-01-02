@@ -157,6 +157,9 @@ internal class VideoSession(
     private val captures: CaptureJournal,
     private val message: (String) -> Unit
 ) {
+    val rig = CameraRig(message = message)
+    private var detachMeter: (() -> Unit)? = null
+    private var meterFeed = MeterFeed()
     private var detachZoom: (() -> Unit)? = null
     private val app = view.context.applicationContext
     private val main = app.mainExecutor
@@ -237,7 +240,17 @@ internal class VideoSession(
     private fun build(s: ClipSpec) {
         val physical = lens?.physical
         val rate = Range(s.fps,s.fps)
-        preview = Preview.Builder().setTargetFrameRate(rate)
+        val feed = MeterFeed()
+        meterFeed = feed
+        preview = Preview.Builder().apply {
+            Camera2Interop.Extender(this).setSessionCaptureCallback(
+                object : android.hardware.camera2.CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(session: android.hardware.camera2.CameraCaptureSession,
+                        request: android.hardware.camera2.CaptureRequest, result: android.hardware.camera2.TotalCaptureResult) {
+                        feed.observe?.invoke(result)
+                    }
+                })
+        }.setTargetFrameRate(rate)
             .setPreviewStabilizationEnabled(s.stabilization)
             .apply { if (physical != null) Camera2Interop.Extender(this).setPhysicalCameraId(physical) }.build()
         val rec = Recorder.Builder()
@@ -281,6 +294,7 @@ internal class VideoSession(
         effective = target.copy(quality = quality)
         qualityKnown = selected == quality.quality
         detachZoom = zoom.bind(bound,main)
+        detachMeter = rig.bindTo(bound,null,view,main,lensKey,meterFeed,lens?.physical)
         cameraState = bound.cameraInfo.cameraState
         view.previewStreamState.observe(owner,stream)
         cameraState?.observe(owner,camera)
@@ -503,6 +517,8 @@ internal class VideoSession(
 
     private fun releaseBinding() {
         view.previewStreamState.removeObserver(stream)
+        detachMeter?.invoke()
+        detachMeter = null
         detachZoom?.invoke()
         detachZoom = null
         cameraState?.removeObserver(camera)

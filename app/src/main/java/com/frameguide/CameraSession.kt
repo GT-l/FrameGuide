@@ -146,6 +146,7 @@ internal class CameraSession(
             private var next = 0L
             @Suppress("DEPRECATION")
             override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                meterFeed.observe?.invoke(result)
                 if (!metering) return
                 val intent = request[CaptureRequest.CONTROL_CAPTURE_INTENT]
                 val still = intent == CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE ||
@@ -165,6 +166,7 @@ internal class CameraSession(
         })
         return builder.build()
     }
+    private val meterFeed = MeterFeed()
     private val preview = previewWithMeter()
     /** 绑定时按拍照规格创建；绑定失败会逐级回退到默认规格。 */
     private var capture: ImageCapture? = null
@@ -430,7 +432,7 @@ internal class CameraSession(
         val camera = bound ?: throw IllegalStateException("相机绑定失败")
         photoInfo.logicalId = PhotoCapability.cameraId(camera.cameraInfo)
         detachZoom = zoom.bind(camera,main) { zoomSettledMs = SystemClock.elapsedRealtime() }
-        val detach = rig.bindTo(camera, checkNotNull(capture), view, main, physicalId ?: photoInfo.logicalId)
+        val detach = rig.bindTo(camera, checkNotNull(capture), view, main, physicalId ?: photoInfo.logicalId,meterFeed,physicalId)
         val detachPro = runCatching {
             rig.pro.attach(camera, view.context.getSystemService(android.hardware.camera2.CameraManager::class.java),photoInfo.effective.lens,main)
         }.getOrNull()

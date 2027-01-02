@@ -112,7 +112,7 @@ import kotlinx.coroutines.sync.withPermit
     }
 }
 
-// Observe a single tap without consuming focus, drags or pinch gestures.
+// The first tap closes the tray. Pinch, drag and long press leave it open.
 internal fun Modifier.dismissFilters(open: Boolean, close: () -> Unit): Modifier =
     if (!open) this else pointerInput(Unit) {
         awaitEachGesture {
@@ -120,7 +120,7 @@ internal fun Modifier.dismissFilters(open: Boolean, close: () -> Unit): Modifier
             var tap = true
             do {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.changes.size != 1 || (event.changes.first().position - down.position).getDistance() >
+                if (event.changes.size != 1 || event.changes.first().uptimeMillis-down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis || (event.changes.first().position - down.position).getDistance() >
                     viewConfiguration.touchSlop) tap = false
             } while (event.changes.any { it.pressed })
             if (tap) close()

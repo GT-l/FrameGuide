@@ -33,18 +33,36 @@ internal fun Modifier.finderGesture(
     val area = studio?.crop
     val viewWidth = studio?.viewport?.width ?: 0
     val viewHeight = studio?.viewport?.height ?: 0
-    val focus = rig != null && rig.limits.canFocus && studio?.ready == true && studio.menu == null &&
-        area != null && viewWidth > 0 && viewHeight > 0
+    val focus = rig != null && rig.canTouch && !rig.pro.applying && (studio == null ||
+        (studio.ready && studio.menu == null && area != null && viewWidth > 0 && viewHeight > 0))
     val depthTap = studio?.professional == true && studio.depth != null
     if (!camera && !pose && !focus && !depthTap) return this
-    return pointerInput(zoom,pose,camera,depthTap,studio?.photo,focus,area,viewWidth,viewHeight) {
+    return pointerInput(zoom,rig,pose,camera,depthTap,studio?.photo,focus,area,viewWidth,viewHeight) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            val pointX = if (area != null) (area.x+down.position.x)/viewWidth else down.position.x/size.width
+            val pointY = if (area != null) (area.y+down.position.y)/viewHeight else down.position.y/size.height
             var started = false
             var pinching = false
             var moved = false
+            var held = false
+            var multi = false
+            var initial = if (focus && !pose && !depthTap) withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                var event = awaitPointerEvent()
+                while (event.changes.size == 1 && event.changes.first().pressed &&
+                    (event.changes.first().position-down.position).getDistance() <= viewConfiguration.touchSlop) {
+                    event = awaitPointerEvent()
+                }
+                event
+            } else null
+            if (initial == null && focus && !pose && !depthTap) {
+                held = true
+                rig?.focus(pointX,pointY,true)
+            }
             do {
-                val event = awaitPointerEvent()
+                val event = initial ?: awaitPointerEvent()
+                initial = null
+                if (event.changes.size > 1) multi = true
                 val scale = event.calculateZoom()
                 if (camera && event.changes.size >= 2) pinching = true
                 if ((event.changes.first().position-down.position).getDistance() > viewConfiguration.touchSlop)
@@ -63,12 +81,12 @@ internal fun Modifier.finderGesture(
                 }
             } while (event.changes.any { it.pressed })
             // 单指轻点且未拖动：按成片框换算到预览坐标后对焦并测光。
-            if (depthTap && !started && !pinching && !moved && studio != null) {
+            if (depthTap && !multi && !started && !pinching && !moved && studio != null) {
                 studio.depth = studio.depth?.copy(x=(down.position.x/size.width).coerceIn(0f,1f),
                     y=(down.position.y/size.height).coerceIn(0f,1f))
             }
-            if (focus && !started && !pinching && !moved && area != null) {
-                rig?.focus((area.x+down.position.x)/viewWidth,(area.y+down.position.y)/viewHeight)
+            if (focus && !held && !multi && !started && !moved && !depthTap) {
+                rig?.focus(pointX,pointY)
             }
         }
     }
@@ -340,49 +358,6 @@ internal fun Modifier.finderGesture(
             TextButton({ s.undo() },enabled = s.canUndo) { Text("撤销") }
             TextButton({ s.checkpoint(); s.edit { Placement() } }) { Text("复位") }
             TextButton({ s.load(null,null) }) { Text("移除参考",color = MaterialTheme.colorScheme.error) }
-        }
-    }
-}
-
-@Composable internal fun FocusIndicator(rig: CameraRig, studio: Studio) {
-    if (!rig.limits.canFocus) return
-    val mark = rig.focusMark
-    val label = when (mark?.success) {
-        true -> "已对焦"
-        false -> "未能确认对焦，请重试"
-        null -> null
-    }
-    val area = studio.crop
-    val viewport = studio.viewport
-    Box(Modifier.fillMaxSize().semantics {
-        contentDescription = "取景画面"
-        onClick("中央对焦并测光") {
-            rig.focus((area.x + area.width * .5f) / viewport.width.coerceAtLeast(1),
-                (area.y + area.height * .5f) / viewport.height.coerceAtLeast(1))
-            true
-        }
-        if (label != null) {
-            liveRegion = LiveRegionMode.Polite
-            stateDescription = label
-        }
-    }) {
-        if (mark != null) {
-            val color = when (mark.success) { true -> mint; false -> recordingRed; null -> gold }
-            Canvas(Modifier.fillMaxSize()) {
-                val side = 44.dp.toPx()
-                val offset = Offset(mark.x * size.width - side/2, mark.y * size.height - side/2)
-                drawRect(Color.Black, offset, Size(side,side),style = Stroke(4.dp.toPx()))
-                drawRect(color, offset, Size(side,side),style = Stroke(2.dp.toPx()))
-            }
-            if (label != null) {
-                Text(label, Modifier.align(Alignment.BottomCenter).padding(6.dp)
-                    .background(ink, panelShape).padding(8.dp,4.dp).clearAndSetSemantics {},
-                    color = Color.White, fontSize = 13.sp)
-                LaunchedEffect(mark) {
-                    kotlinx.coroutines.delay(1400)
-                    rig.dismissFocus(mark)
-                }
-            }
         }
     }
 }
