@@ -20,14 +20,14 @@ class Publication(unittest.TestCase):
     def test_recent_stable_only(self):
         good = dict(assets=[asset(apk, bytes(1024))], published_at="today", draft=False, prerelease=False)
         entries = [dict(good, tag_name=t) for t in
-                   ("v0.3.7", "v0.3.8", "v0.3.10", "v0.3.12", "v1.0.0", "v0.3.11-rc", "../v0.3.11")]
+                   ("v0.3.6", "v0.3.7", "v0.3.8", "v0.3.10", "v0.3.12", "v1.0.0", "v0.3.11-rc", "../v0.3.11")]
         for change in (dict(draft=True), dict(prerelease=True), dict(published_at=None),
                        dict(assets=[]), dict(assets=good["assets"]*2),
                        dict(assets=[dict(good["assets"][0], digest=None)]),
                        dict(assets=[asset(apk, bytes(1023))])):
             entries.append(dict(good, tag_name="v0.3.11", **change))
         selected = release["select"](entries, "v0.3.12")
-        self.assertEqual([tag for tag, _ in selected], ["v0.3.10", "v0.3.8"])
+        self.assertEqual([tag for tag, _ in selected], ["v0.3.10", "v0.3.8", "v0.3.7"])
 
     def test_empty_manifest_and_duplicate_base(self):
         with tempfile.TemporaryDirectory() as name:

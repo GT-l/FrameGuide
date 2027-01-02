@@ -31,7 +31,7 @@ def select(releases, target):
         if (asset.get("state") == "uploaded" and 1024 <= asset["size"] <= 512 * 1024 * 1024
                 and re.fullmatch("sha256:[0-9a-f]{64}", digest)):
             valid[tag] = digest[7:]
-    return sorted(valid.items(), key=lambda item: version(item[0]), reverse=True)[:2]
+    return sorted(valid.items(), key=lambda item: version(item[0]), reverse=True)[:3]
 
 
 def verify(draft, tag, commit, directory):
